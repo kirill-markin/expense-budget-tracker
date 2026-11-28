@@ -264,11 +264,15 @@ const verifyEmailOtpForClient = async (
 export const verifyEmailOtp = (email: string, code: string, session: string): Promise<TokenResult> =>
   verifyEmailOtpForClient(email, code, session, getClientId());
 
-export const verifyBrowserEmailOtp = async (email: string, code: string, storedSession: string): Promise<TokenResult> => {
+export const verifyBrowserEmailOtp = async (
+  email: string,
+  code: string,
+  storedSession: string,
+): Promise<TokenResult & Readonly<{ clientId: string }>> => {
   const clients = readBrowserCognitoClients(process.env);
   const { token, clientId } = decodeCognitoClientToken(storedSession, clients);
   const result = await verifyEmailOtpForClient(email, code, token, clientId);
-  return { ...result, refreshToken: encodeCognitoClientToken(result.refreshToken, clientId, clients.defaultClientId) };
+  return { ...result, clientId, refreshToken: encodeCognitoClientToken(result.refreshToken, clientId, clients.defaultClientId) };
 };
 
 export type RefreshCognitoSessionDependencies = Readonly<{

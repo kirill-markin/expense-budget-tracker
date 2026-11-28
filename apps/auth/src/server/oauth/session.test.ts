@@ -13,6 +13,7 @@ import {
 } from "aws-jwt-verify/error";
 import { SimpleJwksCache, type Jwks } from "aws-jwt-verify/jwk";
 import { Hono } from "hono";
+import pg from "pg";
 import type { ProxyIdentityRejectedEvent } from "../logger.js";
 import {
   clearBrowserSessionCookies,
@@ -35,7 +36,10 @@ const createDependencies = (
   refreshCognitoSession: async () => ({ idToken: "fresh-id-token", refreshToken: undefined }),
   isDefinitiveCognitoRefreshRejection: () => false,
   isExpiredBrowserSessionError,
-  readExpiredClientId: () => "test-client-id",
+  readExpiredBrowserSession: (error) => error instanceof Error && error.message === "expired"
+    ? { userId: identity.userId, clientId: "test-client-id" }
+    : null,
+  isCognitoAccountDeleted: async () => false,
   isInvalidBrowserSessionError,
   clearBrowserSessionCookies,
   ...overrides,
@@ -100,7 +104,7 @@ test("an expired ID token refreshes and continues the browser session", async ()
   const cookies = response.headers.getSetCookie().join("\n");
   assert.match(cookies, /session=fresh-id-token/u);
   assert.match(cookies, /refresh=rotated-refresh-token/u);
-  assert.match(cookies, /logged_in=1/u);
+  assert.doesNotMatch(cookies, /logged_in=/u);
 });
 
 test("an expired ID token without a refresh cookie clears the cookie family", async (): Promise<void> => {
@@ -288,13 +292,15 @@ const signProxyJwt = (payload: Readonly<Record<string, unknown>>): string => {
   return `${signingInput}.${signature}`;
 };
 
-test("OAuth browser sessions recognize only configured Cognito clients and refresh the localized cookie", async (t) => {
+test("OAuth browser sessions validate signed Cognito claims, client routing and account deletion", async (t) => {
   const environment = {
     AUTH_MODE: "cognito",
+    AUTH_DATABASE_URL: "postgres://unused:unused@127.0.0.1:1/unused",
     COGNITO_REGION: "us-east-1",
     COGNITO_USER_POOL_ID: "us-east-1_OAuthTest",
     COGNITO_CLIENT_ID: "originalclient",
     COGNITO_LOCALIZED_CLIENT_IDS: JSON.stringify({ "pt-BR": "ptbrclient" }),
+    COOKIE_DOMAIN: ".example.com",
   };
   const previous = Object.entries(environment).map(([key]) => [key, process.env[key]] as const);
   Object.assign(process.env, environment);
@@ -312,31 +318,67 @@ test("OAuth browser sessions recognize only configured Cognito clients and refre
     assert.equal(uri, `${issuer}/.well-known/jwks.json`);
     return { kty: "RSA", use: "sig", alg: "RS256", kid: PROXY_KEY_ID, n, e };
   });
-  const signCognitoJwt = (clientId: string, expiryOffset: number): string => signProxyJwt({
+  const signCognitoJwt = (
+    clientId: string,
+    expiryOffset: number,
+    claims: Readonly<Record<string, unknown>>,
+  ): string => signProxyJwt({
     iss: issuer, aud: clientId, sub: identity.userId, email: identity.email, email_verified: true,
-    token_use: "id", exp: Math.floor(Date.now() / 1000) + expiryOffset,
+    token_use: "id", exp: Math.floor(Date.now() / 1000) + expiryOffset, ...claims,
   });
 
   const app = new Hono();
+  app.onError((error) => { throw error; });
   app.get("/", async (c) => c.json(await resolveBrowserSession(c)));
   const request = (cookie: string): Promise<Response> =>
     Promise.resolve(app.request("https://auth.example.com/", { headers: { cookie } }));
 
-  let freshToken = signCognitoJwt("ptbrclient", 600);
+  let sqlError: Error | null = null;
+  let deleted = false;
+  t.mock.method(pg.Pool.prototype, "query", async (sql: string, params: readonly string[]) => {
+    assert.equal(sql, "SELECT public.is_account_deleted($1) AS deleted");
+    assert.deepEqual(params, [identity.userId]);
+    if (sqlError !== null) throw sqlError;
+    return { rows: [{ deleted }] };
+  });
+  let clientId = "ptbrclient";
+  let freshToken = signCognitoJwt(clientId, 600, {});
   const fetchMock = t.mock.method(globalThis, "fetch", async (_input: Parameters<typeof fetch>[0], options?: RequestInit) => {
     assert.equal(new Headers(options?.headers).get("X-Amz-Target"), "AWSCognitoIdentityProviderService.GetTokensFromRefreshToken");
-    assert.deepEqual(JSON.parse(String(options?.body)), { ClientId: "ptbrclient", RefreshToken: "old" });
+    assert.deepEqual(JSON.parse(String(options?.body)), { ClientId: clientId, RefreshToken: "old" });
     return Response.json({ AuthenticationResult: { IdToken: freshToken, RefreshToken: "rotated" } });
   });
 
-  for (const clientId of ["originalclient", "ptbrclient"]) {
-    assert.deepEqual(await (await request(`session=${signCognitoJwt(clientId, 600)}`)).json(), identity);
+  const marker = "ab".repeat(16);
+  for (const [id, refreshValue] of [["originalclient", "old"], ["ptbrclient", "ebt-cognito-v1:ptbrclient:old"]]) {
+    clientId = id;
+    freshToken = signCognitoJwt(id, 600, {});
+    const current = await request(`session=${freshToken}; logged_in=${marker}`);
+    assert.deepEqual(await current.json(), identity);
+    assert.deepEqual(current.headers.getSetCookie(), []);
+    const stale = signCognitoJwt(id, -60, {});
+    const expiredCookies = `session=${stale}; refresh=${encodeURIComponent(refreshValue)}`;
+    for (const cookie of [`; logged_in=${marker}`, "; logged_in=1", "; logged_in=invalid", ""]) {
+      const refreshed = await request(expiredCookies + cookie);
+      assert.deepEqual(await refreshed.json(), identity);
+      const cookies = refreshed.headers.getSetCookie();
+      assert.ok(cookies.some((cookie) => cookie.startsWith("session=")));
+      assert.ok(cookies.every((cookie) => !cookie.startsWith("logged_in=")));
+    }
   }
-  const expired = signCognitoJwt("ptbrclient", -60);
+  assert.equal(fetchMock.mock.callCount(), 8);
+  fetchMock.mock.resetCalls();
+  const expired = signCognitoJwt("ptbrclient", -60, {});
   const refresh = encodeURIComponent("ebt-cognito-v1:ptbrclient:old");
+  const signatureStart = expired.lastIndexOf(".") + 1;
+  const badSignature = expired.slice(0, signatureStart)
+    + (expired[signatureStart] === "A" ? "B" : "A") + expired.slice(signatureStart + 1);
   for (const cookie of [
-    `session=${signCognitoJwt("unknownclient", 600)}`,
-    `session=${signCognitoJwt("unknownclient", -60)}; refresh=${refresh}`,
+    `session=${badSignature}; refresh=${refresh}`,
+    `session=${signCognitoJwt("ptbrclient", -60, { token_use: "access" })}; refresh=${refresh}`,
+    `session=${signCognitoJwt("ptbrclient", -60, { nbf: Math.floor(Date.now() / 1000) + 600 })}; refresh=${refresh}`,
+    `session=${signCognitoJwt("unknownclient", 600, {})}`,
+    `session=${signCognitoJwt("unknownclient", -60, {})}; refresh=${refresh}`,
     `session=${expired}; refresh=old`,
   ]) {
     assert.equal(await (await request(cookie)).json(), null);
@@ -346,10 +388,28 @@ test("OAuth browser sessions recognize only configured Cognito clients and refre
   assert.deepEqual(await refreshed.json(), identity);
   assert.ok(refreshed.headers.getSetCookie().some((cookie) => cookie.startsWith(`refresh=${encodeURIComponent("ebt-cognito-v1:ptbrclient:rotated")};`)));
   assert.equal(fetchMock.mock.callCount(), 1);
-  freshToken = signCognitoJwt("originalclient", 600);
+  freshToken = signCognitoJwt("originalclient", 600, {});
   const wrongClient = await request(`session=${expired}; refresh=${refresh}`);
   assert.equal(await wrongClient.json(), null);
   assert.equal(fetchMock.mock.callCount(), 2);
+
+  const currentSession = `session=${signCognitoJwt("ptbrclient", 600, {})}`;
+  deleted = true;
+  for (const cookie of [currentSession, `session=${expired}; refresh=${refresh}`]) {
+    const response = await request(cookie);
+    assert.equal(await response.json(), null);
+    assert.match(response.headers.getSetCookie().join("\n"), /session=;[\s\S]*refresh=;[\s\S]*logged_in=;/u);
+  }
+  assert.equal(fetchMock.mock.callCount(), 2);
+
+  const missingFunction = Object.assign(new Error("Deletion lookup is unavailable before migration"), { code: "42883" });
+  sqlError = missingFunction;
+  assert.deepEqual(await (await request(currentSession)).json(), identity);
+  for (const code of ["42501", "08006"]) {
+    const databaseError = Object.assign(new Error("Deletion lookup failed"), { code });
+    sqlError = databaseError;
+    await assert.rejects(request(currentSession), (error) => error === databaseError);
+  }
 });
 
 const validProxyJwtPayload = (): Readonly<Record<string, unknown>> => {

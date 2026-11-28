@@ -2,6 +2,12 @@ import { Suspense } from "react";
 import { headers } from "next/headers";
 
 import { cn } from "@/lib/cn";
+import {
+  ACCOUNT_DELETION_QUERY_PARAM,
+  ACCOUNT_DELETION_READY_HEADER,
+  AUTH_TIME_HEADER,
+  hasRecentSignIn,
+} from "@/lib/accountDeletion";
 import { isDemoMode } from "@/lib/demoMode";
 import { DEFAULT_USER_SETTINGS, type SupportedLocale } from "@/lib/locale";
 import { getDemoLocalePreference, getLocaleCookie } from "@/lib/localeCookie";
@@ -11,12 +17,13 @@ import { getFilteredCategories } from "@/server/filteredCategories";
 import { getAvailableCurrencies } from "@/server/getAvailableCurrencies";
 import { getConfiguredAuthMode } from "@/server/authMode";
 import { getReportCurrency } from "@/server/reportCurrency";
-import { extractUserIdFromHeaders, extractWorkspaceIdFromHeaders } from "@/server/userId";
+import { extractUserEmailFromHeaders, extractUserIdFromHeaders, extractWorkspaceIdFromHeaders } from "@/server/userId";
 import { getCategories } from "@/server/transactions/getTransactions";
 import { getUserSettings } from "@/server/userSettings";
 import { queryAs } from "@/server/db";
 import { listAgentConnections } from "@/server/agent/connections";
 import { AgentConnectionsManager } from "@/ui/settings/AgentConnectionsManager";
+import { AccountDeletion } from "@/ui/settings/AccountDeletion";
 import { FilteredCategorySettings } from "@/ui/settings/FilteredCategorySettings";
 import { PublicMonthlyShareSettings } from "@/ui/settings/PublicMonthlyShareSettings";
 import { UserSettingsForm } from "@/ui/settings/UserSettingsForm";
@@ -138,14 +145,19 @@ async function AgentConnectionsData() {
   );
 }
 
-export default async function SettingsPage() {
+export default async function SettingsPage({
+  searchParams,
+}: Readonly<{ searchParams: Promise<{ [ACCOUNT_DELETION_QUERY_PARAM]?: string | string[] }> }>) {
+  const headersList = await headers();
   const demo = await isDemoMode();
+  const params = await searchParams;
+  const accountDeletionSubject = !demo && headersList.get(ACCOUNT_DELETION_READY_HEADER) === "true"
+    && headersList.get("x-user-email-verified") === "true" ? extractUserIdFromHeaders(headersList) : null;
   let locale = DEFAULT_USER_SETTINGS.locale;
   if (demo) {
     locale = await getLocaleCookie();
   } else {
     try {
-      const headersList = await headers();
       const userId = extractUserIdFromHeaders(headersList);
       const workspaceId = extractWorkspaceIdFromHeaders(headersList);
       const initialLocale = await getLocaleCookie();
@@ -191,6 +203,18 @@ export default async function SettingsPage() {
           <AgentConnectionsData />
         </Suspense>
       </section>
+
+      {accountDeletionSubject !== null && (
+        <section className={cn("panel", settingsStyles.dangerPanel)}>
+          <AccountDeletion
+            key={accountDeletionSubject}
+            subject={accountDeletionSubject}
+            email={extractUserEmailFromHeaders(headersList)}
+            recentlySignedIn={hasRecentSignIn(headersList.get(AUTH_TIME_HEADER), Date.now())}
+            expanded={params[ACCOUNT_DELETION_QUERY_PARAM] === "1"}
+          />
+        </section>
+      )}
     </main>
   );
 }

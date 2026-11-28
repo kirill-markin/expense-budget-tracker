@@ -8,7 +8,7 @@ import { createSign, generateKeyPairSync } from "node:crypto";
 import { mock, test } from "node:test";
 import { NextRequest } from "next/server";
 
-import { proxy } from "./proxy";
+import { createAdminProxy } from "./proxy";
 import { getJwtVerifier } from "./server/cognitoAuth";
 import { getAdminConfig } from "./server/config";
 import { ADMIN_EMAIL_HEADER } from "./server/identity";
@@ -71,19 +71,56 @@ const signIdToken = (sub: string, email: string, audience: string, expiryOffset:
 const requestWithSession = (token: string): NextRequest =>
   new NextRequest("https://admin.example.com/users", { headers: { cookie: `session=${token}` } });
 
+const DELETED_SUBJECT = "deleted-admin-sub";
+
+const readDeletionStatus = mock.fn(async (subject: string): Promise<boolean> => subject === DELETED_SUBJECT);
+const proxy = createAdminProxy(readDeletionStatus);
+
 test("admits the exact admin email and forwards it unchanged", async () => {
   const response = await proxy(requestWithSession(signIdToken("admin-sub", ADMIN_EMAIL, CLIENT_ID, 600)));
 
   assert.equal(response.status, 200);
   assert.equal(response.headers.get(`x-middleware-request-${ADMIN_EMAIL_HEADER}`), ADMIN_EMAIL);
+  assert.deepEqual(readDeletionStatus.mock.calls.at(-1)?.arguments, ["admin-sub"]);
+});
+
+test("clears the session and redirects an allowlisted admin whose subject is deleted", async () => {
+  const response = await proxy(requestWithSession(signIdToken(DELETED_SUBJECT, ADMIN_EMAIL, LOCALIZED_CLIENT_ID, 600)));
+
+  assert.equal(response.status, 307);
+  assert.equal(response.headers.get("location"), "https://auth.example.com/login?redirect_uri=https%3A%2F%2Fadmin.example.com%2Fusers");
+  assert.equal(response.headers.get(`x-middleware-request-${ADMIN_EMAIL_HEADER}`), null);
+  assert.ok(response.headers.getSetCookie().some((cookie) => cookie.startsWith("session=;") && cookie.includes("Max-Age=0")));
+  assert.ok(response.headers.getSetCookie().some((cookie) => cookie.startsWith("logged_in=;") && cookie.includes("Max-Age=0")));
+  assert.deepEqual(readDeletionStatus.mock.calls.at(-1)?.arguments, [DELETED_SUBJECT]);
+});
+
+test("fails closed when the deletion-status reader fails", async () => {
+  const error = Object.assign(new Error("Deletion status database unavailable"), { code: "42501" });
+  const failingProxy = createAdminProxy(async (): Promise<boolean> => {
+    throw error;
+  });
+
+  await assert.rejects(failingProxy(requestWithSession(signIdToken("admin-sub", ADMIN_EMAIL, CLIENT_ID, 600))), error);
+});
+
+test("admits an allowlisted admin during the rollout before migration 0093", async () => {
+  const rolloutProxy = createAdminProxy(async (): Promise<boolean> => {
+    throw Object.assign(new Error("Deletion status function is undefined"), { code: "42883" });
+  });
+
+  const response = await rolloutProxy(requestWithSession(signIdToken("admin-sub", ADMIN_EMAIL, CLIENT_ID, 600)));
+  assert.equal(response.headers.get(`x-middleware-request-${ADMIN_EMAIL_HEADER}`), ADMIN_EMAIL);
 });
 
 test("forbids a case variant of the admin email and logs the user id, not the email", async () => {
   const logMock = mock.method(console, "log", (): void => {});
+  const readsBefore = readDeletionStatus.mock.callCount();
   try {
     const response = await proxy(requestWithSession(signIdToken("variant-sub", "Admin@Example.com", CLIENT_ID, 600)));
 
     assert.equal(response.status, 403);
+    assert.equal(readDeletionStatus.mock.callCount(), readsBefore);
     const lines = logMock.mock.calls.map((call): string => String(call.arguments[0]));
     assert.deepEqual(lines.map((line: string): unknown => JSON.parse(line)), [
       { domain: "admin_auth", action: "forbidden", userId: "variant-sub", path: "/users" },
@@ -91,6 +128,34 @@ test("forbids a case variant of the admin email and logs the user id, not the em
     assert.ok(lines.every((line: string): boolean => !line.toLowerCase().includes(ADMIN_EMAIL)));
   } finally {
     logMock.mock.restore();
+  }
+});
+
+test("admin refresh leaves the sign-in marker untouched for either Cognito client", async (t) => {
+  const marker = "ab".repeat(16);
+  t.mock.method(globalThis, "fetch", async (_input: RequestInfo | URL, options?: RequestInit) => {
+    const body = JSON.parse(String(options?.body)) as Readonly<{ ClientId: string; RefreshToken: string }>;
+    assert.equal(body.RefreshToken, "old");
+    return Response.json({ AuthenticationResult: { IdToken: signIdToken("admin-sub", ADMIN_EMAIL, body.ClientId, 600) } });
+  });
+  for (const [clientId, token] of [[CLIENT_ID, "old"], [LOCALIZED_CLIENT_ID, `ebt-cognito-v1:${LOCALIZED_CLIENT_ID}:old`]]) {
+    for (const value of [marker, "1", "invalid", null]) {
+      const signInCookie = value === null ? "" : `; logged_in=${value}`;
+      const makeRequest = (expiry: number): NextRequest => {
+        const session = signIdToken("admin-sub", ADMIN_EMAIL, clientId, expiry);
+        return new NextRequest("https://admin.example.com/users", {
+          headers: { cookie: `session=${session}; refresh=${encodeURIComponent(token)}${signInCookie}` },
+        });
+      };
+      const live = await proxy(makeRequest(600));
+      assert.equal(live.headers.get(`x-middleware-request-${ADMIN_EMAIL_HEADER}`), ADMIN_EMAIL);
+      assert.deepEqual(live.headers.getSetCookie(), []);
+      const expired = await proxy(makeRequest(-60));
+      assert.equal(expired.headers.get(`x-middleware-request-${ADMIN_EMAIL_HEADER}`), ADMIN_EMAIL);
+      const cookies = expired.headers.getSetCookie();
+      assert.ok(cookies.some((cookie) => cookie.startsWith("session=")));
+      assert.ok(cookies.every((cookie) => !cookie.startsWith("logged_in=")));
+    }
   }
 });
 
@@ -115,8 +180,12 @@ test("admin accepts a localized Cognito client and refreshes its cookies while r
       headers: { cookie: `session=${session}; refresh=${refreshCookie}` },
     });
   const foreignExpired = signIdToken("admin-sub", ADMIN_EMAIL, "unknownclient", -60);
+  const missingSubject = signIdToken("", ADMIN_EMAIL, LOCALIZED_CLIENT_ID, -60);
+  const deletedExpired = signIdToken(DELETED_SUBJECT, ADMIN_EMAIL, LOCALIZED_CLIENT_ID, -60);
   assert.equal((await proxy(requestWithRefresh(foreignExpired, refresh))).status, 307);
+  assert.equal((await proxy(requestWithRefresh(missingSubject, refresh))).status, 307);
   assert.equal((await proxy(requestWithRefresh(expired, "old"))).status, 307);
+  assert.equal((await proxy(requestWithRefresh(deletedExpired, refresh))).status, 307);
   assert.equal(fetchMock.mock.callCount(), 0);
 
   const refreshed = await proxy(requestWithRefresh(expired, refresh));
@@ -126,5 +195,19 @@ test("admin accepts a localized Cognito client and refreshes its cookies while r
   assert.equal(fetchMock.mock.callCount(), 1);
   fresh = signIdToken("admin-sub", ADMIN_EMAIL, CLIENT_ID, 600);
   assert.equal((await proxy(requestWithRefresh(expired, refresh))).status, 307);
-  assert.equal(fetchMock.mock.callCount(), 2);
+  fresh = signIdToken("another-sub", ADMIN_EMAIL, LOCALIZED_CLIENT_ID, 600);
+  assert.equal((await proxy(requestWithRefresh(expired, refresh))).status, 307);
+  assert.equal(fetchMock.mock.callCount(), 3);
+
+  fresh = signIdToken("admin-sub", ADMIN_EMAIL, LOCALIZED_CLIENT_ID, 600);
+  let deletionReads = 0;
+  const concurrentDeletionProxy = createAdminProxy(async (subject): Promise<boolean> => {
+    assert.equal(subject, "admin-sub");
+    deletionReads += 1;
+    return deletionReads === 2;
+  });
+  const deletedDuringRefresh = await concurrentDeletionProxy(requestWithRefresh(expired, refresh));
+  assert.equal(deletedDuringRefresh.status, 307);
+  assert.equal(deletionReads, 2);
+  assert.ok(deletedDuringRefresh.headers.getSetCookie().every((cookie) => cookie.includes("Max-Age=0")));
 });

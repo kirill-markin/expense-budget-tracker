@@ -27,6 +27,7 @@ import {
   type RefreshResult,
 } from "@/server/cognitoAuth";
 import { getAdminConfig, type AdminConfig, type CognitoAuthConfig } from "@/server/config";
+import { queryReport } from "@/server/db";
 import { ADMIN_EMAIL_HEADER } from "@/server/identity";
 import { log } from "@/server/logger";
 
@@ -136,16 +137,30 @@ type VerifiedSession = Readonly<{
   refreshed: RefreshResult | null;
 }>;
 
+type AccountDeletionReader = (subject: string) => Promise<boolean>;
+
+const isAccountDeleted = async (readDeletionStatus: AccountDeletionReader, subject: string): Promise<boolean> => {
+  try {
+    return await readDeletionStatus(subject);
+  } catch (error) {
+    // The ECS rollout precedes the account-deletion migration.
+    if (error instanceof Error && "code" in error && error.code === "42883") return false;
+    throw error;
+  }
+};
+
 /** Without verified claims the request goes to login; `clearCookies` tells whether the stored session is unusable. */
 const verifySession = async (
   auth: CognitoAuthConfig,
   request: NextRequest,
+  readDeletionStatus: AccountDeletionReader,
 ): Promise<VerifiedSession | Readonly<{ clearCookies: boolean }>> => {
   const sessionCookie = request.cookies.get("session")?.value ?? "";
   if (sessionCookie === "") return { clearCookies: false };
 
   const verifier = getJwtVerifier(auth);
-  let clientId: string | null;
+  let subject: string;
+  let clientId: string;
   try {
     return { claims: await verifier.verify(sessionCookie, { includeRawJwtInErrors: true }), refreshed: null };
   } catch (error) {
@@ -153,14 +168,25 @@ const verifySession = async (
       log({ domain: "admin_auth", action: "session_invalid", error: errorMessage(error) });
       return { clearCookies: true };
     }
-    clientId = readCognitoIdTokenClientId(error.rawJwt?.payload, auth.cognitoClients);
+    // Signature verification precedes expiry; the token-use, client, and nbf checks follow it.
+    const payload = error.rawJwt?.payload;
+    const staleClientId = readCognitoIdTokenClientId(payload, auth.cognitoClients);
+    if (payload === undefined || staleClientId === null || typeof payload.sub !== "string" || payload.sub === ""
+      || (payload.nbf !== undefined && payload.nbf > Date.now() / 1000)) {
+      return { clearCookies: true };
+    }
+    subject = payload.sub;
+    clientId = staleClientId;
   }
 
   const refreshCookie = request.cookies.get("refresh")?.value ?? "";
-  if (refreshCookie === "" || clientId === null) return { clearCookies: true };
+  if (refreshCookie === "" || await isAccountDeleted(readDeletionStatus, subject)) return { clearCookies: true };
   try {
     const refreshed = await refreshTokens(auth, refreshCookie, clientId);
     const claims = await verifier.verify(refreshed.idToken, { clientId });
+    if (claims.sub !== subject || claims.aud !== clientId || typeof claims.exp !== "number") {
+      throw new Error("Refreshed Cognito ID token must match the session subject and client and have an expiry");
+    }
     log({ domain: "admin_auth", action: "refresh" });
     return { claims, refreshed };
   } catch (error) {
@@ -169,14 +195,29 @@ const verifySession = async (
   }
 };
 
+const readAccountDeletionStatus: AccountDeletionReader = async (subject) => {
+  const [deleted] = await queryReport(
+    "account_deletion_status",
+    "SELECT public.is_account_deleted($1) AS deleted",
+    [subject],
+    (row): boolean => {
+      if (typeof row.deleted !== "boolean") throw new Error("Account deletion status returned no boolean");
+      return row.deleted;
+    },
+  );
+  if (deleted === undefined) throw new Error("Account deletion status returned no row");
+  return deleted;
+};
+
 const handleCognitoRequest = async (
   config: AdminConfig,
   auth: CognitoAuthConfig,
   request: NextRequest,
   nonce: string,
   csp: string,
+  readDeletionStatus: AccountDeletionReader,
 ): Promise<NextResponse> => {
-  const session = await verifySession(auth, request);
+  const session = await verifySession(auth, request, readDeletionStatus);
   if (!("claims" in session)) {
     return redirectToLogin(auth, config.adminOrigin, request, session.clearCookies, csp);
   }
@@ -187,6 +228,15 @@ const handleCognitoRequest = async (
   }
 
   const email = typeof session.claims.email === "string" ? session.claims.email : null;
+  if (decision === "allowed" || session.refreshed !== null) {
+    const subject = session.claims.sub;
+    if (typeof subject !== "string" || subject === "") {
+      return redirectToLogin(auth, config.adminOrigin, request, true, csp);
+    }
+    if (await isAccountDeleted(readDeletionStatus, subject)) {
+      return redirectToLogin(auth, config.adminOrigin, request, true, csp);
+    }
+  }
   const response = decision === "allowed" && email !== null
     ? forwardAsAdmin(request, email, nonce, csp)
     : rewriteToForbidden(request, nonce, csp);
@@ -202,7 +252,9 @@ const handleCognitoRequest = async (
   return response;
 };
 
-export const proxy = async (request: NextRequest): Promise<NextResponse> => {
+export const createAdminProxy = (
+  readDeletionStatus: AccountDeletionReader,
+): ((request: NextRequest) => Promise<NextResponse>) => async (request) => {
   const config = getAdminConfig();
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
   const csp = buildCsp(nonce, config.adminOrigin);
@@ -223,8 +275,10 @@ export const proxy = async (request: NextRequest): Promise<NextResponse> => {
     return forwardAsAdmin(request, LOCAL_ADMIN_EMAIL, nonce, csp);
   }
 
-  return handleCognitoRequest(config, config.auth, request, nonce, csp);
+  return handleCognitoRequest(config, config.auth, request, nonce, csp, readDeletionStatus);
 };
+
+export const proxy = createAdminProxy(readAccountDeletionStatus);
 
 export const config = {
   matcher: ["/((?!_next/static|_next/image|health$).*)"],

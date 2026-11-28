@@ -6,7 +6,7 @@
  */
 import type { NextRequest } from "next/server";
 import { revokeRefreshToken } from "@/server/cognitoAuth";
-import { clearAuthCookies } from "@/server/cookies";
+import { ACCOUNT_DELETION_RECEIPT_COOKIE, clearAccountDeletionReceiptCookie, clearAuthCookies } from "@/server/cookies";
 import { getConfiguredAuthMode } from "@/server/authMode";
 
 export const POST = async (request: NextRequest): Promise<Response> => {
@@ -25,6 +25,9 @@ export const POST = async (request: NextRequest): Promise<Response> => {
   headers.set("Content-Type", "application/json");
 
   clearAuthCookies(headers);
+  if (request.cookies.has(ACCOUNT_DELETION_RECEIPT_COOKIE)) {
+    clearAccountDeletionReceiptCookie(headers);
+  }
 
   // Clear legacy ALB session cookies
   for (let i = 0; i <= 2; i++) {

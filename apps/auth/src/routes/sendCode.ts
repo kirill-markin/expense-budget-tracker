@@ -14,6 +14,7 @@
 import { randomBytes, randomInt } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { setCookie } from "hono/cookie";
+import { readBrowserCognitoClients } from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
 import { parseSupportedLocale, type SupportedLocale } from "@expense-budget-tracker/agent-shared/locales";
 import { browserError } from "../i18n/browserErrors.js";
 import { createBrowserOtpChallenge } from "../server/otp/otpChallengeStore.js";
@@ -21,6 +22,7 @@ import { getClientIp } from "../server/clientIp.js";
 import { initiateBrowserEmailOtp, signInWithPassword, type TokenResult } from "../server/cognitoAuth.js";
 import { getDemoEmailPassword } from "../server/demoEmailAccess.js";
 import { log, maskEmail } from "../server/logger.js";
+import { issueBrowserSession } from "../server/oauth/session.js";
 import { checkAndRecordOtpSendDecision, type OtpSendDecision } from "../server/otp/otpRateLimit.js";
 import { hasUndeliverableReservedDomain } from "../server/reservedEmailDomains.js";
 
@@ -40,6 +42,7 @@ type SendCodeDependencies = Readonly<{
   getClientIp: (context: Context) => string;
   initiateEmailOtp: (email: string, locale: SupportedLocale | null) => Promise<Readonly<{ session: string }>>;
   signInWithPassword: (email: string, password: string) => Promise<TokenResult>;
+  issueDemoBrowserSession: (context: Context, tokens: TokenResult) => Promise<boolean>;
   getDemoEmailPassword: (email: string) => string | null;
   checkAndRecordOtpSendDecision: (normalizedEmail: string, requestIp: string) => Promise<OtpSendDecision>;
   createBrowserOtpChallenge: (
@@ -76,14 +79,9 @@ export const createSendCodeApp = (dependencies: SendCodeDependencies): Hono => {
     if (demoPassword !== null) {
       try {
         const tokens = await dependencies.signInWithPassword(email, demoPassword);
-        const cookieDomain = process.env.COOKIE_DOMAIN ?? "";
-        const domainOpt = cookieDomain === "" ? undefined : cookieDomain;
-        const cookieOpts = { path: "/", maxAge: 3024000, httpOnly: true, secure: true, sameSite: "Lax" as const, domain: domainOpt };
-
-        setCookie(c, "session", tokens.idToken, cookieOpts);
-        setCookie(c, "refresh", tokens.refreshToken, cookieOpts);
-        setCookie(c, "logged_in", "1", { ...cookieOpts, httpOnly: false });
-
+        if (!(await dependencies.issueDemoBrowserSession(c, tokens))) {
+          return c.json(browserError("demo_sign_in_failed"), 500);
+        }
         log({ domain: "auth", action: "send_code_demo_sign_in", maskedEmail: maskEmail(email) });
         return c.json({ ok: true, idToken: tokens.idToken, refreshToken: tokens.refreshToken, expiresIn: tokens.expiresIn });
       } catch (err) {
@@ -158,6 +156,8 @@ const app = createSendCodeApp({
   getClientIp,
   initiateEmailOtp: initiateBrowserEmailOtp,
   signInWithPassword,
+  issueDemoBrowserSession: (c, tokens) =>
+    issueBrowserSession(c, tokens, readBrowserCognitoClients(process.env).defaultClientId),
   getDemoEmailPassword,
   checkAndRecordOtpSendDecision,
   createBrowserOtpChallenge,

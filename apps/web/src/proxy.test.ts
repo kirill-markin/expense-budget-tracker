@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { NextRequest } from "next/server";
 import { PROXY_JWT_UNAUTHORIZED_MESSAGE } from "@expense-budget-tracker/agent-shared/proxy-jwt";
+import { ACCOUNT_DELETION_RECEIPT_PATH } from "@/lib/accountDeletion";
 import { getLocaleFromRequest } from "@/lib/localeCookie";
+import { ACCOUNT_DELETION_RECEIPT_COOKIE } from "@/server/cookies";
 import { isPublicPath, proxy, resolveWorkspaceIdFromCookie } from "./proxy";
 
 const MANAGED_ENV_KEYS = [
@@ -122,6 +124,53 @@ test("proxy allows public monthly share pages without auth cookies", async (): P
     assert.equal(pageResponse.headers.get("location"), null);
     assert.equal(apiResponse.status, 200);
     assert.equal(apiResponse.headers.get("location"), null);
+  });
+});
+
+test("the receipt requires a marker from an ended session", async (): Promise<void> => {
+  await withCognitoEnv(async (): Promise<void> => {
+    const unmarked = await proxy(createRequest(`${ACCOUNT_DELETION_RECEIPT_PATH}?accepted=1`));
+    assert.equal(unmarked.status, 303);
+    assert.equal(unmarked.headers.get("location"), "https://app.example.com/settings");
+
+    const url = `https://app.example.com${ACCOUNT_DELETION_RECEIPT_PATH}`;
+    const cookie = `${ACCOUNT_DELETION_RECEIPT_COOKIE}=1`;
+    const signedIn = await proxy(new NextRequest(url, { headers: { cookie: `${cookie}; session=new-session` } }));
+    assert.equal(signedIn.status, 303);
+    assert.equal(signedIn.headers.get("location"), "https://app.example.com/settings");
+    assert.deepEqual(signedIn.headers.getSetCookie(), []);
+
+    const marked = await proxy(new NextRequest(url, {
+      headers: { cookie, "x-user-id": "injected-user" },
+    }));
+    assert.equal(marked.status, 200);
+    assert.equal(marked.headers.get("cache-control"), "no-store");
+    assert.equal(marked.headers.get("x-middleware-request-x-user-id"), null);
+
+    const markedNavigation = await proxy(new NextRequest("https://app.example.com/transactions", {
+      headers: { cookie, RSC: "1" },
+    }));
+    assert.equal(markedNavigation.status, 303);
+    assert.equal(markedNavigation.headers.get("location"), url);
+    assert.deepEqual(markedNavigation.headers.getSetCookie(), []);
+  });
+});
+
+test("deletion reauthentication refuses to sign out without a verifiable session", async (): Promise<void> => {
+  await withCognitoEnv(async (): Promise<void> => {
+    const csrf = "a".repeat(64);
+    const headers = { cookie: `__Host-csrf=${csrf}`, "x-csrf-token": csrf, origin: "https://app.example.com" };
+
+    const ordinary = await proxy(new NextRequest("https://app.example.com/api/auth/logout", { method: "POST", headers }));
+    assert.equal(ordinary.status, 200);
+
+    const reauth = await proxy(new NextRequest("https://app.example.com/api/auth/logout?delete-account=1", {
+      method: "POST",
+      headers,
+    }));
+    assert.equal(reauth.status, 428);
+    assert.equal(reauth.headers.get("location"), null);
+    assert.deepEqual(reauth.headers.getSetCookie(), []);
   });
 });
 

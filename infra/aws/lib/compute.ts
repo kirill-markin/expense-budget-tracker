@@ -277,6 +277,11 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
   );
 
   webTaskDef.addToTaskRolePolicy(new iam.PolicyStatement({
+    actions: ["cognito-idp:AdminDisableUser", "cognito-idp:AdminDeleteUser"],
+    resources: [props.userPoolArn],
+  }));
+
+  webTaskDef.addToTaskRolePolicy(new iam.PolicyStatement({
     actions: ["lambda:InvokeFunction"],
     resources: [props.chatSandboxFn.functionArn],
   }));

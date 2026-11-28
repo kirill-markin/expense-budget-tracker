@@ -758,6 +758,14 @@ type AuthEvent =
   | Readonly<{ domain: "auth"; action: "proxy_auth_error"; error: string }>
   | Readonly<{ domain: "auth"; action: "error"; error: string }>;
 
+type AccountDeletionEvent = Readonly<{
+  domain: "account-deletion";
+  action: "error";
+  leaseId: string;
+  task: "files" | "identity";
+  error: string;
+}>;
+
 /**
  * A pooled Postgres connection failed while idle, usually because the server
  * closed it (RDS maintenance, restart, or failover). node-postgres discards the
@@ -799,6 +807,7 @@ type LogEvent =
   | ApiEvent
   | SqlApiEvent
   | AuthEvent
+  | AccountDeletionEvent
   | DbEvent
   | TelemetryEvent;
 
