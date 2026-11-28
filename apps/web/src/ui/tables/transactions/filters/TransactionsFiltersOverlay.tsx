@@ -8,7 +8,7 @@ import { useTranslation } from "react-i18next";
 import { useCellOverlayPosition } from "@/ui/tables/overlays/useCellOverlayPosition";
 import { cn } from "@/lib/cn";
 
-import type { FilterMultiSelectOption } from "@/ui/tables/shared/filterMultiSelectOption";
+import { createFilterOptionMatcher, type FilterMultiSelectOption } from "@/ui/tables/shared/filterMultiSelectOption";
 import panelStyles from "@/ui/tables/shared/TablePanel.module.css";
 import tableStyles from "@/ui/tables/shared/TableUi.module.css";
 import type { TransactionsTableFilter } from "../editing/useEditableTransactionsTable";
@@ -84,15 +84,14 @@ const sortOptionsBySelection = (
   query: string,
   locale: string,
 ): ReadonlyArray<FilterMultiSelectOption> => {
-  const normalizedQuery = query.trim().toLocaleLowerCase(locale);
+  const matchesQuery = createFilterOptionMatcher(query.trim(), locale);
   const sorted = [...options].sort((left, right) => left.label.localeCompare(right.label, locale));
   const selected = sorted.filter((option) => selectedSet.has(option.value));
   const unselected = sorted.filter((option) => {
     if (selectedSet.has(option.value)) {
       return false;
     }
-    return option.label.toLocaleLowerCase(locale).includes(normalizedQuery)
-      || option.value.toLocaleLowerCase(locale).includes(normalizedQuery);
+    return matchesQuery(option);
   });
 
   return [...selected, ...unselected];
