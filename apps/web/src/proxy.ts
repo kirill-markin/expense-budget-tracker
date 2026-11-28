@@ -20,7 +20,7 @@
  * their caller is server-side code holding a signed capability, not a browser.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { CHAT_SANDBOX_SQL_ROUTE_PATH } from "@expense-budget-tracker/agent-shared";
+import { BROWSER_LOGOUT_RETURN_PATH, CHAT_SANDBOX_SQL_ROUTE_PATH } from "@expense-budget-tracker/agent-shared";
 import {
   BROWSER_SIGN_IN_COOKIE_NAME,
   readBrowserSignInMarker,
@@ -31,15 +31,15 @@ import {
   PROXY_JWT_UNAUTHORIZED_MESSAGE,
   type ProxyJwtAuthenticator,
 } from "@expense-budget-tracker/agent-shared/proxy-jwt";
-import { CARRY_LOCALE_QUERY_PARAM, LOCALE_REGISTRY } from "@expense-budget-tracker/agent-shared/locales";
-import { parseLocaleHint, readAppLocaleCookie } from "@/lib/localeCookie";
 import { appendBrowserSessionCookies, refreshTokens, verifyBrowserSession } from "@/server/cognitoAuth";
 import { log } from "@/server/logger";
 import {
   ACCOUNT_DELETION_RECEIPT_COOKIE,
+  BROWSER_LOGOUT_COOKIE,
   BROWSER_SIGN_IN_MARKER_HEADER,
   clearAccountDeletionReceiptCookie,
   clearAuthCookies,
+  clearBrowserLogoutCookie,
   setAccountDeletionReceiptCookies,
 } from "@/server/cookies";
 import { LOCAL_USER_EMAIL } from "@/server/users";
@@ -50,9 +50,11 @@ import {
   ACCOUNT_DELETION_QUERY_PARAM,
   ACCOUNT_DELETION_READY_HEADER,
   ACCOUNT_DELETION_RECEIPT_PATH,
+  ACCOUNT_DELETION_RETURN_PATH,
   AUTH_TIME_HEADER,
 } from "@/lib/accountDeletion";
 import { getAccountDeletionState, type AccountDeletionState } from "@/server/accountDeletionStore";
+import { buildBrowserLoginUrl } from "@/server/browserLogin";
 
 const LOCAL_USER_ID = "local";
 const LOCAL_WORKSPACE_ID = "local";
@@ -88,28 +90,16 @@ const PUBLIC_PATH_PATTERNS: ReadonlyArray<RegExp> = [
   /^\/api\/share\/monthly\/[^/]+$/u,
 ];
 
-const getAuthDomain = (): string => {
-  const domain = process.env.AUTH_DOMAIN ?? "";
-  if (domain === "") throw new Error("AUTH_DOMAIN is not configured");
-  return domain;
-};
-
 const buildAuthRedirectUrl = (request: NextRequest): URL => {
-  const authDomain = getAuthDomain();
-  const corsOrigin = process.env.CORS_ORIGIN ?? request.nextUrl.origin;
-  const protocol = corsOrigin.startsWith("https://") ? "https" : "http";
-  const loginUrl = new URL(`${protocol}://${authDomain}/login`);
-  const returnPath = request.nextUrl.pathname + request.nextUrl.search;
-  const redirectUri = returnPath !== "/" ? `${corsOrigin}${returnPath}` : corsOrigin;
-  loginUrl.searchParams.set("redirect_uri", redirectUri);
-
-  const locale = parseLocaleHint(request.nextUrl.searchParams) ?? readAppLocaleCookie(request.headers);
-  if (locale === null) {
-    loginUrl.searchParams.set(CARRY_LOCALE_QUERY_PARAM, "1");
-  } else {
-    loginUrl.searchParams.set("lang", LOCALE_REGISTRY[locale].tag);
+  const { pathname, search, searchParams } = request.nextUrl;
+  let returnPath = pathname + search;
+  // Older tabs may reload their current page when the POST clears the session cookies.
+  if (isReadRequest(request) && !pathname.startsWith("/api/")) {
+    const action = request.cookies.get(BROWSER_LOGOUT_COOKIE)?.value;
+    if (action === "delete-account") returnPath = ACCOUNT_DELETION_RETURN_PATH;
+    else if (action === "logout") returnPath = BROWSER_LOGOUT_RETURN_PATH;
   }
-  return loginUrl;
+  return buildBrowserLoginUrl(returnPath, searchParams, request.headers);
 };
 
 const getAuthMode = (): AuthMode => {
@@ -270,6 +260,9 @@ const forwardWithIdentity = (
   maybeAttachCsrfCookie(request, response);
   if (accountDeletionState === "available" && request.cookies.has(ACCOUNT_DELETION_RECEIPT_COOKIE)) {
     clearAccountDeletionReceiptCookie(response.headers);
+  }
+  if (accountDeletionState === "available" && signInMarker !== undefined && request.cookies.has(BROWSER_LOGOUT_COOKIE)) {
+    clearBrowserLogoutCookie(response.headers);
   }
   return response;
 };

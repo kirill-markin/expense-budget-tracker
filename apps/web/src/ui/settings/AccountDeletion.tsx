@@ -7,7 +7,9 @@ import {
   ACCOUNT_DELETION_PATH,
   ACCOUNT_DELETION_QUERY_PARAM,
   ACCOUNT_DELETION_RECEIPT_PATH,
+  ACCOUNT_DELETION_RETURN_PATH,
 } from "@/lib/accountDeletion";
+import { readBrowserLogoutRedirect } from "@/lib/browserLogout";
 import { cn } from "@/lib/cn";
 import { fetchWithCsrf, hasCsrfToken } from "@/lib/csrf";
 import { invalidateTrackerSession } from "@/lib/trackerHistory";
@@ -45,7 +47,7 @@ export function AccountDeletion({ subject, email, recentlySignedIn, expanded }: 
   const reloadSettingsWithoutCsrf = (): boolean => {
     if (hasCsrfToken()) return false;
     invalidateTrackerSession();
-    window.location.replace(`/settings?${ACCOUNT_DELETION_QUERY_PARAM}=1`);
+    window.location.replace(ACCOUNT_DELETION_RETURN_PATH);
     return true;
   };
 
@@ -64,7 +66,9 @@ export function AccountDeletion({ subject, email, recentlySignedIn, expanded }: 
         return;
       }
       if (!response.ok) throw new Error("Account deletion reauthentication could not sign out");
-      window.location.assign(`/settings?${ACCOUNT_DELETION_QUERY_PARAM}=1`);
+      const redirectTo = await readBrowserLogoutRedirect(response, ACCOUNT_DELETION_RETURN_PATH);
+      invalidateTrackerSession();
+      window.location.replace(redirectTo);
     } catch {
       setError("accountDeletion.requestFailed");
       setBusy(false);

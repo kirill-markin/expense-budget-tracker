@@ -10,8 +10,6 @@ import type { AgentConnectionRow } from "@/server/agent/connections";
 
 import settingsStyles from "./SettingsForm.module.css";
 
-const MACHINE_API_BASE_URL = "https://api.expense-budget-tracker.com/v1";
-const MACHINE_API_DISCOVERY_URL = `${MACHINE_API_BASE_URL}/`;
 const COPY_FEEDBACK_MS = 1500;
 
 type AccessCardId = "agent";
@@ -26,14 +24,14 @@ type AccessCard = Readonly<{
   snippet: string;
 }>;
 
-const ACCESS_CARDS: ReadonlyArray<AccessCard> = [
+const buildAccessCards = (discoveryUrl: string): ReadonlyArray<AccessCard> => [
   {
     id: "agent",
     titleKey: "agentAccess.agentTitle",
     descriptionKey: "agentAccess.agentDescription",
     linkKey: "agentAccess.discoveryLink",
-    href: MACHINE_API_DISCOVERY_URL,
-    snippet: `Start with GET ${MACHINE_API_DISCOVERY_URL}
+    href: discoveryUrl,
+    snippet: `Start with GET ${discoveryUrl}
 Follow the response instructions for signup, login, and workspace setup.`,
   },
 ];
@@ -42,6 +40,7 @@ type Props = Readonly<{
   initialConnections: ReadonlyArray<AgentConnectionRow>;
   /** True only in AUTH_MODE=proxy_jwt, where the edge has already authenticated the user. */
   canCreateApiKey: boolean;
+  discoveryUrl: string;
 }>;
 
 type ConnectionIdentity = Readonly<{
@@ -219,7 +218,7 @@ export const AgentConnectionsManager = (props: Props): ReactElement => {
   return (
     <div className={settingsStyles.form}>
       <div className={settingsStyles.accessGrid}>
-        {ACCESS_CARDS.map((card) => (
+        {buildAccessCards(props.discoveryUrl).map((card) => (
           <section key={card.id} className={settingsStyles.accessCard}>
             <div className={settingsStyles.rowWide}>
               <h2 className={settingsStyles.accessTitle}>{t(card.titleKey)}</h2>

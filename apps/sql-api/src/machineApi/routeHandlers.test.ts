@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { AgentEnvelope } from "@expense-budget-tracker/agent-shared";
 import {
   createSqlExecutionDeadline,
   MAX_SQL_RESULT_CHARS,
@@ -96,6 +97,60 @@ test("conventional OpenAPI paths remain public source-discovery probes", async (
 
   assert.deepEqual(responses.map((response) => response.statusCode), [200, 200]);
   assert.deepEqual(payloads, [expectedPayload, expectedPayload]);
+});
+
+test("REST discovery uses the Gateway domain and keeps legacy and container onboarding", async (t): Promise<void> => {
+  const legacyApi = "https://api.example.com/v1";
+  const legacyAuth = "https://auth.example.com";
+  const nentafApi = "https://api.nentaf.example/v1";
+  const nentafAuth = "https://auth.nentaf.example";
+  const nentafMcp = "https://mcp.nentaf.example/mcp";
+  const nentafHost = new URL(nentafApi).host;
+  t.mock.property(process, "env", {
+    ...process.env,
+    AUTH_MODE: "cognito",
+    PUBLIC_API_BASE_URL: legacyApi,
+    PUBLIC_AUTH_BASE_URL: legacyAuth,
+    NENTAF_PUBLIC_API_BASE_URL: nentafApi,
+    NENTAF_OAUTH_ISSUER: nentafAuth,
+    NENTAF_OAUTH_RESOURCE: nentafMcp,
+  });
+  const handler = createMachineApiHandler({});
+  const gatewayRequest = (path: string, domainName: string) => {
+    const event = createEvent({ path, headers: { Host: nentafHost, "x-forwarded-host": nentafHost } });
+    return { ...event, requestContext: { ...event.requestContext, domainName } };
+  };
+
+  for (const path of ["/v1/", "/v1/agent"]) {
+    for (const [domain, api, auth, mcp] of [
+      [nentafHost, nentafApi, nentafAuth, nentafMcp],
+      [new URL(legacyApi).host, legacyApi, legacyAuth, "https://mcp.example.com/mcp"],
+    ]) {
+      const response = await handler(gatewayRequest(path, domain));
+      assert.equal(response.statusCode, 200);
+      const { data, actions, instructions } = JSON.parse(response.body) as AgentEnvelope;
+      assert.equal(data.apiBaseUrl, api);
+      assert.equal(data.authBaseUrl, auth);
+      assert.deepEqual(data.mcp, { url: mcp, transport: "streamable-http" });
+      assert.equal(actions.find((action) => action.name === "send_code")?.url, `${auth}/api/agent/send-code`);
+      assert.equal(actions.find((action) => action.name === "schema")?.url, `${api}/schema`);
+      assert.ok(instructions.includes(`${api}/me`));
+    }
+  }
+  for (const path of ["/v1/openapi.json", "/v1/swagger.json"]) {
+    const response = await handler(gatewayRequest(path, nentafHost));
+    assert.equal(response.statusCode, 200);
+    assert.equal(JSON.parse(response.body).discoveryUrl, `${nentafApi}/`);
+  }
+
+  process.env.AUTH_MODE = "proxy_jwt";
+  process.env.PUBLIC_APP_BASE_URL = "https://tracker.example.com";
+  const container = await handler(createEvent({ headers: { Host: nentafHost } }));
+  assert.equal(container.statusCode, 200);
+  const { data, actions } = JSON.parse(container.body) as AgentEnvelope;
+  assert.equal(data.apiBaseUrl, legacyApi);
+  assert.equal(data.appBaseUrl, "https://tracker.example.com");
+  assert.ok(!actions.some((action) => action.name === "send_code"));
 });
 
 test("handleMeRoute omits defaultWorkspaceId", async (): Promise<void> => {

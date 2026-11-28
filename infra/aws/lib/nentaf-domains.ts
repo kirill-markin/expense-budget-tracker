@@ -12,6 +12,7 @@ export type NentafDomains = BrowserDomains & Readonly<{
   certificateArn: string;
   apiCertificateArn: string;
   mcpCertificateArn: string;
+  legacyBrowserLoginCutover: boolean;
 }>;
 
 const contextString = (stack: Stack, key: string): string => {
@@ -30,8 +31,15 @@ export const readNentafDomains = (
   const certificateArn = contextString(stack, "nentafCertificateArn");
   const apiCertificateArn = contextString(stack, "nentafApiCertificateArn");
   const mcpCertificateArn = contextString(stack, "nentafMcpCertificateArn");
+  const cutover = contextString(stack, "nentafLegacyBrowserLoginCutover");
+  if (cutover !== "" && cutover !== "false" && cutover !== "true") {
+    throw new Error("nentafLegacyBrowserLoginCutover must be true or false");
+  }
   const values = [domain, certificateArn, apiCertificateArn, mcpCertificateArn];
-  if (values.every((value) => value === "")) return undefined;
+  if (values.every((value) => value === "")) {
+    if (cutover === "true") throw new Error("nentafLegacyBrowserLoginCutover requires configured Nentaf domains");
+    return undefined;
+  }
   if (values.some((value) => value === "")) {
     throw new Error("Nentaf requires nentafDomainName, nentafCertificateArn, nentafApiCertificateArn and nentafMcpCertificateArn together");
   }
@@ -55,5 +63,6 @@ export const readNentafDomains = (
     certificateArn,
     apiCertificateArn,
     mcpCertificateArn,
+    legacyBrowserLoginCutover: cutover === "true",
   };
 };

@@ -2,10 +2,13 @@
 
 import { type FormEvent, type ReactElement, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { BROWSER_LOGOUT_RETURN_PATH } from "@expense-budget-tracker/agent-shared";
 
 import { fetchWithCsrf } from "@/lib/csrf";
+import { readBrowserLogoutRedirect } from "@/lib/browserLogout";
 import { cn } from "@/lib/cn";
 import { resolveBrowserTimezone } from "@/lib/timezone";
+import { invalidateTrackerSession } from "@/lib/trackerHistory";
 import { clearChatDrafts } from "@/ui/chat/shell/layout/chatDraftStorage";
 import { clearChatSelectionState } from "@/ui/chat/workspace/chatSelectionStorage";
 
@@ -92,12 +95,21 @@ export const AccountMenu = (props: Props): ReactElement | null => {
     window.location.reload();
   }, []);
 
-  const handleLogout = useCallback((): void => {
-    clearChatDrafts(window.sessionStorage);
-    clearChatSelectionState(window.sessionStorage);
-    fetchWithCsrf("/api/auth/logout", { method: "POST" }).finally(() => {
-      window.location.href = "/";
-    });
+  const handleLogout = useCallback(async (): Promise<void> => {
+    setSubmitting(true);
+    setError("");
+    try {
+      clearChatDrafts(window.sessionStorage);
+      clearChatSelectionState(window.sessionStorage);
+      const response = await fetchWithCsrf("/api/auth/logout", { method: "POST", redirect: "error" });
+      if (!response.ok) throw new Error(`Sign-out failed (HTTP ${response.status})`);
+      const redirectTo = await readBrowserLogoutRedirect(response, BROWSER_LOGOUT_RETURN_PATH);
+      invalidateTrackerSession();
+      window.location.replace(redirectTo);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setSubmitting(false);
+    }
   }, []);
 
   const handleCreate = useCallback(async (e: FormEvent): Promise<void> => {
@@ -185,14 +197,15 @@ export const AccountMenu = (props: Props): ReactElement | null => {
                 onChange={(e) => setNewName(e.target.value)}
                 disabled={submitting}
               />
-              {error !== "" && <div className={styles.error}>{error}</div>}
             </form>
           )}
+          {error !== "" && <div className={styles.error} role="alert">{error}</div>}
           <div className={styles.separator} />
           <button
             className={styles.item}
             type="button"
             onClick={handleLogout}
+            disabled={submitting}
           >
             {t("account.logout")}
           </button>

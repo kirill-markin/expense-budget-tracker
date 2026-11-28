@@ -60,6 +60,7 @@ jobs:
     timeout-minutes: 90
     outputs:
       smoke_sites: ${{ steps.smoke_sites.outputs.sites }}
+      web_smoke_sites: ${{ steps.smoke_sites.outputs.web_sites }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -77,13 +78,22 @@ jobs:
         env:
           LEGACY_DOMAIN: ${{ vars.CDK_DOMAIN_NAME }}
           NENTAF_DOMAIN: ${{ vars.CDK_NENTAF_DOMAIN_NAME }}
+          BROWSER_CUTOVER: ${{ vars.CDK_NENTAF_LEGACY_BROWSER_LOGIN_CUTOVER }}
           SMOKE_NENTAF: ${{ inputs.smoke_nentaf == true }}
         run: |
+          cutover="${BROWSER_CUTOVER#"${BROWSER_CUTOVER%%[![:space:]]*}"}"
+          cutover="${cutover%"${cutover##*[![:space:]]}"}"
+          case "$cutover" in
+            ""|false) cutover=false ;;
+            true) ;;
+            *) echo "::error::CDK_NENTAF_LEGACY_BROWSER_LOGIN_CUTOVER must be true or false."; exit 1 ;;
+          esac
+          echo "browser_cutover=$cutover" >> "$GITHUB_OUTPUT"
           nentaf=""
-          if [[ "$SMOKE_NENTAF" == "true" ]]; then
+          if [[ "$SMOKE_NENTAF" == "true" || "$cutover" == "true" ]]; then
             nentaf="${NENTAF_DOMAIN//[[:space:]]/}"
             if [[ -z "$nentaf" ]]; then
-              echo "::error::CDK_NENTAF_DOMAIN_NAME is required when smoke_nentaf is selected."
+              echo "::error::CDK_NENTAF_DOMAIN_NAME is required for Nentaf smoke checks or browser cutover."
               exit 1
             fi
           fi
@@ -91,6 +101,10 @@ jobs:
             [{name: "legacy", domain: $legacy}] +
               (if $nentaf == "" then [] else [{name: "nentaf", domain: $nentaf}] end)')
           echo "sites=$sites" >> "$GITHUB_OUTPUT"
+          if [[ "$cutover" == "true" ]]; then
+            sites=$(jq -c '[.[] | select(.name == "nentaf")]' <<< "$sites")
+          fi
+          echo "web_sites=$sites" >> "$GITHUB_OUTPUT"
 
       - name: Detect changed paths
         id: changes
@@ -155,6 +169,7 @@ jobs:
           CDK_NENTAF_CERTIFICATE_ARN: ${{ secrets.CDK_NENTAF_CERTIFICATE_ARN }}
           CDK_NENTAF_API_CERTIFICATE_ARN: ${{ secrets.CDK_NENTAF_API_CERTIFICATE_ARN }}
           CDK_NENTAF_MCP_CERTIFICATE_ARN: ${{ secrets.CDK_NENTAF_MCP_CERTIFICATE_ARN }}
+          CDK_NENTAF_LEGACY_BROWSER_LOGIN_CUTOVER: ${{ steps.smoke_sites.outputs.browser_cutover }}
         run: |
           # Quoted delimiter: GitHub expands the expressions before the shell runs,
           # so an unquoted heredoc would let the shell mangle secrets containing
@@ -180,8 +195,10 @@ jobs:
             --arg browser "$CDK_NENTAF_CERTIFICATE_ARN" \
             --arg api "$CDK_NENTAF_API_CERTIFICATE_ARN" \
             --arg mcp "$CDK_NENTAF_MCP_CERTIFICATE_ARN" \
+            --arg cutover "$CDK_NENTAF_LEGACY_BROWSER_LOGIN_CUTOVER" \
             '. + {nentafDomainName: $domain, nentafCertificateArn: $browser,
-              nentafApiCertificateArn: $api, nentafMcpCertificateArn: $mcp}' \
+              nentafApiCertificateArn: $api, nentafMcpCertificateArn: $mcp,
+              nentafLegacyBrowserLoginCutover: $cutover}' \
             cdk.context.local.json > cdk.context.local.json.tmp
           mv cdk.context.local.json.tmp cdk.context.local.json
           npx cdk deploy --all --require-approval never
@@ -300,7 +317,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        include: ${{ fromJSON(needs.deploy.outputs.smoke_sites) }}
+        include: ${{ fromJSON(needs.deploy.outputs.web_smoke_sites) }}
     env:
       SMOKE_DOMAIN: ${{ matrix.domain }}
     steps:
@@ -408,8 +425,6 @@ jobs:
           EXPENSE_AGENT_SMOKE_APP_BASE_URL: https://app.${{ matrix.domain }}
           EXPENSE_AGENT_SMOKE_AUTH_BASE_URL: https://auth.${{ matrix.domain }}
           EXPENSE_AGENT_SMOKE_API_BASE_URL: https://api.${{ matrix.domain }}/v1
-          EXPENSE_AGENT_SMOKE_DISCOVERY_AUTH_BASE_URL: https://auth.${{ vars.CDK_DOMAIN_NAME }}
-          EXPENSE_AGENT_SMOKE_DISCOVERY_API_BASE_URL: https://api.${{ vars.CDK_DOMAIN_NAME }}/v1
           EXPENSE_AGENT_SMOKE_REQUIRE_PRIVATE_CACHE_BYPASS: ${{ matrix.name == 'nentaf' && 'true' || 'false' }}
           EXPENSE_AGENT_SMOKE_REVIEW_EMAIL: e2e-test@example.com
 

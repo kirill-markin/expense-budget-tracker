@@ -23,7 +23,7 @@ const CREDENTIAL_REFUSAL_BODIES: ReadonlyArray<CredentialRefusalBody> = [
   { name: "missing_api_key", body: createMissingApiKeyResponseBody() },
   {
     name: "api_key_not_accepted",
-    body: createRejectedApiKeyResponseBody("https://api.example.com/v1"),
+    body: createRejectedApiKeyResponseBody(),
   },
 ];
 
@@ -51,5 +51,11 @@ test("gateway credential refusals still name the header and the key variable", (
       refusal.body.includes("EXPENSE_BUDGET_TRACKER_API_KEY"),
       `${refusal.name} body must name the key environment variable: ${refusal.body}`,
     );
+  }
+});
+
+test("gateway credential refusals direct onboarding to the request host", (): void => {
+  for (const refusal of CREDENTIAL_REFUSAL_BODIES) {
+    assert.match(refusal.body, /GET \/v1\/ on this host/u);
   }
 });

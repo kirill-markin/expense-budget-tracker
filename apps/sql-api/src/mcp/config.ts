@@ -2,6 +2,7 @@ export const MCP_SCOPES = ["expenses:read", "expenses:write"] as const;
 export const MCP_WEBSITE_URL = "https://expense-budget-tracker.com/";
 export const MCP_ICON_URL = "https://expense-budget-tracker.com/icon.svg";
 export const MCP_DOCUMENTATION_URL = "https://expense-budget-tracker.com/docs/mcp-connector/";
+export const MCP_DEFAULT_API_DISCOVERY_URL = "https://api.expense-budget-tracker.com/v1/";
 
 export type McpScope = typeof MCP_SCOPES[number];
 
@@ -11,6 +12,7 @@ export type McpRuntimeConfig = Readonly<{
   resourceOrigin: string;
   canonicalHost: string;
   protectedResourceMetadataUrl: string;
+  machineApiBaseUrl?: string;
 }>;
 
 const parseAbsoluteUrl = (value: string, variableName: string): URL => {
@@ -60,7 +62,12 @@ const readMcpRuntimeConfig = (issuerKey: string, resourceKey: string): McpRuntim
 export const getMcpRuntimeConfig = (): McpRuntimeConfig =>
   readMcpRuntimeConfig("OAUTH_ISSUER", "OAUTH_RESOURCE");
 
-export const getNentafMcpRuntimeConfig = (): McpRuntimeConfig | undefined =>
-  process.env.NENTAF_OAUTH_ISSUER === undefined && process.env.NENTAF_OAUTH_RESOURCE === undefined
-    ? undefined
-    : readMcpRuntimeConfig("NENTAF_OAUTH_ISSUER", "NENTAF_OAUTH_RESOURCE");
+export const getNentafMcpRuntimeConfig = (): McpRuntimeConfig | undefined => {
+  if (process.env.NENTAF_OAUTH_ISSUER === undefined && process.env.NENTAF_OAUTH_RESOURCE === undefined) {
+    return undefined;
+  }
+  return {
+    ...readMcpRuntimeConfig("NENTAF_OAUTH_ISSUER", "NENTAF_OAUTH_RESOURCE"),
+    machineApiBaseUrl: process.env.NENTAF_PUBLIC_API_BASE_URL,
+  };
+};

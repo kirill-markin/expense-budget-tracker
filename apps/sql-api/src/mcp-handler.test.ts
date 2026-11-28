@@ -246,6 +246,7 @@ test("MCP Lambda selects the issuer and token resource by the exact Gateway doma
     resourceOrigin: "https://mcp.nentaf.example",
     canonicalHost: "mcp.nentaf.example",
     protectedResourceMetadataUrl: "https://mcp.nentaf.example/.well-known/oauth-protected-resource/mcp",
+    machineApiBaseUrl: "https://api.nentaf.example/v1",
   };
   const authenticatedResources: Array<string> = [];
   const dependencies = createDependencies(async (_token, resource) => {
@@ -296,6 +297,24 @@ test("MCP Lambda selects the issuer and token resource by the exact Gateway doma
 
   const localApp = createMcpApp({ ...dependencies, getNentafMcpRuntimeConfig: () => nentaf });
   assert.equal((await localApp.request(nentaf.resource, { headers: { host: nentaf.canonicalHost } })).status, 403);
+
+  const initialize = initializeRequest(CLIENT_USER_AGENT);
+  const body = await initialize.text();
+  const initializeHandler = createMcpHandler({
+    ...dependencies,
+    authenticateMcpAccessToken: async (_token, resource) => ({ ...CONNECTION, resource }),
+    getNentafMcpRuntimeConfig: () => nentaf,
+  });
+  for (const [config, discoveryUrl] of [
+    [CONFIG, "https://api.expense-budget-tracker.com/v1/"],
+    [nentaf, "https://api.nentaf.example/v1/"],
+  ] as const) {
+    const headers = { ...Object.fromEntries(initialize.headers), host: config.canonicalHost, origin: config.resourceOrigin };
+    const event = createHttpApiV2Event("POST", "/mcp", headers, "", body, false, undefined);
+    const result = await initializeHandler({ ...event, requestContext: { ...event.requestContext, domainName: config.canonicalHost } });
+    assert.equal(result.statusCode, 200);
+    assert.ok(JSON.parse(result.body ?? "").result.instructions.includes(`GET ${discoveryUrl}`));
+  }
 });
 
 test("MCP Lambda starts one absolute deadline at HTTP API request entry before OAuth", async (): Promise<void> => {
@@ -738,11 +757,11 @@ test("MCP handler uses stateless JSON transport with no session identifier", asy
   }, []);
   const app = createMcpApp({
     ...dependencies,
-    createMcpServer: (connection, deadline, caller) => {
+    createMcpServer: (connection, deadline, caller, discoveryUrl) => {
       serverCreations += 1;
       serverDeadlines.push(deadline);
       serverCallers.push(caller);
-      return createMcpServer(connection, deadline, caller);
+      return createMcpServer(connection, deadline, caller, discoveryUrl);
     },
   });
 
@@ -769,9 +788,9 @@ test("MCP handler labels the caller with a bounded, sanitized User-Agent", async
   const serverCallers: Array<string | null> = [];
   const app = createMcpApp({
     ...createDependencies(async () => CONNECTION, []),
-    createMcpServer: (connection, deadline, caller) => {
+    createMcpServer: (connection, deadline, caller, discoveryUrl) => {
       serverCallers.push(caller);
-      return createMcpServer(connection, deadline, caller);
+      return createMcpServer(connection, deadline, caller, discoveryUrl);
     },
   });
 

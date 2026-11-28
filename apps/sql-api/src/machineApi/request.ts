@@ -4,6 +4,7 @@ import {
   type AgentOnboarding,
 } from "@expense-budget-tracker/agent-shared/discovery";
 import type { UserIdentity } from "../db.js";
+import { getNentafMcpRuntimeConfig } from "../mcp/config.js";
 import type { AuthenticatedContext, JsonBody, MachineApiDependencies, MachineRouteContext } from "./types.js";
 
 const trimTrailingSlash = (value: string): string =>
@@ -15,7 +16,14 @@ const inferOrigin = (event: APIGatewayProxyEvent): string => {
   return `${forwardedProto}://${host}`;
 };
 
-export const getApiBaseUrl = (event: APIGatewayProxyEvent): string => {
+const getNentafApiBaseUrl = (event: APIGatewayProxyEvent): string | undefined => {
+  const configured = process.env.NENTAF_PUBLIC_API_BASE_URL;
+  return configured && event.requestContext.domainName === new URL(configured).host
+    ? trimTrailingSlash(configured)
+    : undefined;
+};
+
+const getLegacyApiBaseUrl = (event: APIGatewayProxyEvent): string => {
   const configured = process.env.PUBLIC_API_BASE_URL;
   if (configured !== undefined && configured !== "") {
     return trimTrailingSlash(configured);
@@ -24,17 +32,20 @@ export const getApiBaseUrl = (event: APIGatewayProxyEvent): string => {
   return `${trimTrailingSlash(inferOrigin(event))}/v1`;
 };
 
-export const getAuthBaseUrl = (event: APIGatewayProxyEvent): string => {
+export const getApiBaseUrl = (event: APIGatewayProxyEvent): string =>
+  getNentafApiBaseUrl(event) ?? getLegacyApiBaseUrl(event);
+
+const getLegacyAuthBaseUrl = (apiBaseUrl: string): string => {
   const configured = process.env.PUBLIC_AUTH_BASE_URL;
   if (configured !== undefined && configured !== "") {
     return trimTrailingSlash(configured);
   }
 
-  return trimTrailingSlash(getApiBaseUrl(event).replace("//api.", "//auth.").replace(/\/v1$/, ""));
+  return trimTrailingSlash(apiBaseUrl.replace("//api.", "//auth.").replace(/\/v1$/, ""));
 };
 
-export const getMcpUrl = (event: APIGatewayProxyEvent): string => {
-  const authUrl = new URL(getAuthBaseUrl(event));
+const getLegacyMcpUrl = (authBaseUrl: string): string => {
+  const authUrl = new URL(authBaseUrl);
   if (!authUrl.hostname.startsWith("auth.")) {
     throw new Error(`Cannot derive MCP URL from auth host ${authUrl.hostname}`);
   }
@@ -43,6 +54,22 @@ export const getMcpUrl = (event: APIGatewayProxyEvent): string => {
   authUrl.search = "";
   authUrl.hash = "";
   return authUrl.toString();
+};
+
+type MachineApiEndpoints = Readonly<{ apiBaseUrl: string; authBaseUrl: string; mcpUrl?: string }>;
+
+const getMachineApiEndpoints = (event: APIGatewayProxyEvent): MachineApiEndpoints => {
+  const nentafApiBaseUrl = getNentafApiBaseUrl(event);
+  if (nentafApiBaseUrl !== undefined) {
+    const mcp = getNentafMcpRuntimeConfig();
+    if (mcp === undefined) {
+      throw new Error("NENTAF_PUBLIC_API_BASE_URL requires NENTAF_OAUTH_ISSUER and NENTAF_OAUTH_RESOURCE");
+    }
+    return { apiBaseUrl: nentafApiBaseUrl, authBaseUrl: mcp.issuer, mcpUrl: mcp.resource };
+  }
+
+  const apiBaseUrl = getLegacyApiBaseUrl(event);
+  return { apiBaseUrl, authBaseUrl: getLegacyAuthBaseUrl(apiBaseUrl) };
 };
 
 /**
@@ -76,13 +103,13 @@ const getOnboarding = (authBaseUrl: string): AgentOnboarding =>
     : { kind: "email_otp", bootstrapUrl: `${authBaseUrl}/api/agent/send-code` };
 
 export const buildDiscoveryEnvelope = (event: APIGatewayProxyEvent): Readonly<Record<string, unknown>> => {
-  const authBaseUrl = getAuthBaseUrl(event);
+  const { apiBaseUrl, authBaseUrl, mcpUrl } = getMachineApiEndpoints(event);
 
   return buildAgentDiscoveryEnvelope({
-    apiBaseUrl: getApiBaseUrl(event),
+    apiBaseUrl,
     authBaseUrl,
     onboarding: getOnboarding(authBaseUrl),
-    mcpUrl: getMcpUrl(event),
+    mcpUrl: mcpUrl ?? getLegacyMcpUrl(authBaseUrl),
   });
 };
 
@@ -202,10 +229,7 @@ export const createMachineRouteContext = (
   event: APIGatewayProxyEvent,
   dependencies: MachineApiDependencies,
   authenticated: AuthenticatedContext,
-): MachineRouteContext => ({
-  event,
-  dependencies,
-  authenticated,
-  apiBaseUrl: getApiBaseUrl(event),
-  authBaseUrl: getAuthBaseUrl(event),
-});
+): MachineRouteContext => {
+  const { apiBaseUrl, authBaseUrl } = getMachineApiEndpoints(event);
+  return { event, dependencies, authenticated, apiBaseUrl, authBaseUrl };
+};

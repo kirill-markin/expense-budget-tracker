@@ -218,10 +218,20 @@ test("production image functions have isolated roles, preserved budgets and dire
     Environment: { Variables: Match.objectLike({
       OAUTH_ISSUER: "https://auth.example.com",
       OAUTH_RESOURCE: "https://mcp.example.com/mcp",
+      NENTAF_PUBLIC_API_BASE_URL: "https://api.nentaf.example/v1",
       NENTAF_OAUTH_ISSUER: "https://auth.nentaf.example",
       NENTAF_OAUTH_RESOURCE: "https://mcp.nentaf.example/mcp",
       DB_SECRET_ARN: stack.resolve(appDbSecret.secretArn),
       NODE_EXTRA_CA_CERTS: "/var/task/rds-global-bundle.pem",
+    }) },
+  });
+  template.hasResourceProperties("AWS::Lambda::Function", {
+    Environment: { Variables: Match.objectLike({
+      PUBLIC_API_BASE_URL: "https://api.example.com/v1",
+      PUBLIC_AUTH_BASE_URL: "https://auth.example.com",
+      NENTAF_PUBLIC_API_BASE_URL: "https://api.nentaf.example/v1",
+      NENTAF_OAUTH_ISSUER: "https://auth.nentaf.example",
+      NENTAF_OAUTH_RESOURCE: "https://mcp.nentaf.example/mcp",
     }) },
   });
   template.hasResourceProperties("AWS::Lambda::Function", {

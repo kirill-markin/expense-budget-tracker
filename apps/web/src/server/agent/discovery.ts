@@ -8,7 +8,15 @@ import {
 } from "@expense-budget-tracker/agent-shared/discovery";
 import { getConfiguredAuthMode } from "@/server/authMode";
 
+const getConfiguredApiBaseUrl = (): string | undefined => process.env.PUBLIC_API_BASE_URL;
+
+export const getSettingsAgentDiscoveryUrl = (): string =>
+  `${getConfiguredApiBaseUrl() ?? "https://api.expense-budget-tracker.com/v1"}/`;
+
 const getApiBaseUrl = (request: Request): string => {
+  const publicApiBaseUrl = getConfiguredApiBaseUrl();
+  if (publicApiBaseUrl !== undefined) return publicApiBaseUrl;
+
   const requestUrl = new URL(request.url);
   const configuredOrigin = process.env.CORS_ORIGIN ?? "";
 
@@ -55,17 +63,24 @@ const getOnboarding = (request: Request, authBaseUrl: string): AgentOnboarding =
     ? { kind: "browser_api_key", appBaseUrl: getAppBaseUrl(request) }
     : { kind: "email_otp", bootstrapUrl: `${authBaseUrl}/api/agent/send-code` };
 
-export const buildAgentDiscoveryEnvelope = (request: Request): AgentEnvelope => {
-  const apiBaseUrl = getApiBaseUrl(request);
-  const authBaseUrl = getAuthBaseUrl(request);
+const getMcpUrl = (apiBaseUrl: string): string => {
+  const configured = process.env.PUBLIC_MCP_URL;
+  if (configured !== undefined) return configured;
+
   const mcpUrl = new URL(apiBaseUrl);
   mcpUrl.hostname = mcpUrl.hostname.replace(/^api\./u, "mcp.");
   mcpUrl.pathname = "/mcp";
+  return mcpUrl.toString();
+};
+
+export const buildAgentDiscoveryEnvelope = (request: Request): AgentEnvelope => {
+  const apiBaseUrl = getApiBaseUrl(request);
+  const authBaseUrl = getAuthBaseUrl(request);
 
   return buildSharedAgentDiscoveryEnvelope({
     apiBaseUrl,
     authBaseUrl,
     onboarding: getOnboarding(request, authBaseUrl),
-    mcpUrl: mcpUrl.toString(),
+    mcpUrl: getMcpUrl(apiBaseUrl),
   });
 };

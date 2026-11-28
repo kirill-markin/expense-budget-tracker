@@ -85,17 +85,16 @@ export const createMissingApiKeyResponseBody = (): string => JSON.stringify(buil
  * same request cannot succeed, so the instruction names both causes in the
  * order the caller can check them.
  */
-export const createRejectedApiKeyResponseBody = (apiBaseUrl: string): string => JSON.stringify(buildErrorEnvelope(
+export const createRejectedApiKeyResponseBody = (): string => JSON.stringify(buildErrorEnvelope(
   {},
   [],
-  `Either the request header is not exactly ${API_KEY_AUTHORIZATION_SCHEME}, or the key is invalid or revoked. Check the header first; if it is correct, get a new key through the onboarding in GET ${apiBaseUrl}/, then store it in ${AGENT_API_KEY_ENV_VAR_NAME} and send it in that header.`,
+  `Either the request header is not exactly ${API_KEY_AUTHORIZATION_SCHEME}, or the key is invalid or revoked. Check the header first; if it is correct, get a new key through the onboarding in GET /v1/ on this host, then store it in ${AGENT_API_KEY_ENV_VAR_NAME} and send it in that header.`,
   "api_key_not_accepted",
   "API key not accepted",
 ));
 
 export function apiGateway(scope: Construct, props: ApiGatewayProps): ApiGatewayResult {
   const { authorizerFn, sqlApiFn } = props;
-  const publicApiBaseUrl = `https://api.${props.baseDomain}/v1`;
 
   const accessLogGroup = new logs.LogGroup(scope, "SqlApiAccessLogGroup", {
     retention: logs.RetentionDays.ONE_MONTH,
@@ -123,7 +122,7 @@ export function apiGateway(scope: Construct, props: ApiGatewayProps): ApiGateway
   restApi.addGatewayResponse("SqlApiAccessDeniedResponse", {
     type: apigw.ResponseType.ACCESS_DENIED,
     statusCode: "403",
-    templates: { "application/json": createRejectedApiKeyResponseBody(publicApiBaseUrl) },
+    templates: { "application/json": createRejectedApiKeyResponseBody() },
   });
 
   const authorizer = new apigw.TokenAuthorizer(scope, "SqlApiAuth", {
