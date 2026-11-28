@@ -19,6 +19,7 @@ import {
   isExpiredBrowserSessionError,
   isInvalidBrowserSessionError,
   readBrowserIdentityClaims,
+  resolveBrowserSession,
   resolveBrowserSessionWithDependencies,
   resolveProxyJwtSessionWithDependencies,
   type BrowserIdentity,
@@ -34,6 +35,7 @@ const createDependencies = (
   refreshCognitoSession: async () => ({ idToken: "fresh-id-token", refreshToken: undefined }),
   isDefinitiveCognitoRefreshRejection: () => false,
   isExpiredBrowserSessionError,
+  readExpiredClientId: () => "test-client-id",
   isInvalidBrowserSessionError,
   clearBrowserSessionCookies,
   ...overrides,
@@ -285,6 +287,70 @@ const signProxyJwt = (payload: Readonly<Record<string, unknown>>): string => {
   const signature = createSign("RSA-SHA256").update(signingInput).sign(privateKey).toString("base64url");
   return `${signingInput}.${signature}`;
 };
+
+test("OAuth browser sessions recognize only configured Cognito clients and refresh the localized cookie", async (t) => {
+  const environment = {
+    AUTH_MODE: "cognito",
+    COGNITO_REGION: "us-east-1",
+    COGNITO_USER_POOL_ID: "us-east-1_OAuthTest",
+    COGNITO_CLIENT_ID: "originalclient",
+    COGNITO_LOCALIZED_CLIENT_IDS: JSON.stringify({ "pt-BR": "ptbrclient" }),
+  };
+  const previous = Object.entries(environment).map(([key]) => [key, process.env[key]] as const);
+  Object.assign(process.env, environment);
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const issuer = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_OAuthTest";
+  const { n, e } = publicKey.export({ format: "jwk" });
+  assert.ok(n && e);
+  t.mock.method(SimpleJwksCache.prototype, "getJwk", async (uri: string) => {
+    assert.equal(uri, `${issuer}/.well-known/jwks.json`);
+    return { kty: "RSA", use: "sig", alg: "RS256", kid: PROXY_KEY_ID, n, e };
+  });
+  const signCognitoJwt = (clientId: string, expiryOffset: number): string => signProxyJwt({
+    iss: issuer, aud: clientId, sub: identity.userId, email: identity.email, email_verified: true,
+    token_use: "id", exp: Math.floor(Date.now() / 1000) + expiryOffset,
+  });
+
+  const app = new Hono();
+  app.get("/", async (c) => c.json(await resolveBrowserSession(c)));
+  const request = (cookie: string): Promise<Response> =>
+    Promise.resolve(app.request("https://auth.example.com/", { headers: { cookie } }));
+
+  let freshToken = signCognitoJwt("ptbrclient", 600);
+  const fetchMock = t.mock.method(globalThis, "fetch", async (_input: Parameters<typeof fetch>[0], options?: RequestInit) => {
+    assert.equal(new Headers(options?.headers).get("X-Amz-Target"), "AWSCognitoIdentityProviderService.GetTokensFromRefreshToken");
+    assert.deepEqual(JSON.parse(String(options?.body)), { ClientId: "ptbrclient", RefreshToken: "old" });
+    return Response.json({ AuthenticationResult: { IdToken: freshToken, RefreshToken: "rotated" } });
+  });
+
+  for (const clientId of ["originalclient", "ptbrclient"]) {
+    assert.deepEqual(await (await request(`session=${signCognitoJwt(clientId, 600)}`)).json(), identity);
+  }
+  const expired = signCognitoJwt("ptbrclient", -60);
+  const refresh = encodeURIComponent("ebt-cognito-v1:ptbrclient:old");
+  for (const cookie of [
+    `session=${signCognitoJwt("unknownclient", 600)}`,
+    `session=${signCognitoJwt("unknownclient", -60)}; refresh=${refresh}`,
+    `session=${expired}; refresh=old`,
+  ]) {
+    assert.equal(await (await request(cookie)).json(), null);
+  }
+  assert.equal(fetchMock.mock.callCount(), 0);
+  const refreshed = await request(`session=${expired}; refresh=${refresh}`);
+  assert.deepEqual(await refreshed.json(), identity);
+  assert.ok(refreshed.headers.getSetCookie().some((cookie) => cookie.startsWith(`refresh=${encodeURIComponent("ebt-cognito-v1:ptbrclient:rotated")};`)));
+  assert.equal(fetchMock.mock.callCount(), 1);
+  freshToken = signCognitoJwt("originalclient", 600);
+  const wrongClient = await request(`session=${expired}; refresh=${refresh}`);
+  assert.equal(await wrongClient.json(), null);
+  assert.equal(fetchMock.mock.callCount(), 2);
+});
 
 const validProxyJwtPayload = (): Readonly<Record<string, unknown>> => {
   const nowInSeconds = Math.floor(Date.now() / 1000);

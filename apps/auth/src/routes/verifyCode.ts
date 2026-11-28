@@ -10,6 +10,7 @@
  * CSRF token is compared with crypto.timingSafeEqual to prevent timing attacks.
  */
 import { timingSafeEqual } from "node:crypto";
+import { InvalidCognitoClientTokenError } from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { browserError } from "../i18n/browserErrors.js";
@@ -19,7 +20,7 @@ import {
   recordBrowserOtpChallengeFailure,
   type BrowserOtpChallengeLookup,
 } from "../server/otp/otpChallengeStore.js";
-import { verifyEmailOtp } from "../server/cognitoAuth.js";
+import { verifyBrowserEmailOtp } from "../server/cognitoAuth.js";
 import { log, maskEmail } from "../server/logger.js";
 
 const CODE_RE = /^\d{8}$/;
@@ -30,7 +31,7 @@ type CognitoFailure = Error & Readonly<{
 
 type VerifyCodeDependencies = Readonly<{
   lookupBrowserOtpChallenge: (otpSessionToken: string, nowMs: number) => Promise<BrowserOtpChallengeLookup>;
-  verifyEmailOtp: (email: string, code: string, session: string) => Promise<Awaited<ReturnType<typeof verifyEmailOtp>>>;
+  verifyEmailOtp: typeof verifyBrowserEmailOtp;
   recordBrowserOtpChallengeFailure: (
     normalizedEmail: string,
     cognitoSession: string,
@@ -56,6 +57,7 @@ const isInvalidOtpCodeError = (error: unknown): boolean => {
 };
 
 const isExpiredOtpCodeError = (error: unknown): boolean => {
+  if (error instanceof InvalidCognitoClientTokenError) return true;
   const cognitoError = error as CognitoFailure;
   return cognitoError.cognitoType === "ExpiredCodeException"
     || cognitoError.cognitoType === "InvalidParameterException";
@@ -97,7 +99,7 @@ export const createVerifyCodeApp = (dependencies: VerifyCodeDependencies): Hono 
       return c.json(browserError("invalid_otp_code"), 400);
     }
 
-    let tokens: Awaited<ReturnType<typeof verifyEmailOtp>>;
+    let tokens: Awaited<ReturnType<typeof verifyBrowserEmailOtp>>;
     try {
       tokens = await dependencies.verifyEmailOtp(challenge.email, code, challenge.cognitoSession);
     } catch (error) {
@@ -174,7 +176,7 @@ export const createVerifyCodeApp = (dependencies: VerifyCodeDependencies): Hono 
 
 const app = createVerifyCodeApp({
   lookupBrowserOtpChallenge,
-  verifyEmailOtp,
+  verifyEmailOtp: verifyBrowserEmailOtp,
   recordBrowserOtpChallengeFailure,
   markBrowserOtpChallengeUsed,
   now: () => Date.now(),

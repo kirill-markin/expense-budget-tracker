@@ -104,6 +104,7 @@ export class ExpenseBudgetTrackerStack extends cdk.Stack {
       userPoolId: authResult.userPool.userPoolId,
       userPoolArn: authResult.userPool.userPoolArn,
       userPoolClientId: authResult.userPoolClient.userPoolClientId,
+      localizedClientIdsJson: authResult.localizedClientIdsJson,
       appDomain,
       authDomain,
       adminDomain,

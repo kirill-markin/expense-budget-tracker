@@ -23,6 +23,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { JwtExpiredError } from "aws-jwt-verify/error";
 import { CHAT_SANDBOX_SQL_ROUTE_PATH } from "@expense-budget-tracker/agent-shared";
 import {
+  readBrowserCognitoClients,
+  readCognitoIdTokenClientId,
+} from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
+import {
   createProxyJwtAuthenticatorFromEnv,
   extractProxyJwtToken,
   PROXY_JWT_UNAUTHORIZED_MESSAGE,
@@ -49,6 +53,7 @@ const CSRF_HEADER_NAME = "x-csrf-token";
 const WORKSPACE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CSRF_TOKEN_RE = /^[0-9a-f]{64}$/;
 const WORKSPACE_BOOTSTRAP_PATH = "/api/workspaces/bootstrap";
+const COGNITO_REFRESH_PATH = "/api/auth/refresh";
 
 const PUBLIC_PATHS: ReadonlyArray<string> = [
   "/api/auth/logout",
@@ -217,8 +222,8 @@ type VerifiedIdentity = Readonly<{
   emailVerified: boolean;
 }>;
 
-const verifyAndExtractIdentity = async (jwt: string): Promise<VerifiedIdentity> => {
-  const payload = await getJwtVerifier().verify(jwt);
+const verifyAndExtractIdentity = async (jwt: string, clientId: string | undefined): Promise<VerifiedIdentity> => {
+  const payload = await getJwtVerifier().verify(jwt, clientId === undefined ? { includeRawJwtInErrors: true } : { clientId });
   const sub = payload.sub;
   if (typeof sub !== "string" || sub.length === 0) {
     throw new Error("JWT payload missing sub claim");
@@ -398,7 +403,8 @@ export const proxy = async (request: NextRequest): Promise<NextResponse> => {
 
   // AUTH_MODE=cognito and AUTH_MODE=proxy_jwt — public paths are exempt from
   // auth (CSRF already checked above)
-  if (isPublicPath(pathname)) {
+  const isCognitoRefresh = authMode === "cognito" && pathname === COGNITO_REFRESH_PATH && request.method === "POST";
+  if (isPublicPath(pathname) || isCognitoRefresh) {
     return forwardWithoutIdentity(request, nonce);
   }
 
@@ -417,10 +423,12 @@ export const proxy = async (request: NextRequest): Promise<NextResponse> => {
 
   let identity: VerifiedIdentity;
   try {
-    identity = await verifyAndExtractIdentity(sessionCookie);
+    identity = await verifyAndExtractIdentity(sessionCookie, undefined);
   } catch (err) {
     // Token expired — refresh inline instead of GET redirect
     if (err instanceof JwtExpiredError) {
+      const clientId = readCognitoIdTokenClientId(err.rawJwt?.payload, readBrowserCognitoClients(process.env));
+      if (clientId === null) return redirectToAuth(request, nonce);
       const refreshCookie = request.cookies.get("refresh")?.value ?? "";
       if (refreshCookie === "") {
         return redirectToAuth(request, nonce);
@@ -428,36 +436,22 @@ export const proxy = async (request: NextRequest): Promise<NextResponse> => {
 
       let tokens: Awaited<ReturnType<typeof refreshTokens>>;
       try {
-        tokens = await refreshTokens(refreshCookie);
+        tokens = await refreshTokens(refreshCookie, clientId);
       } catch {
         return redirectToAuth(request, nonce);
       }
 
       let refreshedIdentity: VerifiedIdentity;
       try {
-        refreshedIdentity = await verifyAndExtractIdentity(tokens.idToken);
+        refreshedIdentity = await verifyAndExtractIdentity(tokens.idToken, clientId);
       } catch {
         return redirectToAuth(request, nonce);
       }
 
-      if (pathname === WORKSPACE_BOOTSTRAP_PATH) {
-        const response = forwardWithIdentity(request, refreshedIdentity, resolveWorkspaceId(request), nonce);
-        response.headers.append("Set-Cookie", buildCookieHeader("session", tokens.idToken, 3024000));
-        if (tokens.refreshToken !== undefined) {
-          response.headers.append("Set-Cookie", buildCookieHeader("refresh", tokens.refreshToken, 3024000));
-        }
-        const cookieDomain = process.env.COOKIE_DOMAIN ?? "";
-        const domainAttr = cookieDomain !== "" ? `; Domain=${cookieDomain}` : "";
-        response.headers.append("Set-Cookie", `logged_in=1; Path=/; Max-Age=3024000; Secure; SameSite=Lax${domainAttr}`);
-        return response;
-      }
-
       const workspaceId = resolveWorkspaceId(request);
-      if (workspaceId === null) {
-        return handleMissingWorkspaceCookie(request, nonce);
-      }
-
-      const response = forwardWithIdentity(request, refreshedIdentity, workspaceId, nonce);
+      const response = pathname === WORKSPACE_BOOTSTRAP_PATH || workspaceId !== null
+        ? forwardWithIdentity(request, refreshedIdentity, workspaceId, nonce)
+        : handleMissingWorkspaceCookie(request, nonce);
       response.headers.append("Set-Cookie", buildCookieHeader("session", tokens.idToken, 3024000));
       if (tokens.refreshToken !== undefined) {
         response.headers.append("Set-Cookie", buildCookieHeader("refresh", tokens.refreshToken, 3024000));

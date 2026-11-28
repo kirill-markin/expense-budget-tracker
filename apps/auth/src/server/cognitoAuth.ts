@@ -9,7 +9,13 @@
  * JWT verification stays in the OAuth session module.
  */
 import { randomBytes } from "node:crypto";
-import { getLocalizedSignInEmailCopy } from "@expense-budget-tracker/agent-shared/auth-email-copy";
+import {
+  decodeCognitoClientToken,
+  decodeCognitoRefreshToken,
+  encodeCognitoClientToken,
+  InvalidCognitoClientTokenError,
+  readBrowserCognitoClients,
+} from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
 import type { SupportedLocale } from "@expense-budget-tracker/agent-shared/locales";
 import {
   AdminCreateUserCommand,
@@ -180,38 +186,19 @@ const requireCognitoSession = (result: Record<string, unknown>, operation: strin
 
 export const initiateEmailOtpWithDependencies = async (
   email: string,
-  localizedEmailLocale: SupportedLocale | null,
+  clientId: string,
   dependencies: InitiateEmailOtpDependencies,
 ): Promise<InitiateAuthResult> => {
-  const clientId = getClientId();
-
   const initiateAuth = async (): Promise<InitiateAuthResult> => {
     const result = await dependencies.request("InitiateAuth", {
       AuthFlow: "USER_AUTH",
       ClientId: clientId,
-      AuthParameters: localizedEmailLocale === null
-        ? { USERNAME: email, PREFERRED_CHALLENGE: "EMAIL_OTP" }
-        : { USERNAME: email },
+      AuthParameters: { USERNAME: email, PREFERRED_CHALLENGE: "EMAIL_OTP" },
     });
-    const session = requireCognitoSession(result, "InitiateAuth");
-    if (localizedEmailLocale === null) return { session };
-
-    if (!Array.isArray(result.AvailableChallenges) || !result.AvailableChallenges.includes("EMAIL_OTP")) {
-      throw new Error("Cognito InitiateAuth did not offer the EMAIL_OTP challenge");
+    if (result.ChallengeName !== "EMAIL_OTP") {
+      throw new Error("Cognito InitiateAuth did not return the EMAIL_OTP challenge");
     }
-
-    // CustomEmailSender_Authentication receives ClientMetadata from the challenge response.
-    const otp = await dependencies.request("RespondToAuthChallenge", {
-      ClientId: clientId,
-      ChallengeName: "SELECT_CHALLENGE",
-      Session: session,
-      ChallengeResponses: { USERNAME: email, ANSWER: "EMAIL_OTP" },
-      ClientMetadata: { locale: localizedEmailLocale },
-    });
-    if (otp.ChallengeName !== "EMAIL_OTP") {
-      throw new Error("Cognito RespondToAuthChallenge did not return the EMAIL_OTP challenge");
-    }
-    return { session: requireCognitoSession(otp, "RespondToAuthChallenge") };
+    return { session: requireCognitoSession(result, "InitiateAuth") };
   };
 
   try {
@@ -231,22 +218,26 @@ const initiateEmailOtpDependencies: InitiateEmailOtpDependencies = {
 };
 
 export const initiateEmailOtp = (email: string): Promise<InitiateAuthResult> =>
-  initiateEmailOtpWithDependencies(email, null, initiateEmailOtpDependencies);
+  initiateEmailOtpWithDependencies(email, getClientId(), initiateEmailOtpDependencies);
 
-export const initiateBrowserEmailOtp = (email: string, locale: SupportedLocale | null): Promise<InitiateAuthResult> =>
-  initiateEmailOtpWithDependencies(
-    email,
-    getLocalizedSignInEmailCopy(locale) === undefined ? null : locale,
-    initiateEmailOtpDependencies,
-  );
+export const initiateBrowserEmailOtp = async (email: string, locale: SupportedLocale | null): Promise<InitiateAuthResult> => {
+  const clients = readBrowserCognitoClients(process.env);
+  const localizedClientId = process.env.COGNITO_LOCALIZED_EMAIL_ENABLED === "true" && locale !== null
+    ? clients.localizedClients.get(locale)
+    : undefined;
+  const clientId = localizedClientId ?? clients.defaultClientId;
+  const { session } = await initiateEmailOtpWithDependencies(email, clientId, initiateEmailOtpDependencies);
+  return { session: encodeCognitoClientToken(session, clientId, clients.defaultClientId) };
+};
 
-export const verifyEmailOtp = async (
+const verifyEmailOtpForClient = async (
   email: string,
   code: string,
   session: string,
+  clientId: string,
 ): Promise<TokenResult> => {
   const result = await cognitoFetch("RespondToAuthChallenge", {
-    ClientId: getClientId(),
+    ClientId: clientId,
     ChallengeName: "EMAIL_OTP",
     Session: session,
     ChallengeResponses: {
@@ -268,6 +259,16 @@ export const verifyEmailOtp = async (
     refreshToken: authResult.RefreshToken as string,
     expiresIn: authResult.ExpiresIn as number,
   };
+};
+
+export const verifyEmailOtp = (email: string, code: string, session: string): Promise<TokenResult> =>
+  verifyEmailOtpForClient(email, code, session, getClientId());
+
+export const verifyBrowserEmailOtp = async (email: string, code: string, storedSession: string): Promise<TokenResult> => {
+  const clients = readBrowserCognitoClients(process.env);
+  const { token, clientId } = decodeCognitoClientToken(storedSession, clients);
+  const result = await verifyEmailOtpForClient(email, code, token, clientId);
+  return { ...result, refreshToken: encodeCognitoClientToken(result.refreshToken, clientId, clients.defaultClientId) };
 };
 
 export type RefreshCognitoSessionDependencies = Readonly<{
@@ -313,6 +314,7 @@ const getUnqualifiedCognitoType = (cognitoType: string): string =>
   cognitoType.split("#").at(-1)?.split(":").at(-1) ?? cognitoType;
 
 export const isDefinitiveCognitoRefreshRejection = (error: unknown): boolean => {
+  if (error instanceof InvalidCognitoClientTokenError) return true;
   const { cognitoType } = getCognitoErrorContext(error);
   return cognitoType !== null
     && DEFINITIVE_REFRESH_REJECTION_TYPES.has(getUnqualifiedCognitoType(cognitoType));
@@ -346,16 +348,25 @@ const extractSessionRefreshResult = (result: Record<string, unknown>): SessionRe
 };
 
 export const refreshCognitoSessionWithDependencies = async (
-  refreshToken: string,
+  refreshCookie: string,
   dependencies: RefreshCognitoSessionDependencies,
+  expectedClientId: string,
 ): Promise<SessionRefreshResult> => {
+  const clients = readBrowserCognitoClients(process.env);
+  const { token, clientId } = decodeCognitoRefreshToken(refreshCookie, clients, expectedClientId);
   for (let attempt = 1; attempt <= REFRESH_MAX_ATTEMPTS; attempt += 1) {
     try {
       const result = await dependencies.request("GetTokensFromRefreshToken", {
-        RefreshToken: refreshToken,
-        ClientId: getClientId(),
+        RefreshToken: token,
+        ClientId: clientId,
       });
-      return extractSessionRefreshResult(result);
+      const tokens = extractSessionRefreshResult(result);
+      return {
+        idToken: tokens.idToken,
+        refreshToken: tokens.refreshToken === undefined
+          ? undefined
+          : encodeCognitoClientToken(tokens.refreshToken, clientId, clients.defaultClientId),
+      };
     } catch (error) {
       if (!isTransientRefreshError(error) || attempt === REFRESH_MAX_ATTEMPTS) throw error;
       const retryInMs = REFRESH_RETRY_BASE_DELAY_MS * (2 ** (attempt - 1));
@@ -384,8 +395,8 @@ const refreshDependencies: RefreshCognitoSessionDependencies = {
   logRetry: log,
 };
 
-export const refreshCognitoSession = (refreshToken: string): Promise<SessionRefreshResult> =>
-  refreshCognitoSessionWithDependencies(refreshToken, refreshDependencies);
+export const refreshCognitoSession = (refreshToken: string, clientId: string): Promise<SessionRefreshResult> =>
+  refreshCognitoSessionWithDependencies(refreshToken, refreshDependencies, clientId);
 
 /**
  * Read user identity from a Cognito IdToken received directly from Cognito.

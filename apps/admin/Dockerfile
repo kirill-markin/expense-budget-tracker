@@ -4,10 +4,10 @@ RUN npm install --global npm@12.2.3
 
 FROM npm AS deps
 WORKDIR /workspace
-# Only the admin workspace manifest is copied: `npm ci` reconciles the lockfile
-# without the others, and the image carries no dependency of another app.
+# Install only the admin app and its shared workspace.
 COPY .npmrc package.json package-lock.json ./
 COPY apps/admin/package.json apps/admin/package.json
+COPY packages/agent-shared/package.json packages/agent-shared/package.json
 RUN npm ci
 
 # --- Stage 2: Build ---
@@ -18,10 +18,11 @@ COPY --from=deps /workspace/node_modules ./node_modules
 # standalone server lands under apps/admin like the web image.
 COPY package.json package-lock.json ./
 COPY apps/admin apps/admin
+COPY packages/agent-shared packages/agent-shared
 # globals.css imports these two web stylesheets by relative path.
 COPY apps/web/src/app/styles/tokens.css apps/web/src/app/styles/tokens.css
 COPY apps/web/src/app/styles/reset.css apps/web/src/app/styles/reset.css
-RUN cd apps/admin && ../../node_modules/.bin/next build
+RUN npm run build --workspace expense-budget-tracker-admin
 
 # --- Stage 3: Production runner ---
 FROM node:26.13.1-alpine AS runner

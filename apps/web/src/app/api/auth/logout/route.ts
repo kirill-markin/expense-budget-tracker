@@ -4,20 +4,19 @@
  *
  * Uses POST to prevent CSRF-based forced logout via image tags or navigation.
  */
-import { cookies } from "next/headers";
+import type { NextRequest } from "next/server";
 import { revokeRefreshToken } from "@/server/cognitoAuth";
 import { clearAuthCookies } from "@/server/cookies";
 import { getConfiguredAuthMode } from "@/server/authMode";
 
-export const POST = async (): Promise<Response> => {
+export const POST = async (request: NextRequest): Promise<Response> => {
   const authMode = getConfiguredAuthMode(process.env);
   if (authMode !== "cognito") {
     return Response.json({ error: "Logout not available: AUTH_MODE is not cognito" }, { status: 400 });
   }
 
   // Revoke refresh token server-side (best-effort, never blocks logout)
-  const jar = await cookies();
-  const refreshToken = jar.get("refresh")?.value ?? "";
+  const refreshToken = request.cookies.get("refresh")?.value ?? "";
   if (refreshToken !== "") {
     await revokeRefreshToken(refreshToken);
   }

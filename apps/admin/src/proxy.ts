@@ -16,6 +16,7 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { JwtExpiredError } from "aws-jwt-verify/error";
+import { readCognitoIdTokenClientId } from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
 import type { JsonObject } from "aws-jwt-verify/safe-json-parse";
 import { decideAdminAccess } from "@/server/access";
 import {
@@ -144,20 +145,22 @@ const verifySession = async (
   if (sessionCookie === "") return { clearCookies: false };
 
   const verifier = getJwtVerifier(auth);
+  let clientId: string | null;
   try {
-    return { claims: await verifier.verify(sessionCookie), refreshed: null };
+    return { claims: await verifier.verify(sessionCookie, { includeRawJwtInErrors: true }), refreshed: null };
   } catch (error) {
     if (!(error instanceof JwtExpiredError)) {
       log({ domain: "admin_auth", action: "session_invalid", error: errorMessage(error) });
       return { clearCookies: true };
     }
+    clientId = readCognitoIdTokenClientId(error.rawJwt?.payload, auth.cognitoClients);
   }
 
   const refreshCookie = request.cookies.get("refresh")?.value ?? "";
-  if (refreshCookie === "") return { clearCookies: true };
+  if (refreshCookie === "" || clientId === null) return { clearCookies: true };
   try {
-    const refreshed = await refreshTokens(auth, refreshCookie);
-    const claims = await verifier.verify(refreshed.idToken);
+    const refreshed = await refreshTokens(auth, refreshCookie, clientId);
+    const claims = await verifier.verify(refreshed.idToken, { clientId });
     log({ domain: "admin_auth", action: "refresh" });
     return { claims, refreshed };
   } catch (error) {

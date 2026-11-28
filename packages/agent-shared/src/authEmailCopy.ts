@@ -46,9 +46,7 @@ export const ENGLISH_AUTH_EMAIL_COPY = {
   },
 } as const;
 
-type SignInEmailTranslations = Readonly<Partial<Record<Exclude<SupportedLocale, typeof DEFAULT_LOCALE>, OtpEmailCopy>>>;
-
-const signInEmailTranslations: SignInEmailTranslations = {
+const signInEmailTranslations = {
   de,
   fr,
   id,
@@ -60,7 +58,15 @@ const signInEmailTranslations: SignInEmailTranslations = {
   tr,
   vi,
   "zh-Hant": zhHant,
-};
+} satisfies Readonly<Partial<Record<Exclude<SupportedLocale, typeof DEFAULT_LOCALE>, OtpEmailCopy>>>;
+
+export type LocalizedSignInEmailLocale = keyof typeof signInEmailTranslations;
+
+export const LOCALIZED_SIGN_IN_EMAIL_LOCALES: ReadonlyArray<LocalizedSignInEmailLocale> =
+  Object.keys(signInEmailTranslations) as LocalizedSignInEmailLocale[];
+
+export const isLocalizedSignInEmailLocale = (locale: string): locale is LocalizedSignInEmailLocale =>
+  Object.hasOwn(signInEmailTranslations, locale);
 
 export const getLocalizedSignInEmailCopy = (locale: SupportedLocale | null): OtpEmailCopy | undefined =>
-  locale === null || locale === DEFAULT_LOCALE ? undefined : signInEmailTranslations[locale];
+  locale !== null && isLocalizedSignInEmailLocale(locale) ? signInEmailTranslations[locale] : undefined;

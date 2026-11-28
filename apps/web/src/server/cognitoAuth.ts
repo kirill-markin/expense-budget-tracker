@@ -8,6 +8,12 @@
  * - Token revocation (logout endpoint)
  */
 import { CognitoJwtVerifier } from "aws-jwt-verify";
+import {
+  decodeCognitoClientToken,
+  decodeCognitoRefreshToken,
+  encodeCognitoClientToken,
+  readBrowserCognitoClients,
+} from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
 import { log } from "@/server/logger";
 
 type CognitoErrorResponse = Readonly<{
@@ -26,12 +32,6 @@ const getRegion = (): string => {
   const region = process.env.COGNITO_REGION ?? "";
   if (region === "") throw new Error("COGNITO_REGION is not configured");
   return region;
-};
-
-const getClientId = (): string => {
-  const clientId = process.env.COGNITO_CLIENT_ID ?? "";
-  if (clientId === "") throw new Error("COGNITO_CLIENT_ID is not configured");
-  return clientId;
 };
 
 const cognitoFetch = async (
@@ -68,11 +68,11 @@ let verifier: ReturnType<typeof CognitoJwtVerifier.create> | undefined;
 export const getJwtVerifier = (): ReturnType<typeof CognitoJwtVerifier.create> => {
   if (verifier !== undefined) return verifier;
   const userPoolId = process.env.COGNITO_USER_POOL_ID ?? "";
-  const clientId = getClientId();
   if (userPoolId === "") {
-    throw new Error("JWT verification misconfigured: COGNITO_USER_POOL_ID and COGNITO_CLIENT_ID are required");
+    throw new Error("JWT verification requires COGNITO_USER_POOL_ID");
   }
-  verifier = CognitoJwtVerifier.create({ userPoolId, tokenUse: "id", clientId });
+  const { allowedClientIds } = readBrowserCognitoClients(process.env);
+  verifier = CognitoJwtVerifier.create({ userPoolId, tokenUse: "id", clientId: allowedClientIds });
   return verifier;
 };
 
@@ -81,21 +81,27 @@ export const getJwtVerifier = (): ReturnType<typeof CognitoJwtVerifier.create> =
  * access/id tokens. Best-effort: logs and swallows errors so logout is never
  * blocked by a Cognito outage.
  */
-export const revokeRefreshToken = async (token: string): Promise<void> => {
+export const revokeRefreshToken = async (refreshCookie: string): Promise<void> => {
   try {
+    const { token, clientId } = decodeCognitoClientToken(refreshCookie, readBrowserCognitoClients(process.env));
     await cognitoFetch("RevokeToken", {
       Token: token,
-      ClientId: getClientId(),
+      ClientId: clientId,
     });
   } catch (err) {
     log({ domain: "auth", action: "error", error: `RevokeToken failed: ${err instanceof Error ? err.message : String(err)}` });
   }
 };
 
-export const refreshTokens = async (refreshToken: string): Promise<RefreshResult> => {
+export const refreshTokens = async (
+  refreshCookie: string,
+  expectedClientId: string | null,
+): Promise<RefreshResult> => {
+  const clients = readBrowserCognitoClients(process.env);
+  const { token, clientId } = decodeCognitoRefreshToken(refreshCookie, clients, expectedClientId);
   const result = await cognitoFetch("GetTokensFromRefreshToken", {
-    RefreshToken: refreshToken,
-    ClientId: getClientId(),
+    RefreshToken: token,
+    ClientId: clientId,
   });
 
   const authResult = result.AuthenticationResult as Record<string, unknown> | undefined;
@@ -109,6 +115,8 @@ export const refreshTokens = async (refreshToken: string): Promise<RefreshResult
     idToken: authResult.IdToken as string,
     accessToken: authResult.AccessToken as string,
     expiresIn: authResult.ExpiresIn as number,
-    refreshToken: newRefreshToken !== undefined && newRefreshToken !== "" ? newRefreshToken : undefined,
+    refreshToken: newRefreshToken !== undefined && newRefreshToken !== ""
+      ? encodeCognitoClientToken(newRefreshToken, clientId, clients.defaultClientId)
+      : undefined,
   };
 };
