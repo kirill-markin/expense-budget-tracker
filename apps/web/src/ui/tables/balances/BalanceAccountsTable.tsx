@@ -400,7 +400,9 @@ export const BalanceAccountsTable = (props: Props): ReactElement => {
       renderCell: (a: AccountRow): ReactElement => {
         const isInactive = a.status === "inactive";
         return (
-          <td key="status" className={cn(tableStyles.cell, maskClass, isInactive ? balancesStyles.statusInactive : "")}>{a.status}</td>
+          <td key="status" className={cn(tableStyles.cell, maskClass, isInactive ? balancesStyles.statusInactive : "")}>
+            {t(isInactive ? "balances.statusInactive" : "balances.statusActive")}
+          </td>
         );
       },
       rightAlign: false,

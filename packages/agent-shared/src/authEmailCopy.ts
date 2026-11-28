@@ -1,5 +1,17 @@
 import { DEFAULT_LOCALE, type SupportedLocale } from "./locales.js";
 
+import { signInEmail as de } from "./authEmail/de.js";
+import { signInEmail as fr } from "./authEmail/fr.js";
+import { signInEmail as id } from "./authEmail/id.js";
+import { signInEmail as it } from "./authEmail/it.js";
+import { signInEmail as ja } from "./authEmail/ja.js";
+import { signInEmail as ko } from "./authEmail/ko.js";
+import { signInEmail as pl } from "./authEmail/pl.js";
+import { signInEmail as ptBR } from "./authEmail/pt-br.js";
+import { signInEmail as tr } from "./authEmail/tr.js";
+import { signInEmail as vi } from "./authEmail/vi.js";
+import { signInEmail as zhHant } from "./authEmail/zh-hant.js";
+
 export type OtpEmailCopy = Readonly<{
   subject: string;
   headline: string;
@@ -36,7 +48,19 @@ export const ENGLISH_AUTH_EMAIL_COPY = {
 
 type SignInEmailTranslations = Readonly<Partial<Record<Exclude<SupportedLocale, typeof DEFAULT_LOCALE>, OtpEmailCopy>>>;
 
-const signInEmailTranslations: SignInEmailTranslations = {};
+const signInEmailTranslations: SignInEmailTranslations = {
+  de,
+  fr,
+  id,
+  it,
+  ja,
+  ko,
+  pl,
+  "pt-BR": ptBR,
+  tr,
+  vi,
+  "zh-Hant": zhHant,
+};
 
 export const getLocalizedSignInEmailCopy = (locale: SupportedLocale | null): OtpEmailCopy | undefined =>
   locale === null || locale === DEFAULT_LOCALE ? undefined : signInEmailTranslations[locale];

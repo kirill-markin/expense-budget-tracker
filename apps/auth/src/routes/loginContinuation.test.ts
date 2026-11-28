@@ -48,10 +48,17 @@ test("login keeps each tab's selected locale in its app continuation", async (t)
 
   const unhintedAppLogin = `${loginPath(`${appOrigin}/budget`)}&carry_locale=1`;
   const later = await app.request(unhintedAppLogin, {
-    headers: { cookie: "locale=he", "accept-language": "es" },
+    headers: { cookie: "locale=he", "accept-language": "nl-NL, pt-BR;q=0.8, es;q=0.4" },
   });
   assert.deepEqual(later.headers.getSetCookie(), []);
-  assert.equal(readContinuation(await later.text()), `${appOrigin}/budget?locale=es`);
+  const laterHtml = await later.text();
+  assert.match(laterHtml, /<html lang="pt-BR" dir="ltr">/u);
+  assert.equal(readContinuation(laterHtml), `${appOrigin}/budget?locale=pt-BR`);
+
+  const localizedEntry = await app.request(`${loginPath(`${appOrigin}/budget`)}&lang=fr`, {
+    headers: { "accept-language": "pt-BR" },
+  });
+  assert.equal(readContinuation(await localizedEntry.text()), `${appOrigin}/budget?locale=fr`);
 
   const remembered = await app.request(unhintedAppLogin, {
     headers: { cookie: "auth_locale=ru; locale=he", "accept-language": "es" },
@@ -59,9 +66,9 @@ test("login keeps each tab's selected locale in its app continuation", async (t)
   assert.equal(readContinuation(await remembered.text()), `${appOrigin}/budget?locale=ru`);
 
   const account = await app.request(unhintedAppLogin, {
-    headers: { cookie: "app_locale=uk; auth_locale=ru", "accept-language": "es" },
+    headers: { cookie: "app_locale=zh-Hant; auth_locale=ru", "accept-language": "es" },
   });
-  assert.equal(readContinuation(await account.text()), `${appOrigin}/budget?locale=uk`);
+  assert.equal(readContinuation(await account.text()), `${appOrigin}/budget?locale=zh-Hant`);
 });
 
 test("login keeps the validated OAuth continuation byte-for-byte", async (t): Promise<void> => {

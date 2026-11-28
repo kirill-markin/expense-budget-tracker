@@ -6,6 +6,7 @@ import {
   MAX_OAUTH_LOGIN_QUERY_BYTES,
 } from "@expense-budget-tracker/agent-shared";
 import {
+  APP_LOCALE_COOKIE,
   AUTH_LOCALE_COOKIE,
   LOCALE_REGISTRY,
   matchAcceptLanguage,
@@ -483,6 +484,7 @@ app.get("/oauth/authorize", async (c) => {
     c.header("X-Frame-Options", "DENY");
     c.header("Referrer-Policy", "strict-origin");
     const locale = parseSupportedLocale(getCookie(c, AUTH_LOCALE_COOKIE))
+      ?? parseSupportedLocale(getCookie(c, APP_LOCALE_COOKIE))
       ?? parseSupportedLocale(getCookie(c, "locale"))
       ?? matchAcceptLanguage(c.req.header("accept-language"));
     return c.html(renderConsent(client, request, locale));

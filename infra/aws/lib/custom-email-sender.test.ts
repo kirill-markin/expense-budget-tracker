@@ -1,14 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {
+  ENGLISH_AUTH_EMAIL_COPY,
+  getLocalizedSignInEmailCopy,
+} from "@expense-budget-tracker/agent-shared/auth-email-copy";
 import { handleCustomEmailSenderEvent } from "../lambda/custom-email-sender/index";
 
-test("the authentication email sends matching English HTML and plaintext for legacy or invalid metadata", async (): Promise<void> => {
-  for (const clientMetadata of [undefined, { locale: "unsupported" }, { locale: "en" }]) {
+test("the authentication email sends localized HTML and plaintext and falls back for legacy or invalid metadata", async (): Promise<void> => {
+  const english = ENGLISH_AUTH_EMAIL_COPY.signIn;
+  const ptBR = getLocalizedSignInEmailCopy("pt-BR");
+  const zhHant = getLocalizedSignInEmailCopy("zh-Hant");
+  assert.ok(ptBR);
+  assert.ok(zhHant);
+  assert.equal(ptBR.subject, "Seu código para entrar no Expense Budget Tracker");
+  assert.equal(zhHant.subject, "你的 Expense Budget Tracker 登入驗證碼");
+  const cases = [
+    { locale: undefined, tag: "en", copy: english },
+    { locale: "unsupported", tag: "en", copy: english },
+    { locale: "en", tag: "en", copy: english },
+    { locale: "pt-BR", tag: "pt-BR", copy: ptBR },
+    { locale: "zh-hant", tag: "zh-Hant", copy: zhHant },
+  ];
+  for (const { locale, tag, copy } of cases) {
     const event = {
       triggerSource: "CustomEmailSender_Authentication",
       request: {
         code: "encrypted-otp",
-        clientMetadata,
+        clientMetadata: locale === undefined ? undefined : { locale },
         userAttributes: { email: "mailbox@example.com" },
       },
     };
@@ -35,10 +53,11 @@ test("the authentication email sends matching English HTML and plaintext for leg
           subject: string;
           text: string;
         }>;
-        assert.match(message.html, /<div lang="en" dir="ltr"/u);
+        assert.ok(message.html.startsWith(`<div lang="${tag}" dir="ltr"`));
         assert.match(message.html, /12345678/u);
-        assert.equal(message.subject, "Your Expense Budget Tracker sign-in code");
-        assert.match(message.text, /continue in Expense Budget Tracker:\n\n12345678\n\nThis code expires/u);
+        assert.ok(message.html.includes(copy.headline));
+        assert.equal(message.subject, copy.subject);
+        assert.equal(message.text, `${copy.headline}\n\n12345678\n\n${copy.expiry}`);
         return Response.json({ id: "resend-message-id" });
       },
     });

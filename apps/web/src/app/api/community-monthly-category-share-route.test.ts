@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { initI18n } from "@/i18n/i18nConfig";
 import { getMessages } from "@/i18n/serverT";
+import { DEFAULT_USER_SETTINGS } from "@/lib/locale";
 import { readSettingsError, SETTINGS_ERROR_CODE_HEADER } from "@/lib/settingsErrors";
 import {
   postEnableMonthlyCategoryShareRouteWithDeps,
@@ -130,6 +131,47 @@ test("putMonthlyCategoryShareIndexingRouteWithDeps identifies a mismatched phras
   assert.equal(response.status, 400);
   assert.equal(response.headers.get(SETTINGS_ERROR_CODE_HEADER), "confirmation_phrase_mismatch");
   assert.equal(await response.text(), "Confirmation phrase does not match");
+});
+
+test("both sharing confirmations accept canonically equivalent accents and require exact case and spaces", async (): Promise<void> => {
+  let accepted = 0;
+  const dependencies = createDependencies({
+    getUserSettings: async () => ({ ...DEFAULT_USER_SETTINGS, locale: "pt-BR" }),
+    enableMonthlyCategoryShare: async () => {
+      accepted += 1;
+      return createResponsePayload();
+    },
+    updateMonthlyCategoryShareIndexing: async (_userId, _workspaceId, indexingEnabled) => {
+      assert.equal(indexingEnabled, true);
+      accepted += 1;
+      return createResponsePayload();
+    },
+  });
+  const messages = getMessages("pt-BR");
+  const requestLink = (confirmationPhrase: string): Promise<Response> =>
+    postEnableMonthlyCategoryShareRouteWithDeps(createJsonRequest(
+      "/api/community/monthly-category-share/enable", "POST", { confirmationPhrase }, null,
+    ), dependencies);
+  const requestIndexing = (confirmationPhrase: string): Promise<Response> =>
+    putMonthlyCategoryShareIndexingRouteWithDeps(createJsonRequest(
+      "/api/community/monthly-category-share/indexing", "PUT", { indexingEnabled: true, confirmationPhrase }, null,
+    ), dependencies);
+  const confirmations = [
+    { phrase: messages["publicShare.confirmPublicLinkPhrase"], request: requestLink },
+    { phrase: messages["publicShare.confirmSearchIndexingPhrase"], request: requestIndexing },
+  ];
+
+  for (const { phrase, request } of confirmations) {
+    const decomposed = phrase.normalize("NFD");
+    assert.notEqual(decomposed, phrase);
+    for (const mismatch of [phrase.toUpperCase(), `${phrase} `, decomposed.replace(/\p{M}/gu, "")]) {
+      const response = await request(mismatch);
+      assert.equal(response.status, 400);
+      assert.equal(response.headers.get(SETTINGS_ERROR_CODE_HEADER), "confirmation_phrase_mismatch");
+    }
+    assert.equal((await request(decomposed)).status, 200);
+  }
+  assert.equal(accepted, 2);
 });
 
 test("monthly share settings identify reversed months in full and partial updates", async (): Promise<void> => {

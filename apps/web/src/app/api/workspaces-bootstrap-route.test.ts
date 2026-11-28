@@ -32,7 +32,7 @@ test("getWorkspaceBootstrapRouteWithDeps sets workspace cookie and redirects to 
       },
       getUserSettings: async (_userId, _workspaceId, initialLocale) => {
         assert.equal(initialLocale, "zh");
-        return { ...DEFAULT_USER_SETTINGS, locale: "ru" };
+        return { ...DEFAULT_USER_SETTINGS, locale: "pt-BR" };
       },
     },
   );
@@ -41,7 +41,7 @@ test("getWorkspaceBootstrapRouteWithDeps sets workspace cookie and redirects to 
   assert.equal(response.headers.get("location"), "/balances?month=2026-04&locale=ZH-hans");
   const setCookies = response.headers.getSetCookie().join("\n");
   assert.match(setCookies, /workspace=workspace-1/);
-  assert.match(setCookies, /app_locale=ru/);
+  assert.match(setCookies, /app_locale=pt-BR/);
 });
 
 test("getWorkspaceBootstrapRouteWithDeps falls back to root for invalid returnTo", async (): Promise<void> => {

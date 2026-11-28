@@ -19,7 +19,7 @@ import { formatAmount, formatNumber } from "@/ui/tables/shared/format";
 import panelStyles from "@/ui/tables/shared/TablePanel.module.css";
 import tableStateStyles from "@/ui/tables/shared/TableStates.module.css";
 import tableStyles from "@/ui/tables/shared/TableUi.module.css";
-import { buildFxBreakdownSubtitle, sumFxAdjustReport } from "./FxBreakdownPanel.logic";
+import { sumFxAdjustReport } from "./FxBreakdownPanel.logic";
 
 type Props = Readonly<{
   month: string;
@@ -118,6 +118,9 @@ export const FxBreakdownPanel = (props: Props): ReactElement => {
   }, [closePanel]);
 
   const totalFxAdjust = sumFxAdjustReport(rows);
+  const subtitle = closeValuationDate === getMonthEndDate(month)
+    ? month
+    : t("budget.fxBreakdownAsOf", { month, date: closeValuationDate });
 
   return (
     <>
@@ -130,7 +133,7 @@ export const FxBreakdownPanel = (props: Props): ReactElement => {
         <div className={panelStyles.panelHeader}>
           <div>
             <div className={panelStyles.panelTitle}>{t("budget.fxBreakdown")}</div>
-            <div className={panelStyles.panelSubtitle}>{buildFxBreakdownSubtitle(month, closeValuationDate)}</div>
+            <div className={panelStyles.panelSubtitle}>{subtitle}</div>
           </div>
           <button className={panelStyles.panelCloseButton} type="button" onClick={closePanel}>
             &times;
@@ -149,15 +152,15 @@ export const FxBreakdownPanel = (props: Props): ReactElement => {
             <table className={tableStyles.table}>
               <thead>
                 <tr>
-                  <th className={tableStyles.headCell}>Currency</th>
-                  <th className={cn(tableStyles.headCell, tableStyles.headCellRight)}>Open</th>
-                  <th className={cn(tableStyles.headCell, tableStyles.headCellRight)}>Rate</th>
-                  <th className={cn(tableStyles.headCell, tableStyles.headCellRight)}>{`Open ${reportingCurrency}`}</th>
-                  <th className={cn(tableStyles.headCell, tableStyles.headCellRight)}>{`Flow ${reportingCurrency}`}</th>
-                  <th className={cn(tableStyles.headCell, tableStyles.headCellRight)}>Close</th>
-                  <th className={cn(tableStyles.headCell, tableStyles.headCellRight)}>Rate</th>
-                  <th className={cn(tableStyles.headCell, tableStyles.headCellRight)}>{`Close ${reportingCurrency}`}</th>
-                  <th className={cn(tableStyles.headCell, tableStyles.headCellRight)}>{`FX ${reportingCurrency}`}</th>
+                  <th className={tableStyles.headCell}>{t("table.currency")}</th>
+                  <th className={cn(tableStyles.headCell, tableStyles.headCellRight)}>{t("budget.fxBreakdownOpen")}</th>
+                  <th className={cn(tableStyles.headCell, tableStyles.headCellRight)}>{t("budget.fxBreakdownRate")}</th>
+                  <th className={cn(tableStyles.headCell, tableStyles.headCellRight)}>{t("budget.fxBreakdownOpenCurrency", { currency: reportingCurrency })}</th>
+                  <th className={cn(tableStyles.headCell, tableStyles.headCellRight)}>{t("budget.fxBreakdownFlowCurrency", { currency: reportingCurrency })}</th>
+                  <th className={cn(tableStyles.headCell, tableStyles.headCellRight)}>{t("budget.fxBreakdownClose")}</th>
+                  <th className={cn(tableStyles.headCell, tableStyles.headCellRight)}>{t("budget.fxBreakdownRate")}</th>
+                  <th className={cn(tableStyles.headCell, tableStyles.headCellRight)}>{t("budget.fxBreakdownCloseCurrency", { currency: reportingCurrency })}</th>
+                  <th className={cn(tableStyles.headCell, tableStyles.headCellRight)}>{t("budget.fxBreakdownAdjustmentCurrency", { currency: reportingCurrency })}</th>
                 </tr>
               </thead>
               <tbody>
@@ -177,7 +180,7 @@ export const FxBreakdownPanel = (props: Props): ReactElement => {
                 {!loading && rows.length === 0 && (
                   <tr>
                     <td className={tableStyles.cell} colSpan={9} style={{ textAlign: "center", color: "var(--muted)" }}>
-                      No data for this month.
+                      {t("budget.fxBreakdownEmpty")}
                     </td>
                   </tr>
                 )}
@@ -185,7 +188,7 @@ export const FxBreakdownPanel = (props: Props): ReactElement => {
               {rows.length > 0 && (
                 <tfoot>
                   <tr className={tableStyles.row} style={{ fontWeight: 600 }}>
-                    <td className={tableStyles.cell}>Total</td>
+                    <td className={tableStyles.cell}>{t("budget.total")}</td>
                     <td className={tableStyles.cell} />
                     <td className={tableStyles.cell} />
                     <td className={cn(tableStyles.cell, tableStyles.cellRight)}><NumericText>{formatAmount(rows.reduce((s, r) => s + r.openReport, 0), numberFormat)}</NumericText></td>
@@ -201,7 +204,7 @@ export const FxBreakdownPanel = (props: Props): ReactElement => {
           </HorizontalTableScroll>
 
           {loading && (
-            <span className={tableStateStyles.loadingEdge}>Loading</span>
+            <span className={tableStateStyles.loadingEdge}>{t("common.loading")}</span>
           )}
         </div>
       </div>

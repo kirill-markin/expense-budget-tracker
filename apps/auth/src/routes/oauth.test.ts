@@ -411,9 +411,10 @@ test("consent is no-store, anti-clickjacking, and same-origin protected", async 
   assert.match(consentHtml, /Continue only if you started this connection and recognize the destination below/u);
   assert.match(consentHtml, /After approval, you&#39;ll return to/u);
   assert.match(consentHtml, /<p class="callback">https:\/\/client\.example<\/p>/u);
+  assert.match(consentHtml, /See Technical details for the exact redirect URI/u);
   assert.match(consentHtml, /does not verify who operates the app/u);
   assert.match(consentHtml, /<strong>Read access:<\/strong> View all financial data in the workspaces you can access\./u);
-  assert.match(consentHtml, /<strong>Write access:<\/strong> Create, change, and delete financial data\./u);
+  assert.match(consentHtml, /<strong>Write access:<\/strong> Create, change, and delete financial data and manage workspace settings\./u);
   assert.match(consentHtml, /<details class="technical"><summary>Technical details<\/summary>/u);
   assert.match(consentHtml, /Client ID<\/dt><dd>ebt_cl_registered-client/u);
   assert.match(consentHtml, /Exact redirect URI<\/dt><dd>https:\/\/client\.example\/callback\?next=a&amp;source=b/u);
@@ -462,6 +463,22 @@ test("consent isolates a bidi client name from trusted text", async (): Promise<
   assert.equal(html.split(isolatedClientName).length - 1, 2);
   assert.equal(html.includes(`<h1>Connect ${isolatedClientName} to Expense Budget Tracker?</h1>`), true);
   assert.equal(html.includes(`displayed name <strong>${isolatedClientName}</strong>. Expense Budget Tracker has not verified who operates it.`), true);
+});
+
+test("consent uses the saved sign-in or app locale for the destination summary and write grant", async (): Promise<void> => {
+  const app = createOAuthApp(createDependencies({}));
+  for (const cookie of ["auth_locale=pt-BR; app_locale=de", "app_locale=pt-BR"]) {
+    const response = await app.request(`${issuer}/oauth/authorize?${authorizationParams().toString()}`, {
+      headers: { Cookie: cookie, "Accept-Language": "en" },
+    });
+
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.match(html, /<html lang="pt-BR" dir="ltr">/u);
+    assert.match(html, /Confira a URI exata de redirecionamento em Detalhes técnicos/u);
+    assert.match(html, /gerenciar as configurações do espaço de trabalho/u);
+    assert.match(html, /<details class="technical"><summary>Detalhes técnicos<\/summary>/u);
+  }
 });
 
 test("consent displays destinations for supported callback shapes", async (): Promise<void> => {

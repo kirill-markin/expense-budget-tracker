@@ -225,7 +225,7 @@ test("browser send-code validates locale metadata and stores the returned OTP se
     now: () => 1_700_000_000_000,
   });
 
-  for (const locale of ["ZH-Hans", "unsupported", ["es"], undefined]) {
+  for (const locale of ["ZH-Hans", "pt-br", "zh-hant", "unsupported", ["es"], undefined]) {
     const response = await app.request("https://auth.example.com/api/send-code", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -235,7 +235,7 @@ test("browser send-code validates locale metadata and stores the returned OTP se
     assert.deepEqual(await response.json(), { ok: true, csrfToken: "csrf-token" });
     assert.match(response.headers.getSetCookie().join("\n"), /^otp_session=opaque-otp-session;/u);
   }
-  assert.deepEqual(requestedLocales, ["zh", null, null, null]);
+  assert.deepEqual(requestedLocales, ["zh", "pt-BR", "zh-Hant", null, null, null]);
 });
 
 test("the browser verify-code route identifies missing sessions for login feedback", async (): Promise<void> => {

@@ -16,7 +16,6 @@ const regionalRegistry = {
   ...LOCALE_REGISTRY,
   "es-419": { tag: "es-419", label: "Español latinoamericano", direction: "ltr" },
   "es-MX": { tag: "es-MX", label: "Español de México", direction: "ltr" },
-  "zh-Hant": { tag: "zh-Hant", label: "繁體中文", direction: "ltr" },
   "zh-Hant-HK": { tag: "zh-Hant-HK", label: "香港繁體中文", direction: "ltr" },
 } as const;
 
@@ -28,7 +27,8 @@ test("explicit preferences accept registered IDs and canonical tags", (): void =
     assert.equal(parseSupportedLocale(locale), locale);
   }
   assert.equal(parseSupportedLocale("ZH-hans"), "zh");
-  assert.equal(parseSupportedLocale("zh-Hant"), null);
+  assert.equal(parseSupportedLocale("ZH-hant"), "zh-Hant");
+  assert.equal(parseSupportedLocale("pt-br"), "pt-BR");
   assert.equal(parseSupportedLocale("es-MX"), null);
   assert.equal(parseSupportedLocale("es-u-nu-latn"), null);
   assert.equal(createLocaleMatcher(regionalRegistry, "en").parseSupportedLocale("es-mx"), "es-MX");
@@ -53,20 +53,18 @@ test("browser negotiation prefers exact registered variants before less specific
 });
 
 test("browser negotiation maps Chinese regions to their scripts", (): void => {
-  const { matchAcceptLanguage: matchWithTraditionalChinese } = createLocaleMatcher(regionalRegistry, "en");
-  for (const tag of ["zh", "zh-CN", "zh-SG", "zh-Hans"]) {
-    assert.equal(matchWithTraditionalChinese(tag), "zh");
-  }
-  for (const tag of ["zh-TW", "zh-MO", "zh-Hant"]) {
-    assert.equal(matchWithTraditionalChinese(tag), "zh-Hant");
+  for (const tag of ["zh", "zh-CN", "zh-SG", "zh-Hans", "zh-Hans-TW"]) {
     assert.equal(matchAcceptLanguage(tag), "zh");
   }
-  assert.equal(matchAcceptLanguage("zh-HK"), "zh");
+  for (const tag of ["zh-TW", "zh-HK", "zh-MO", "zh-Hant", "zh-Hant-CN"]) {
+    assert.equal(matchAcceptLanguage(tag), "zh-Hant");
+  }
 });
 
 test("browser negotiation matches an inferred script and region without a generic script choice", (): void => {
   const hongKongRegistry = {
-    ...LOCALE_REGISTRY,
+    en: LOCALE_REGISTRY.en,
+    zh: LOCALE_REGISTRY.zh,
     "zh-Hant-HK": regionalRegistry["zh-Hant-HK"],
   } as const;
   assert.equal(createLocaleMatcher(hongKongRegistry, "en").matchAcceptLanguage("zh-HK"), "zh-Hant-HK");
@@ -76,7 +74,8 @@ test("browser negotiation respects valid weights and keeps header order on ties"
   assert.equal(matchAcceptLanguage("es;q=0.8, iw-IL; Q=0.95, ar;q=0.7"), "he");
   assert.equal(matchAcceptLanguage("ru;q=0.8, es;q=0.8"), "ru");
   assert.equal(matchAcceptLanguage("ru;q=0, zh;q=0.000, ar"), "ar");
-  assert.equal(matchAcceptLanguage("fr-CA, es;q=0.2"), "es");
+  assert.equal(matchAcceptLanguage("nl-NL, fr-CA;q=0.8, es;q=0.2"), "fr");
+  assert.equal(matchAcceptLanguage("pt-BR, pt;q=0.9, es;q=0.2"), "pt-BR");
   assert.equal(matchAcceptLanguage("*, es;q=0.2"), "es");
 });
 
@@ -88,11 +87,12 @@ test("browser negotiation skips malformed entries and defaults after named prefe
   }
 });
 
-test("the eight current locale options retain their native labels and order", (): void => {
-  const options = createLocalePickerOptions(SUPPORTED_LOCALES, LOCALE_REGISTRY);
+test("a compact picker retains native labels and order", (): void => {
+  const locales = SUPPORTED_LOCALES.slice(0, COMPACT_LOCALE_PICKER_LIMIT);
+  const options = createLocalePickerOptions(locales, LOCALE_REGISTRY);
   assert.equal(options.length, COMPACT_LOCALE_PICKER_LIMIT);
-  assert.deepEqual(options.map(({ id }) => id), SUPPORTED_LOCALES);
-  assert.deepEqual(options.map(({ label }) => label), SUPPORTED_LOCALES.map((id) => LOCALE_REGISTRY[id].label));
+  assert.deepEqual(options.map(({ id }) => id), locales);
+  assert.deepEqual(options.map(({ label }) => label), locales.map((id) => LOCALE_REGISTRY[id].label));
 });
 
 test("a longer picker distinguishes script and region variants and searches names and tags", (): void => {
@@ -102,13 +102,14 @@ test("a longer picker distinguishes script and region variants and searches name
     options.filter(({ searchText }) => searchText.includes(normalizeLocaleSearch(value))).map(({ id }) => id);
 
   assert.ok(options.length > COMPACT_LOCALE_PICKER_LIMIT);
-  assert.equal(options.find(({ id }) => id === "zh")?.label, "中文 (zh-Hans)");
+  assert.equal(options.find(({ id }) => id === "zh")?.label, "简体中文 (zh-Hans)");
   assert.equal(options.find(({ id }) => id === "zh-Hant")?.label, "繁體中文 (zh-Hant)");
   assert.equal(options.find(({ id }) => id === "es-MX")?.label, "Español de México (es-MX)");
   assert.deepEqual(search("  MEXICAN SPANISH  "), ["es-MX"]);
   assert.deepEqual(search("Español latinoamericano"), ["es-419"]);
   assert.deepEqual(search("العربية"), ["ar"]);
   assert.deepEqual(search("Simplified Chinese"), ["zh"]);
+  assert.deepEqual(search("Brazilian Portuguese"), ["pt-BR"]);
   assert.deepEqual(search("ＺＨ－ＨＡＮＴ－ＨＫ"), ["zh-Hant-HK"]);
   assert.deepEqual(search("no such language"), []);
 });
