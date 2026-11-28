@@ -337,7 +337,7 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
       COGNITO_CLIENT_ID: props.userPoolClientId,
       COGNITO_LOCALIZED_CLIENT_IDS: props.localizedClientIdsJson,
       // Activate after the sender and all browser session consumers are deployed.
-      COGNITO_LOCALIZED_EMAIL_ENABLED: "false",
+      COGNITO_LOCALIZED_EMAIL_ENABLED: "true",
       COGNITO_USER_POOL_ID: props.userPoolId,
       COGNITO_REGION: cdk.Aws.REGION,
       ALLOWED_REDIRECT_URIS: `https://${props.appDomain},https://${props.adminDomain}`,
