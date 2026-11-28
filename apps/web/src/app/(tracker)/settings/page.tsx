@@ -151,6 +151,8 @@ export default async function SettingsPage({
   const headersList = await headers();
   const demo = await isDemoMode();
   const params = await searchParams;
+  const accountDeletionSubject = !demo && headersList.get(ACCOUNT_DELETION_READY_HEADER) === "true"
+    && headersList.get("x-user-email-verified") === "true" ? extractUserIdFromHeaders(headersList) : null;
   let locale = DEFAULT_USER_SETTINGS.locale;
   if (demo) {
     locale = await getLocaleCookie();
@@ -202,10 +204,11 @@ export default async function SettingsPage({
         </Suspense>
       </section>
 
-      {!demo && headersList.get(ACCOUNT_DELETION_READY_HEADER) === "true"
-        && headersList.get("x-user-email-verified") === "true" && (
+      {accountDeletionSubject !== null && (
         <section className={cn("panel", settingsStyles.dangerPanel)}>
           <AccountDeletion
+            key={accountDeletionSubject}
+            subject={accountDeletionSubject}
             email={extractUserEmailFromHeaders(headersList)}
             recentlySignedIn={hasRecentSignIn(headersList.get(AUTH_TIME_HEADER), Date.now())}
             expanded={params[ACCOUNT_DELETION_QUERY_PARAM] === "1"}

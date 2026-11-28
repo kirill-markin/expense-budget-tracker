@@ -104,7 +104,7 @@ test("an expired ID token refreshes and continues the browser session", async ()
   const cookies = response.headers.getSetCookie().join("\n");
   assert.match(cookies, /session=fresh-id-token/u);
   assert.match(cookies, /refresh=rotated-refresh-token/u);
-  assert.match(cookies, /logged_in=1/u);
+  assert.doesNotMatch(cookies, /logged_in=/u);
 });
 
 test("an expired ID token without a refresh cookie clears the cookie family", async (): Promise<void> => {
@@ -300,6 +300,7 @@ test("OAuth browser sessions validate signed Cognito claims, client routing and 
     COGNITO_USER_POOL_ID: "us-east-1_OAuthTest",
     COGNITO_CLIENT_ID: "originalclient",
     COGNITO_LOCALIZED_CLIENT_IDS: JSON.stringify({ "pt-BR": "ptbrclient" }),
+    COOKIE_DOMAIN: ".example.com",
   };
   const previous = Object.entries(environment).map(([key]) => [key, process.env[key]] as const);
   Object.assign(process.env, environment);
@@ -340,16 +341,33 @@ test("OAuth browser sessions validate signed Cognito claims, client routing and 
     if (sqlError !== null) throw sqlError;
     return { rows: [{ deleted }] };
   });
-  let freshToken = signCognitoJwt("ptbrclient", 600, {});
+  let clientId = "ptbrclient";
+  let freshToken = signCognitoJwt(clientId, 600, {});
   const fetchMock = t.mock.method(globalThis, "fetch", async (_input: Parameters<typeof fetch>[0], options?: RequestInit) => {
     assert.equal(new Headers(options?.headers).get("X-Amz-Target"), "AWSCognitoIdentityProviderService.GetTokensFromRefreshToken");
-    assert.deepEqual(JSON.parse(String(options?.body)), { ClientId: "ptbrclient", RefreshToken: "old" });
+    assert.deepEqual(JSON.parse(String(options?.body)), { ClientId: clientId, RefreshToken: "old" });
     return Response.json({ AuthenticationResult: { IdToken: freshToken, RefreshToken: "rotated" } });
   });
 
-  for (const clientId of ["originalclient", "ptbrclient"]) {
-    assert.deepEqual(await (await request(`session=${signCognitoJwt(clientId, 600, {})}`)).json(), identity);
+  const marker = "ab".repeat(16);
+  for (const [id, refreshValue] of [["originalclient", "old"], ["ptbrclient", "ebt-cognito-v1:ptbrclient:old"]]) {
+    clientId = id;
+    freshToken = signCognitoJwt(id, 600, {});
+    const current = await request(`session=${freshToken}; logged_in=${marker}`);
+    assert.deepEqual(await current.json(), identity);
+    assert.deepEqual(current.headers.getSetCookie(), []);
+    const stale = signCognitoJwt(id, -60, {});
+    const expiredCookies = `session=${stale}; refresh=${encodeURIComponent(refreshValue)}`;
+    for (const cookie of [`; logged_in=${marker}`, "; logged_in=1", "; logged_in=invalid", ""]) {
+      const refreshed = await request(expiredCookies + cookie);
+      assert.deepEqual(await refreshed.json(), identity);
+      const cookies = refreshed.headers.getSetCookie();
+      assert.ok(cookies.some((cookie) => cookie.startsWith("session=")));
+      assert.ok(cookies.every((cookie) => !cookie.startsWith("logged_in=")));
+    }
   }
+  assert.equal(fetchMock.mock.callCount(), 8);
+  fetchMock.mock.resetCalls();
   const expired = signCognitoJwt("ptbrclient", -60, {});
   const refresh = encodeURIComponent("ebt-cognito-v1:ptbrclient:old");
   const signatureStart = expired.lastIndexOf(".") + 1;

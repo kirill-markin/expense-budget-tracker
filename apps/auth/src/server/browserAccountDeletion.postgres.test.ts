@@ -152,21 +152,21 @@ test("accepted account purges stop browser OTP, review sign-in, session refresh 
   });
 
   const app = createDefaultAuthApp();
-  const sendCode = (address: string, locale: string): Promise<Response> =>
+  const sendCode = (address: string, locale: string, marker: string): Promise<Response> =>
     Promise.resolve(app.request(`${issuer}/api/send-code`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Real-IP": ip },
+      headers: { "Content-Type": "application/json", "X-Real-IP": ip, Cookie: `logged_in=${marker}` },
       body: JSON.stringify({ email: address, locale }),
     }));
-  const verifyOtp = async (locale: string): Promise<Response> => {
-    const sent = await sendCode(email, locale);
+  const verifyOtp = async (locale: string, previousMarker: string): Promise<Response> => {
+    const sent = await sendCode(email, locale, previousMarker);
     assert.equal(sent.status, 200);
     const { csrfToken } = await sent.json() as Readonly<{ csrfToken: string }>;
     const otpCookie = cookieValue(sent, "otp_session");
     assert.ok(otpCookie && csrfToken);
     return app.request(`${issuer}/api/verify-code`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Cookie: `otp_session=${otpCookie}` },
+      headers: { "Content-Type": "application/json", Cookie: `otp_session=${otpCookie}; logged_in=${previousMarker}` },
       body: JSON.stringify({ csrfToken, code: "12345678" }),
     });
   };
@@ -207,19 +207,25 @@ test("accepted account purges stop browser OTP, review sign-in, session refresh 
   const expiredCookie = (userId: string, cognitoClientId: string, refresh: string): string =>
     `session=${jwt(userId, cognitoClientId, -60)}; refresh=${refresh}`;
 
+  const signInMarkers = new Set<string>();
+  let previousMarker = "1";
   for (const [locale, cognitoClientId, refreshCookie] of [
     ["en", defaultClient, `refresh-${defaultClient}`],
     ["pt-BR", localizedClient, encodeURIComponent(`ebt-cognito-v1:${localizedClient}:refresh-${localizedClient}`)],
   ]) {
-    const verified = await verifyOtp(locale);
+    const verified = await verifyOtp(locale, previousMarker);
     assert.equal(verified.status, 200);
     assert.equal(cookieValue(verified, "refresh"), refreshCookie);
-    assert.equal(cookieValue(verified, "logged_in"), "1");
-    assert.equal((await consent(`session=${cookieValue(verified, "session")}`)).status, 200);
-    const refreshed = await consent(expiredCookie(subject, cognitoClientId, refreshCookie));
+    const marker = cookieValue(verified, "logged_in");
+    assert.ok(marker && /^[0-9a-f]{32}$/u.test(marker));
+    assert.equal(signInMarkers.has(marker), false);
+    signInMarkers.add(marker);
+    previousMarker = marker;
+    assert.equal((await consent(`session=${cookieValue(verified, "session")}; logged_in=${marker}`)).status, 200);
+    const refreshed = await consent(`${expiredCookie(subject, cognitoClientId, refreshCookie)}; logged_in=${marker}`);
     assert.equal(refreshed.status, 200);
     assert.equal(cookieValue(refreshed, "refresh"), refreshCookie);
-    assert.equal(cookieValue(refreshed, "logged_in"), "1");
+    assert.ok(refreshed.headers.getSetCookie().every((cookie) => !cookie.startsWith("logged_in=")));
   }
 
   const existingSession = `session=${jwt(subject, defaultClient, 600)}`;
@@ -239,13 +245,21 @@ test("accepted account purges stop browser OTP, review sign-in, session refresh 
   }
   replacement = undefined;
 
-  const review = await sendCode(demoEmail, "pt-BR");
+  const review = await sendCode(demoEmail, "pt-BR", previousMarker);
   assert.equal(review.status, 200);
   assert.equal(cookieValue(review, "refresh"), `refresh-${defaultClient}`);
+  const reviewMarker = cookieValue(review, "logged_in");
+  assert.ok(reviewMarker && /^[0-9a-f]{32}$/u.test(reviewMarker));
+  assert.equal(signInMarkers.has(reviewMarker), false);
+  const nextReview = await sendCode(demoEmail, "pt-BR", reviewMarker);
+  assert.equal(nextReview.status, 200);
+  const nextReviewMarker = cookieValue(nextReview, "logged_in");
+  assert.ok(nextReviewMarker && /^[0-9a-f]{32}$/u.test(nextReviewMarker));
+  assert.notEqual(nextReviewMarker, reviewMarker);
   await auth.query("SELECT auth.sync_authenticated_user($1, $2)", [reviewSubject, demoEmail]);
 
   beforeTokenResponse = () => acceptPurge(owner, subject);
-  const rejectedOtp = await verifyOtp("pt-BR");
+  const rejectedOtp = await verifyOtp("pt-BR", nextReviewMarker);
   assert.equal(rejectedOtp.status, 400);
   assertNoSharedCookiesIssued(rejectedOtp);
   beforeTokenResponse = undefined;
@@ -269,7 +283,7 @@ test("accepted account purges stop browser OTP, review sign-in, session refresh 
 
   replacement = undefined;
   beforeTokenResponse = undefined;
-  const rejectedReview = await sendCode(demoEmail, "en");
+  const rejectedReview = await sendCode(demoEmail, "en", nextReviewMarker);
   assert.equal(rejectedReview.status, 500);
   assertNoSharedCookiesIssued(rejectedReview);
   assert.equal((await rejectedReview.json() as Readonly<{ idToken?: string }>).idToken, undefined);

@@ -15,9 +15,10 @@ import {
   encodeCognitoClientToken,
   readBrowserCognitoClients,
 } from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
+import { getCookieDomainAttr } from "@/server/cookies";
 import { log } from "@/server/logger";
 
-export const SESSION_COOKIE_MAX_AGE_SECONDS = 3024000;
+const SESSION_COOKIE_MAX_AGE_SECONDS = 3024000;
 
 type CognitoErrorResponse = Readonly<{
   __type?: string;
@@ -42,6 +43,18 @@ type RefreshResult = Readonly<{
   refreshToken: string | undefined;
   identity: BrowserIdentity;
 }>;
+
+export const appendBrowserSessionCookies = (
+  headers: Headers,
+  tokens: RefreshResult,
+): void => {
+  const lifetime = `Path=/; Max-Age=${SESSION_COOKIE_MAX_AGE_SECONDS}`;
+  const scope = `Secure; SameSite=Lax${getCookieDomainAttr()}`;
+  headers.append("Set-Cookie", `session=${encodeURIComponent(tokens.idToken)}; ${lifetime}; HttpOnly; ${scope}`);
+  if (tokens.refreshToken !== undefined) {
+    headers.append("Set-Cookie", `refresh=${encodeURIComponent(tokens.refreshToken)}; ${lifetime}; HttpOnly; ${scope}`);
+  }
+};
 
 const getRegion = (): string => {
   const region = process.env.COGNITO_REGION ?? "";

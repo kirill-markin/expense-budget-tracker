@@ -12,6 +12,7 @@ import { getThemeCookie } from "@/lib/themeCookie";
 import { TRACKER_HISTORY_SCRIPT } from "@/lib/trackerHistory";
 import { I18nProvider } from "@/i18n/I18nProvider";
 import { getMessages, t } from "@/i18n/serverT";
+import { BROWSER_SIGN_IN_MARKER_HEADER } from "@/server/cookies";
 import { buildRequestIdentity } from "@/server/db/requestIdentity";
 import { listWorkspaces, type WorkspaceSummary } from "@/server/workspaces";
 import { getReportCurrency } from "@/server/reportCurrency";
@@ -143,6 +144,7 @@ export default async function RootLayout(props: Readonly<{ children: React.React
           <script
             nonce={nonce}
             data-csrf-cookie={CSRF_COOKIE_NAME}
+            data-sign-in-marker={headersList.get(BROWSER_SIGN_IN_MARKER_HEADER) ?? ""}
             dangerouslySetInnerHTML={{ __html: TRACKER_HISTORY_SCRIPT }}
           />
         )}

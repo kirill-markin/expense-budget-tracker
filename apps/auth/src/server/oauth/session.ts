@@ -1,5 +1,7 @@
+import { randomBytes } from "node:crypto";
 import { CognitoJwtVerifier } from "aws-jwt-verify";
 import {
+  BROWSER_SIGN_IN_COOKIE_NAME,
   readBrowserCognitoClients,
   readCognitoIdTokenClientId,
 } from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
@@ -109,7 +111,7 @@ export const isInvalidBrowserSessionError = (error: unknown): boolean => {
 export const clearBrowserSessionCookies = (c: Context): void => {
   const configuredDomain = process.env.COOKIE_DOMAIN ?? "";
   const domain = configuredDomain === "" ? undefined : configuredDomain;
-  for (const name of ["session", "refresh", "logged_in"] as const) {
+  for (const name of ["session", "refresh", BROWSER_SIGN_IN_COOKIE_NAME] as const) {
     deleteCookie(c, name, { path: "/", secure: true, domain });
   }
 };
@@ -128,6 +130,7 @@ export type BrowserSessionDependencies = Readonly<{
 const setBrowserSessionCookies = (
   c: Context,
   tokens: SessionRefreshResult,
+  signInMarker?: string,
 ): void => {
   const configuredDomain = process.env.COOKIE_DOMAIN ?? "";
   const domain = configuredDomain === "" ? undefined : configuredDomain;
@@ -141,7 +144,10 @@ const setBrowserSessionCookies = (
   };
   setCookie(c, "session", tokens.idToken, protectedCookie);
   if (tokens.refreshToken !== undefined) setCookie(c, "refresh", tokens.refreshToken, protectedCookie);
-  setCookie(c, "logged_in", "1", { ...protectedCookie, httpOnly: false });
+  // Only an interactive sign-in may replace the browser's sign-in marker.
+  if (signInMarker !== undefined) {
+    setCookie(c, BROWSER_SIGN_IN_COOKIE_NAME, signInMarker, { ...protectedCookie, httpOnly: false });
+  }
 };
 
 export const issueBrowserSession = async (
@@ -152,7 +158,7 @@ export const issueBrowserSession = async (
   const { sub } = await getVerifier().verify(tokens.idToken, { clientId });
   if (typeof sub !== "string" || sub === "") throw new Error("Cognito browser ID token is missing a subject");
   if (await isCognitoAccountDeleted(sub)) return false;
-  setBrowserSessionCookies(c, tokens);
+  setBrowserSessionCookies(c, tokens, randomBytes(16).toString("hex"));
   return true;
 };
 

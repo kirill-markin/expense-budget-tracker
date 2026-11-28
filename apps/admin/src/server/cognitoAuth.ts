@@ -7,6 +7,7 @@
  */
 import { CognitoJwtVerifier } from "aws-jwt-verify";
 import {
+  BROWSER_SIGN_IN_COOKIE_NAME,
   decodeCognitoRefreshToken,
   encodeCognitoClientToken,
 } from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
@@ -93,15 +94,16 @@ export const refreshTokens = async (
   };
 };
 
-export const buildSessionCookieHeaders = (config: CognitoAuthConfig, tokens: RefreshResult): ReadonlyArray<string> => {
+export const buildSessionCookieHeaders = (
+  config: CognitoAuthConfig,
+  tokens: RefreshResult,
+): ReadonlyArray<string> => {
   const domainAttr = `; Domain=${config.cookieDomain}`;
   const buildHttpOnly = (name: string, value: string): string =>
     `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${SESSION_COOKIE_MAX_AGE_SECONDS}; HttpOnly; Secure; SameSite=Lax${domainAttr}`;
   return [
     buildHttpOnly("session", tokens.idToken),
     ...(tokens.refreshToken === undefined ? [] : [buildHttpOnly("refresh", tokens.refreshToken)]),
-    // UI indicator the main app reads from script, so it is not HttpOnly.
-    `logged_in=1; Path=/; Max-Age=${SESSION_COOKIE_MAX_AGE_SECONDS}; Secure; SameSite=Lax${domainAttr}`,
   ];
 };
 
@@ -110,6 +112,6 @@ export const buildClearedSessionCookieHeaders = (config: CognitoAuthConfig): Rea
   return [
     ...SESSION_COOKIE_NAMES.map((name: string): string =>
       `${name}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax${domainAttr}`),
-    `logged_in=; Path=/; Max-Age=0; Secure; SameSite=Lax${domainAttr}`,
+    `${BROWSER_SIGN_IN_COOKIE_NAME}=; Path=/; Max-Age=0; Secure; SameSite=Lax${domainAttr}`,
   ];
 };

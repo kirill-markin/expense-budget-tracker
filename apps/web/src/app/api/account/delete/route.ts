@@ -11,7 +11,10 @@ import { setAccountDeletionReceiptCookies } from "@/server/cookies";
 import { withUserOnlyContext } from "@/server/db";
 import { extractUserEmailFromHeaders, extractUserId } from "@/server/userId";
 
-const bodySchema = z.object({ confirmEmail: z.string().trim().min(1).max(320) }).strict();
+const bodySchema = z.object({
+  confirmEmail: z.string().trim().min(1).max(320),
+  confirmSubject: z.string().min(1).max(255),
+}).strict();
 
 export const POST = async (request: Request): Promise<Response> =>
   handleRoute(
@@ -30,6 +33,9 @@ export const POST = async (request: Request): Promise<Response> =>
       const userId = extractUserId(request);
       const email = extractUserEmailFromHeaders(request.headers);
       const body = await parseJsonBody(request, bodySchema);
+      if (body.confirmSubject !== userId) {
+        throw new ApiRouteError(428, "Sign in again before deleting the account");
+      }
       if (body.confirmEmail.toLowerCase() !== email.toLowerCase()) {
         throw createBadRequestError("Confirmation email does not match the signed-in account");
       }

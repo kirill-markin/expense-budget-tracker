@@ -14,14 +14,14 @@ import { invalidateTrackerSession } from "@/lib/trackerHistory";
 import settingsStyles from "@/ui/settings/SettingsForm.module.css";
 
 type DeletionError = "accountDeletion.requestFailed" | "accountDeletion.workspaceReview";
-type AccountDeletionProps = Readonly<{ email: string; recentlySignedIn: boolean; expanded: boolean }>;
+type AccountDeletionProps = Readonly<{ subject: string; email: string; recentlySignedIn: boolean; expanded: boolean }>;
 
 const showReceipt = (): void => {
   invalidateTrackerSession();
   window.location.replace(ACCOUNT_DELETION_RECEIPT_PATH);
 };
 
-export function AccountDeletion({ email, recentlySignedIn, expanded }: AccountDeletionProps) {
+export function AccountDeletion({ subject, email, recentlySignedIn, expanded }: AccountDeletionProps) {
   const { t } = useTranslation();
   const [confirmEmail, setConfirmEmail] = useState("");
   const [busy, setBusy] = useState(false);
@@ -83,7 +83,7 @@ export function AccountDeletion({ email, recentlySignedIn, expanded }: AccountDe
         method: "POST",
         redirect: "error",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confirmEmail }),
+        body: JSON.stringify({ confirmEmail, confirmSubject: subject }),
       });
       if (response.status === 403 && reloadSettingsWithoutCsrf()) return;
       if (response.status === 202 || response.status === 410) {

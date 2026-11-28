@@ -14,7 +14,7 @@
  */
 import type { NextRequest } from "next/server";
 import { getAccountDeletionState } from "@/server/accountDeletionStore";
-import { refreshTokens, SESSION_COOKIE_MAX_AGE_SECONDS, verifyBrowserSession } from "@/server/cognitoAuth";
+import { appendBrowserSessionCookies, refreshTokens, verifyBrowserSession } from "@/server/cognitoAuth";
 import {
   ACCOUNT_DELETION_RECEIPT_COOKIE,
   clearAccountDeletionReceiptCookie,
@@ -22,11 +22,6 @@ import {
   setAccountDeletionReceiptCookies,
 } from "@/server/cookies";
 import { log } from "@/server/logger";
-
-const getCookieDomainAttr = (): string => {
-  const domain = process.env.COOKIE_DOMAIN ?? "";
-  return domain !== "" ? `; Domain=${domain}` : "";
-};
 
 const refreshFailed = (headers: Headers): Response => {
   clearAuthCookies(headers);
@@ -77,10 +72,6 @@ export const POST = async (request: NextRequest): Promise<Response> => {
     return Response.json({ error: "Session refresh is temporarily unavailable" }, { status: 503, headers });
   }
 
-  const options = `Path=/; Max-Age=${SESSION_COOKIE_MAX_AGE_SECONDS}; HttpOnly; Secure; SameSite=Lax${getCookieDomainAttr()}`;
-  headers.append("Set-Cookie", `session=${encodeURIComponent(tokens.idToken)}; ${options}`);
-  if (tokens.refreshToken !== undefined) {
-    headers.append("Set-Cookie", `refresh=${encodeURIComponent(tokens.refreshToken)}; ${options}`);
-  }
+  appendBrowserSessionCookies(headers, tokens);
   return Response.json({ ok: true }, { status: 200, headers });
 };

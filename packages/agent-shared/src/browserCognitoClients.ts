@@ -12,6 +12,15 @@ export type BrowserCognitoClients = Readonly<{
 const LOCALIZED_CLIENT_ENV = "COGNITO_LOCALIZED_CLIENT_IDS";
 const CLIENT_TOKEN_PREFIX = "ebt-cognito-v1:";
 
+export const BROWSER_SIGN_IN_COOKIE_NAME = "logged_in";
+export const LEGACY_BROWSER_SIGN_IN_MARKER = "1";
+export const BROWSER_SIGN_IN_MARKER_RE = /^[0-9a-f]{32}$/u;
+
+export const readBrowserSignInMarker = (value: string | undefined): string | undefined =>
+  value !== undefined && (value === LEGACY_BROWSER_SIGN_IN_MARKER || BROWSER_SIGN_IN_MARKER_RE.test(value))
+    ? value
+    : undefined;
+
 export const parseLocalizedCognitoClients = (json: string | undefined): LocalizedCognitoClients => {
   if (json === undefined || json === "") return new Map();
   let decoded: unknown;

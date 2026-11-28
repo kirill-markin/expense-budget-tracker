@@ -22,6 +22,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { CHAT_SANDBOX_SQL_ROUTE_PATH } from "@expense-budget-tracker/agent-shared";
 import {
+  BROWSER_SIGN_IN_COOKIE_NAME,
+  readBrowserSignInMarker,
+} from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
+import {
   createProxyJwtAuthenticatorFromEnv,
   extractProxyJwtToken,
   PROXY_JWT_UNAUTHORIZED_MESSAGE,
@@ -29,10 +33,11 @@ import {
 } from "@expense-budget-tracker/agent-shared/proxy-jwt";
 import { CARRY_LOCALE_QUERY_PARAM, LOCALE_REGISTRY } from "@expense-budget-tracker/agent-shared/locales";
 import { parseLocaleHint, readAppLocaleCookie } from "@/lib/localeCookie";
-import { refreshTokens, SESSION_COOKIE_MAX_AGE_SECONDS, verifyBrowserSession } from "@/server/cognitoAuth";
+import { appendBrowserSessionCookies, refreshTokens, verifyBrowserSession } from "@/server/cognitoAuth";
 import { log } from "@/server/logger";
 import {
   ACCOUNT_DELETION_RECEIPT_COOKIE,
+  BROWSER_SIGN_IN_MARKER_HEADER,
   clearAccountDeletionReceiptCookie,
   clearAuthCookies,
   setAccountDeletionReceiptCookies,
@@ -238,6 +243,7 @@ const forwardWithIdentity = (
   workspaceId: string | null,
   nonce: string,
   accountDeletionState?: AccountDeletionState,
+  signInMarker?: string,
 ): NextResponse => {
   const csp = buildCsp(nonce);
   const headers = new Headers(request.headers);
@@ -253,6 +259,9 @@ const forwardWithIdentity = (
   if (identity.authTime !== undefined) headers.set(AUTH_TIME_HEADER, String(identity.authTime));
   headers.delete(ACCOUNT_DELETION_READY_HEADER);
   if (accountDeletionState === "available") headers.set(ACCOUNT_DELETION_READY_HEADER, "true");
+  // Bind the document to the incoming session, before any response cookies merge into the render.
+  headers.delete(BROWSER_SIGN_IN_MARKER_HEADER);
+  if (signInMarker !== undefined) headers.set(BROWSER_SIGN_IN_MARKER_HEADER, signInMarker);
   headers.set(REQUEST_PATH_HEADER, request.nextUrl.pathname + request.nextUrl.search);
   headers.set("x-nonce", nonce);
   headers.set("Content-Security-Policy", csp);
@@ -275,6 +284,7 @@ const forwardWithoutIdentity = (request: NextRequest, nonce: string): NextRespon
   headers.delete(USER_EMAIL_VERIFIED_HEADER);
   headers.delete(AUTH_TIME_HEADER);
   headers.delete(ACCOUNT_DELETION_READY_HEADER);
+  headers.delete(BROWSER_SIGN_IN_MARKER_HEADER);
   headers.set(REQUEST_PATH_HEADER, request.nextUrl.pathname + request.nextUrl.search);
   headers.set("x-nonce", nonce);
   headers.set("Content-Security-Policy", csp);
@@ -299,12 +309,6 @@ const buildWorkspaceBootstrapUrl = (request: NextRequest): URL => {
   const url = new URL(WORKSPACE_BOOTSTRAP_PATH, request.url);
   url.searchParams.set("returnTo", request.nextUrl.pathname + request.nextUrl.search);
   return url;
-};
-
-const buildCookieHeader = (name: string, value: string, maxAge: number): string => {
-  const cookieDomain = process.env.COOKIE_DOMAIN ?? "";
-  const domainAttr = cookieDomain !== "" ? `; Domain=${cookieDomain}` : "";
-  return `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax${domainAttr}`;
 };
 
 const generateCsrfToken = (): string =>
@@ -485,6 +489,7 @@ export const proxy = async (request: NextRequest): Promise<NextResponse> => {
   }
 
   const { identity, expired: sessionExpired } = session;
+  const signInMarker = readBrowserSignInMarker(request.cookies.get(BROWSER_SIGN_IN_COOKIE_NAME)?.value);
   const deletionState = await getAccountDeletionState(identity.userId);
   if (deletionState === "deleted" && (pathname !== ACCOUNT_DELETION_PATH || sessionExpired)) {
     return rejectDeletedAccount(request, nonce);
@@ -512,18 +517,9 @@ export const proxy = async (request: NextRequest): Promise<NextResponse> => {
     if (refreshedDeletionState === "deleted") return rejectDeletedAccount(request, nonce);
     const workspaceId = resolveWorkspaceId(request);
     const response = workspaceId !== null || needsOnlyIdentity(pathname)
-      ? forwardWithIdentity(request, tokens.identity, workspaceId, nonce, refreshedDeletionState)
+      ? forwardWithIdentity(request, tokens.identity, workspaceId, nonce, refreshedDeletionState, signInMarker)
       : handleMissingWorkspaceCookie(request, nonce);
-    response.headers.append("Set-Cookie", buildCookieHeader("session", tokens.idToken, SESSION_COOKIE_MAX_AGE_SECONDS));
-    if (tokens.refreshToken !== undefined) {
-      response.headers.append("Set-Cookie", buildCookieHeader("refresh", tokens.refreshToken, SESSION_COOKIE_MAX_AGE_SECONDS));
-    }
-    const cookieDomain = process.env.COOKIE_DOMAIN ?? "";
-    const domainAttr = cookieDomain !== "" ? `; Domain=${cookieDomain}` : "";
-    response.headers.append(
-      "Set-Cookie",
-      `logged_in=1; Path=/; Max-Age=${SESSION_COOKIE_MAX_AGE_SECONDS}; Secure; SameSite=Lax${domainAttr}`,
-    );
+    appendBrowserSessionCookies(response.headers, tokens);
     return response;
   }
 
@@ -532,7 +528,7 @@ export const proxy = async (request: NextRequest): Promise<NextResponse> => {
     return handleMissingWorkspaceCookie(request, nonce);
   }
 
-  return forwardWithIdentity(request, identity, workspaceId, nonce, deletionState);
+  return forwardWithIdentity(request, identity, workspaceId, nonce, deletionState, signInMarker);
 };
 
 export const config = {

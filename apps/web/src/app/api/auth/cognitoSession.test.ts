@@ -4,7 +4,8 @@ import test, { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { ACCOUNT_DELETION_PATH, ACCOUNT_DELETION_RECEIPT_PATH } from "@/lib/accountDeletion";
 import { getJwtVerifier } from "@/server/cognitoAuth";
-import { ACCOUNT_DELETION_RECEIPT_COOKIE } from "@/server/cookies";
+import { ACCOUNT_DELETION_RECEIPT_COOKIE, BROWSER_SIGN_IN_MARKER_HEADER } from "@/server/cookies";
+import type { QueryFn } from "@/server/db/contextRunner";
 
 const origin = "https://app.example.com";
 const userPoolId = "us-east-1_WebTest";
@@ -47,13 +48,14 @@ const signCognitoToken = (
   aud: string,
   expiryOffset: number,
   tokenUse: "id" | "access",
-  subject?: string,
+  subject?: string | null,
   notBefore?: number,
 ): string => {
   const encode = (value: object): string => Buffer.from(JSON.stringify(value)).toString("base64url");
   const header = encode({ alg: "RS256", kid: "test-key" });
   const payload = encode({
-    iss: issuer, aud, token_use: tokenUse, sub: subject ?? "test-user", email: "user@example.com", email_verified: true,
+    iss: issuer, aud, token_use: tokenUse, sub: subject === null ? undefined : subject ?? "test-user",
+    email: "user@example.com", email_verified: true, auth_time: Math.floor(Date.now() / 1000),
     exp: Math.floor(Date.now() / 1000) + expiryOffset,
     nbf: notBefore,
   });
@@ -74,6 +76,48 @@ const request = (path: string, method: string, cookie: string): NextRequest =>
 
 const issuedAuthCookies = (response: Response): string[] =>
   response.headers.getSetCookie().filter((cookie) => /^(session|refresh|logged_in)=[^;]+;/u.test(cookie));
+
+test("web forwards the incoming sign-in marker without rewriting it during refresh", async (t) => {
+  const proxy = await loadProxy();
+  const refresh = await loadRefresh();
+  const marker = "ab".repeat(16);
+  const markerHeader = `x-middleware-request-${BROWSER_SIGN_IN_MARKER_HEADER}`;
+  const workspace = "00000000-0000-4000-8000-000000000001";
+  t.mock.method(globalThis, "fetch", async (_input: RequestInfo | URL, options?: RequestInit) => {
+    const body = JSON.parse(String(options?.body)) as Readonly<{ ClientId: string; RefreshToken: string }>;
+    assert.equal(body.RefreshToken, "old");
+    return Response.json({ AuthenticationResult: { IdToken: signCognitoToken(body.ClientId, 600, "id") } });
+  });
+  const markerCookie = (response: Response): string | undefined =>
+    response.headers.getSetCookie().find((cookie) => cookie.startsWith("logged_in="));
+  for (const [clientId, prefix] of [[originalClient, ""], [localizedClient, localizedPrefix]]) {
+    const live = signCognitoToken(clientId, 600, "id");
+    const expired = signCognitoToken(clientId, -60, "id");
+    const sessionCookies = `workspace=${workspace}; refresh=${encodeURIComponent(prefix + "old")}`;
+    for (const [value, forwarded] of [[marker, marker], ["1", "1"], ["invalid", null], [null, null]] as const) {
+      const cookies = value === null ? sessionCookies : `${sessionCookies}; logged_in=${value}`;
+      const liveRequest = request("/", "GET", `${cookies}; session=${live}`);
+      liveRequest.headers.set(BROWSER_SIGN_IN_MARKER_HEADER, "spoofed");
+      const accepted = await proxy(liveRequest);
+      assert.equal(accepted.headers.get("x-middleware-request-x-user-id"), "test-user");
+      assert.equal(accepted.headers.get(markerHeader), forwarded);
+      assert.equal(markerCookie(accepted), undefined);
+
+      const inlineRefresh = await proxy(request("/", "GET", `${cookies}; session=${expired}`));
+      assert.equal(inlineRefresh.headers.get("x-middleware-request-x-user-id"), "test-user");
+      assert.equal(inlineRefresh.headers.get(markerHeader), forwarded);
+      assert.equal(markerCookie(inlineRefresh), undefined);
+      assert.ok(issuedAuthCookies(inlineRefresh).some((cookie) => cookie.startsWith("session=")));
+
+      for (const session of [live, expired]) {
+        const explicitRefresh = await refresh(request("/api/auth/refresh", "POST", `${cookies}; session=${session}`));
+        assert.equal(explicitRefresh.status, 200);
+        assert.equal(markerCookie(explicitRefresh), undefined);
+        assert.ok(issuedAuthCookies(explicitRefresh).some((cookie) => cookie.startsWith("session=")));
+      }
+    }
+  }
+});
 
 test("web proxy verifies configured Cognito ID tokens and refreshes a localized expired session inline", async (t) => {
   const proxy = await loadProxy();
@@ -159,10 +203,13 @@ test("web refresh and logout route each client's cookie and reject unconfigured 
       assert.ok(response.headers.getSetCookie().some((cookie) =>
         cookie.startsWith(`${ACCOUNT_DELETION_RECEIPT_COOKIE}=;`) && cookie.includes("Max-Age=0")));
     }
-    const logoutResponse = await logout(request("/api/auth/logout", "POST", `refresh=${encodeURIComponent(prefix + "rotated")}`));
+    const logoutResponse = await logout(request(
+      "/api/auth/logout", "POST", `refresh=${encodeURIComponent(prefix + "rotated")}; logged_in=${"ab".repeat(16)}`,
+    ));
     assert.equal(logoutResponse.status, 200);
     const logoutCookies = logoutResponse.headers.getSetCookie();
     assert.ok(logoutCookies.some((cookie) => cookie.startsWith("refresh=;")));
+    assert.ok(logoutCookies.some((cookie) => cookie.startsWith("logged_in=;") && cookie.includes("Max-Age=0")));
     assert.ok(logoutCookies.every((cookie) => !cookie.startsWith(`${ACCOUNT_DELETION_RECEIPT_COOKIE}=`)));
 
     const [refreshCall, revokeCall] = fetchMock.mock.calls.slice(-2);
@@ -293,4 +340,75 @@ test("stale sessions can reauthenticate for deletion only while the subject is a
   assert.equal(navigated.status, 303);
   assert.equal(navigated.headers.get("location"), `${origin}${ACCOUNT_DELETION_RECEIPT_PATH}`);
   assert.equal(fetchMock.mock.callCount(), 0);
+});
+
+test("account deletion requires the confirmation subject to match the signed session", async (t) => {
+  const deleteQuery = t.mock.fn<QueryFn>(async (sql) => ({
+    rows: sql.startsWith("SELECT") ? [{ status: "accepted" }] : [],
+    command: sql.startsWith("SELECT") ? "SELECT" : "SET",
+    rowCount: 0,
+    oid: 0,
+    fields: [],
+  }));
+  const withUserOnlyContext = t.mock.fn(async <T>(userId: string, callback: (query: QueryFn) => Promise<T>): Promise<T> => {
+    assert.equal(userId, "current-user");
+    return callback(deleteQuery);
+  });
+  t.mock.module("@/server/db", { exports: { withUserOnlyContext } });
+  const proxy = await loadProxy();
+  const { POST } = await import("../account/delete/route");
+  const send = async (session: string, confirmation: Record<string, string | number>): Promise<Response> => {
+    const path = `${origin}${ACCOUNT_DELETION_PATH}`;
+    const browserRequest = new NextRequest(path, {
+      method: "POST",
+      headers: {
+        cookie: `session=${session}; __Host-csrf=${csrfToken}`,
+        "content-type": "application/json",
+        origin,
+        "x-csrf-token": csrfToken,
+        "x-user-id": "previous-user",
+      },
+      body: JSON.stringify(confirmation),
+    });
+    const forwarded = await proxy(browserRequest);
+    const overrides = forwarded.headers.get("x-middleware-override-headers");
+    if (overrides === null) return forwarded;
+    const headers = new Headers();
+    for (const name of overrides.split(",")) {
+      const value = forwarded.headers.get(`x-middleware-request-${name}`);
+      if (value !== null) headers.set(name, value);
+    }
+    return POST(new Request(browserRequest, { headers }));
+  };
+
+  const confirmEmail = "user@example.com";
+  const session = signCognitoToken(originalClient, 600, "id", "current-user");
+  const previousSession = signCognitoToken(originalClient, 600, "id", "previous-user");
+  const previousPage = await proxy(request("/settings", "GET", `session=${previousSession}; workspace=00000000-0000-4000-8000-000000000001`));
+  const previousSubject = previousPage.headers.get("x-middleware-request-x-user-id");
+  assert.equal(previousSubject, "previous-user");
+  assert.equal(previousPage.headers.get("x-middleware-request-x-user-email"), confirmEmail);
+
+  const stale = await send(session, { confirmEmail, confirmSubject: previousSubject });
+  assert.equal(stale.status, 428);
+  assert.deepEqual(stale.headers.getSetCookie(), []);
+  assert.equal((await send(session, { confirmEmail })).status, 400);
+  assert.equal((await send(session, { confirmEmail, confirmSubject: 123 })).status, 400);
+  const missingSubject = await send(signCognitoToken(originalClient, 600, "id", null), {
+    confirmEmail, confirmSubject: "current-user",
+  });
+  assert.equal(missingSubject.status, 428);
+  assert.equal(withUserOnlyContext.mock.callCount(), 0);
+  assert.equal(deleteQuery.mock.callCount(), 0);
+
+  const accepted = await send(session, { confirmEmail: " USER@example.com ", confirmSubject: "current-user" });
+  assert.equal(accepted.status, 202);
+  assert.equal(accepted.headers.get("cache-control"), "no-store");
+  assert.ok(accepted.headers.getSetCookie().some((cookie) => cookie.startsWith(`${ACCOUNT_DELETION_RECEIPT_COOKIE}=1;`)
+    && !cookie.includes("Domain=")));
+  assert.equal(withUserOnlyContext.mock.callCount(), 1);
+  assert.deepEqual(deleteQuery.mock.calls.map((call) => call.arguments[0]), [
+    "SET LOCAL lock_timeout = '5s'",
+    "SELECT auth.request_current_account_deletion() AS status",
+  ]);
 });

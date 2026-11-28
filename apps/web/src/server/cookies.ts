@@ -1,25 +1,26 @@
-/**
- * Shared cookie-clearing helper for auth cookies (session + refresh).
- * Appends Set-Cookie headers that expire both cookies immediately.
- */
+import { BROWSER_SIGN_IN_COOKIE_NAME } from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
 
 const AUTH_COOKIE_NAMES: ReadonlyArray<string> = ["session", "refresh"];
 const APP_CSRF_COOKIE_NAME = "__Host-csrf";
+export const BROWSER_SIGN_IN_MARKER_HEADER = "x-browser-sign-in-marker";
 export const ACCOUNT_DELETION_RECEIPT_COOKIE = "__Host-account-deletion-receipt";
 
+export const getCookieDomainAttr = (): string => {
+  const domain = process.env.COOKIE_DOMAIN ?? "";
+  return domain !== "" ? `; Domain=${domain}` : "";
+};
+
 export const clearAuthCookies = (headers: Headers): void => {
-  const cookieDomain = process.env.COOKIE_DOMAIN ?? "";
-  const domainAttr = cookieDomain !== "" ? `; Domain=${cookieDomain}` : "";
+  const domainAttr = getCookieDomainAttr();
   for (const name of AUTH_COOKIE_NAMES) {
     headers.append(
       "Set-Cookie",
       `${name}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax${domainAttr}`,
     );
   }
-  // Clear the UI indicator cookie (no HttpOnly — must match how it was set)
   headers.append(
     "Set-Cookie",
-    `logged_in=; Path=/; Max-Age=0; Secure; SameSite=Lax${domainAttr}`,
+    `${BROWSER_SIGN_IN_COOKIE_NAME}=; Path=/; Max-Age=0; Secure; SameSite=Lax${domainAttr}`,
   );
   headers.append(
     "Set-Cookie",
