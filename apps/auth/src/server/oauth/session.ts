@@ -1,5 +1,9 @@
 import { CognitoJwtVerifier } from "aws-jwt-verify";
 import {
+  readBrowserCognitoClients,
+  readCognitoIdTokenClientId,
+} from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
+import {
   JwtExpiredError,
   JwtInvalidClaimError,
   JwtInvalidSignatureError,
@@ -16,6 +20,7 @@ import {
 import type { Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { getAuthServiceMode } from "../authMode.js";
+import { query } from "../db.js";
 import { log, type ProxyIdentityRejectedEvent } from "../logger.js";
 import {
   isDefinitiveCognitoRefreshRejection,
@@ -30,11 +35,11 @@ let verifier: ReturnType<typeof CognitoJwtVerifier.create> | undefined;
 const getVerifier = (): ReturnType<typeof CognitoJwtVerifier.create> => {
   if (verifier !== undefined) return verifier;
   const userPoolId = process.env.COGNITO_USER_POOL_ID ?? "";
-  const clientId = process.env.COGNITO_CLIENT_ID ?? "";
-  if (userPoolId === "" || clientId === "") {
-    throw new Error("Browser session verification requires COGNITO_USER_POOL_ID and COGNITO_CLIENT_ID");
+  if (userPoolId === "") {
+    throw new Error("Browser session verification requires COGNITO_USER_POOL_ID");
   }
-  verifier = CognitoJwtVerifier.create({ userPoolId, tokenUse: "id", clientId });
+  const { allowedClientIds } = readBrowserCognitoClients(process.env);
+  verifier = CognitoJwtVerifier.create({ userPoolId, tokenUse: "id", clientId: allowedClientIds });
   return verifier;
 };
 
@@ -60,8 +65,33 @@ export const readBrowserIdentityClaims = (payload: unknown): BrowserIdentity => 
   return { userId, email };
 };
 
-export const verifyBrowserSession = async (token: string): Promise<BrowserIdentity> =>
-  readBrowserIdentityClaims(await getVerifier().verify(token));
+export const verifyBrowserSession = async (token: string, clientId: string | undefined): Promise<BrowserIdentity> =>
+  readBrowserIdentityClaims(await getVerifier().verify(token, clientId === undefined ? { includeRawJwtInErrors: true } : { clientId }));
+
+const isCognitoAccountDeleted = async (userId: string): Promise<boolean> => {
+  try {
+    const result = await query("SELECT public.is_account_deleted($1) AS deleted", [userId]);
+    const deleted = result.rows[0]?.deleted;
+    if (typeof deleted !== "boolean") throw new Error("Account deletion status returned no boolean");
+    return deleted;
+  } catch (error) {
+    // The auth service can roll out before migration 0093.
+    if (error instanceof Error && "code" in error && error.code === "42883") return false;
+    throw error;
+  }
+};
+
+type ExpiredBrowserSession = Readonly<{ userId: string; clientId: string }>;
+
+const readExpiredBrowserSession = (error: unknown): ExpiredBrowserSession | null => {
+  if (!(error instanceof JwtExpiredError)) return null;
+  // The verifier checks the signature before expiry, then nbf, token use and client ID.
+  const payload = error.rawJwt?.payload;
+  const clientId = readCognitoIdTokenClientId(payload, readBrowserCognitoClients(process.env));
+  if (payload === undefined || clientId === null || typeof payload.sub !== "string" || payload.sub === ""
+    || (payload.nbf !== undefined && payload.nbf > Date.now() / 1000)) return null;
+  return { userId: payload.sub, clientId };
+};
 
 export const isExpiredBrowserSessionError = (error: unknown): boolean => error instanceof JwtExpiredError;
 
@@ -89,11 +119,13 @@ export type BrowserSessionDependencies = Readonly<{
   refreshCognitoSession: typeof refreshCognitoSession;
   isDefinitiveCognitoRefreshRejection: typeof isDefinitiveCognitoRefreshRejection;
   isExpiredBrowserSessionError: typeof isExpiredBrowserSessionError;
+  readExpiredBrowserSession: typeof readExpiredBrowserSession;
+  isCognitoAccountDeleted: typeof isCognitoAccountDeleted;
   isInvalidBrowserSessionError: typeof isInvalidBrowserSessionError;
   clearBrowserSessionCookies: typeof clearBrowserSessionCookies;
 }>;
 
-const setRefreshedBrowserSessionCookies = (
+const setBrowserSessionCookies = (
   c: Context,
   tokens: SessionRefreshResult,
 ): void => {
@@ -112,39 +144,37 @@ const setRefreshedBrowserSessionCookies = (
   setCookie(c, "logged_in", "1", { ...protectedCookie, httpOnly: false });
 };
 
-export const resolveBrowserSessionWithDependencies = async (
+export const issueBrowserSession = async (
   c: Context,
+  tokens: SessionRefreshResult,
+  clientId: string,
+): Promise<boolean> => {
+  const { sub } = await getVerifier().verify(tokens.idToken, { clientId });
+  if (typeof sub !== "string" || sub === "") throw new Error("Cognito browser ID token is missing a subject");
+  if (await isCognitoAccountDeleted(sub)) return false;
+  setBrowserSessionCookies(c, tokens);
+  return true;
+};
+
+const refreshExpiredBrowserSession = async (
+  c: Context,
+  session: ExpiredBrowserSession,
   dependencies: BrowserSessionDependencies,
 ): Promise<BrowserIdentity | null> => {
-  const sessionToken = getCookie(c, "session") ?? "";
-  if (sessionToken === "") return null;
-  try {
-    return await dependencies.verifyBrowserSession(sessionToken);
-  } catch (error) {
-    if (!dependencies.isExpiredBrowserSessionError(error)) {
-      if (!dependencies.isInvalidBrowserSessionError(error)) throw error;
-      dependencies.clearBrowserSessionCookies(c);
-      return null;
-    }
-  }
-
   const refreshToken = getCookie(c, "refresh") ?? "";
-  if (refreshToken === "") {
-    dependencies.clearBrowserSessionCookies(c);
-    return null;
-  }
+  if (refreshToken === "" || await dependencies.isCognitoAccountDeleted(session.userId)) return null;
+
   let refreshedTokens: SessionRefreshResult;
   try {
-    refreshedTokens = await dependencies.refreshCognitoSession(refreshToken);
+    refreshedTokens = await dependencies.refreshCognitoSession(refreshToken, session.clientId);
   } catch (error) {
     if (!dependencies.isDefinitiveCognitoRefreshRejection(error)) throw error;
-    dependencies.clearBrowserSessionCookies(c);
     return null;
   }
+
+  let identity: BrowserIdentity;
   try {
-    const identity = await dependencies.verifyBrowserSession(refreshedTokens.idToken);
-    setRefreshedBrowserSessionCookies(c, refreshedTokens);
-    return identity;
+    identity = await dependencies.verifyBrowserSession(refreshedTokens.idToken, session.clientId);
   } catch (error) {
     if (
       !dependencies.isExpiredBrowserSessionError(error)
@@ -152,9 +182,36 @@ export const resolveBrowserSessionWithDependencies = async (
     ) {
       throw error;
     }
+    return null;
+  }
+
+  if (identity.userId !== session.userId || await dependencies.isCognitoAccountDeleted(identity.userId)) return null;
+  setBrowserSessionCookies(c, refreshedTokens);
+  return identity;
+};
+
+export const resolveBrowserSessionWithDependencies = async (
+  c: Context,
+  dependencies: BrowserSessionDependencies,
+): Promise<BrowserIdentity | null> => {
+  const sessionToken = getCookie(c, "session") ?? "";
+  if (sessionToken === "") return null;
+  let identity: BrowserIdentity | null;
+  try {
+    identity = await dependencies.verifyBrowserSession(sessionToken, undefined);
+  } catch (error) {
+    if (!dependencies.isExpiredBrowserSessionError(error) && !dependencies.isInvalidBrowserSessionError(error)) throw error;
+    const expiredSession = dependencies.readExpiredBrowserSession(error);
+    identity = expiredSession === null ? null : await refreshExpiredBrowserSession(c, expiredSession, dependencies);
+    if (identity === null) dependencies.clearBrowserSessionCookies(c);
+    return identity;
+  }
+
+  if (await dependencies.isCognitoAccountDeleted(identity.userId)) {
     dependencies.clearBrowserSessionCookies(c);
     return null;
   }
+  return identity;
 };
 
 const defaultDependencies: BrowserSessionDependencies = {
@@ -162,6 +219,8 @@ const defaultDependencies: BrowserSessionDependencies = {
   refreshCognitoSession,
   isDefinitiveCognitoRefreshRejection,
   isExpiredBrowserSessionError,
+  readExpiredBrowserSession,
+  isCognitoAccountDeleted,
   isInvalidBrowserSessionError,
   clearBrowserSessionCookies,
 };

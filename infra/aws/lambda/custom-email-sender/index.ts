@@ -4,23 +4,24 @@ import {
   GetSecretValueCommandOutput,
   SecretsManagerClient,
 } from "@aws-sdk/client-secrets-manager";
+import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { createHash, randomUUID } from "node:crypto";
 import {
   ENGLISH_AUTH_EMAIL_COPY,
   getLocalizedSignInEmailCopy,
   type OtpEmailCopy,
 } from "@expense-budget-tracker/agent-shared/auth-email-copy";
+import { parseLocalizedCognitoClients } from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
 import {
   DEFAULT_LOCALE,
   LOCALE_REGISTRY,
-  parseSupportedLocale,
   type SupportedLocale,
 } from "@expense-budget-tracker/agent-shared/locales";
 
 type CustomEmailSenderEvent = Readonly<{
+  callerContext?: Readonly<{ clientId?: string }>;
   request: Readonly<{
     code?: string;
-    clientMetadata?: Readonly<{ locale?: string }>;
     userAttributes: Readonly<Record<string, string | undefined>>;
   }>;
   triggerSource: string;
@@ -33,6 +34,7 @@ type CustomEmailSenderEnvironment = Readonly<{
   resendApiKeySecretArn: string;
   resendFromEmail: string;
   resendFromName: string;
+  localizedClientParameter: string | undefined;
 }>;
 
 type ResendEmailPayload = Readonly<{
@@ -82,10 +84,12 @@ type HandlerDependencies = Readonly<{
   decryptCode: DecryptCodeFunction;
   fetchFn: FetchFunction;
   loadResendApiKey: LoadResendApiKeyFunction;
+  loadLocalizedClientIds: (parameterName: string) => Promise<string>;
 }>;
 
 const { decrypt } = buildClient(CommitmentPolicy.REQUIRE_ENCRYPT_ALLOW_DECRYPT);
 const secretsManagerClient = new SecretsManagerClient({});
+const ssmClient = new SSMClient({});
 const resendMaxAttempts: number = 3;
 const resendRetryDelayMs: number = 500;
 
@@ -105,7 +109,45 @@ function getEnvironment(): CustomEmailSenderEnvironment {
     resendApiKeySecretArn: getRequiredEnvironmentValue("RESEND_API_KEY_SECRET_ARN"),
     resendFromEmail: getRequiredEnvironmentValue("RESEND_FROM_EMAIL"),
     resendFromName: getRequiredEnvironmentValue("RESEND_FROM_NAME"),
+    localizedClientParameter: process.env.COGNITO_LOCALIZED_CLIENT_PARAMETER,
   };
+}
+
+async function loadLocalizedClientIds(parameterName: string): Promise<string> {
+  const result = await ssmClient.send(new GetParameterCommand({ Name: parameterName }), {
+    abortSignal: AbortSignal.timeout(1500),
+  });
+  const value = result.Parameter?.Value;
+  if (value === undefined || value === "") throw new Error(`Cognito client parameter "${parameterName}" has no value`);
+  return value;
+}
+
+async function resolveSignInLocale(
+  event: CustomEmailSenderEvent,
+  environment: CustomEmailSenderEnvironment,
+  dependencies: HandlerDependencies,
+): Promise<SupportedLocale | null> {
+  const clientId = event.callerContext?.clientId;
+  const parameterName = environment.localizedClientParameter;
+  if (event.triggerSource !== "CustomEmailSender_Authentication"
+    || !clientId
+    || !parameterName) return null;
+
+  try {
+    const clients = parseLocalizedCognitoClients(await dependencies.loadLocalizedClientIds(parameterName));
+    for (const [locale, localizedClientId] of clients) {
+      if (clientId === localizedClientId) return locale;
+    }
+  } catch (error) {
+    // A configuration lookup failure must still deliver the sign-in code.
+    console.warn(JSON.stringify({
+      domain: "auth",
+      action: "custom_email_sender_localized_client_lookup_failed",
+      parameterName,
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    }));
+  }
+  return null;
 }
 
 function getSecretString(secretValue: GetSecretValueCommandOutput, secretArn: string): string {
@@ -211,7 +253,8 @@ export function buildResendIdempotencyKey(
   const idempotencyFields: ResendIdempotencyKeyFields = {
     encryptedCodeHash: encryptedCode === null ? null : getSha256Hex(encryptedCode),
     invocationId: encryptedCode === null ? invocationId : null,
-    subject,
+    // Preserve the original sign-in key across deployments and locale lookup retries.
+    subject: event.triggerSource === "CustomEmailSender_Authentication" ? ENGLISH_AUTH_EMAIL_COPY.signIn.subject : subject,
     toEmailHash: getSha256Hex(toEmail.trim().toLowerCase()),
     triggerSource: event.triggerSource,
     userName: getOptionalTrimmedValue(event.userName),
@@ -483,6 +526,14 @@ export async function sendResendEmail(
 
       const responseText = await response.text();
       const errorMetadata = getResendErrorMetadata(response.headers, responseText);
+      if (response.status === 409 && errorMetadata.errorClassification === "invalid_idempotent_request") {
+        console.info(JSON.stringify({
+          domain: "auth",
+          action: "custom_email_sender_duplicate_suppressed",
+          requestId: errorMetadata.requestId,
+        }));
+        return;
+      }
       // A rejected recipient is a caller error, not a sender failure: throwing here
       // makes Cognito retry the asynchronous trigger twice and page the on-call on the
       // Lambda error alarm, so the invocation is reported and completes instead.
@@ -501,7 +552,10 @@ export async function sendResendEmail(
       }
 
       lastError = new Error(formatResendFailureMessage(response.status, errorMetadata));
-      if (attempt < resendMaxAttempts && isRetryableResendStatus(response.status)) {
+      if (attempt < resendMaxAttempts && (
+        isRetryableResendStatus(response.status)
+        || (response.status === 409 && errorMetadata.errorClassification === "concurrent_idempotent_requests")
+      )) {
         console.warn(JSON.stringify({
           domain: "auth",
           action: "custom_email_sender_send_retry",
@@ -583,8 +637,7 @@ export async function handleCustomEmailSenderEvent(
     throw new Error("Custom email sender event is missing request.userAttributes.email");
   }
 
-  const rawLocale = event.request.clientMetadata?.locale;
-  const locale = typeof rawLocale === "string" ? parseSupportedLocale(rawLocale) : null;
+  const locale = await resolveSignInLocale(event, environment, dependencies);
   const message = buildMessage(event.triggerSource, event.request.code === undefined ? null : "", locale);
   const decryptedCode = message.requiresCode
     ? await dependencies.decryptCode(
@@ -622,5 +675,6 @@ export async function handler(event: CustomEmailSenderEvent): Promise<CustomEmai
     decryptCode: decryptSecretCode,
     fetchFn: fetch,
     loadResendApiKey: getResendApiKeyFromSecretsManager,
+    loadLocalizedClientIds,
   });
 }

@@ -118,6 +118,17 @@
       },
       "default": "./dist/authEmailCopy.js"
     },
+    "./browser-cognito-clients": {
+      "import": {
+        "types": "./dist/browserCognitoClients.d.ts",
+        "default": "./dist/browserCognitoClients.js"
+      },
+      "require": {
+        "types": "./dist-cjs/browserCognitoClients.d.cts",
+        "default": "./dist-cjs/browserCognitoClients.cjs"
+      },
+      "default": "./dist/browserCognitoClients.js"
+    },
     "./locales": {
       "import": {
         "types": "./dist/locales.d.ts",

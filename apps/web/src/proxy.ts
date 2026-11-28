@@ -20,7 +20,6 @@
  * their caller is server-side code holding a signed capability, not a browser.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { JwtExpiredError } from "aws-jwt-verify/error";
 import { CHAT_SANDBOX_SQL_ROUTE_PATH } from "@expense-budget-tracker/agent-shared";
 import {
   createProxyJwtAuthenticatorFromEnv,
@@ -30,7 +29,7 @@ import {
 } from "@expense-budget-tracker/agent-shared/proxy-jwt";
 import { CARRY_LOCALE_QUERY_PARAM, LOCALE_REGISTRY } from "@expense-budget-tracker/agent-shared/locales";
 import { parseLocaleHint, readAppLocaleCookie } from "@/lib/localeCookie";
-import { getJwtVerifier, refreshTokens } from "@/server/cognitoAuth";
+import { refreshTokens, SESSION_COOKIE_MAX_AGE_SECONDS, verifyBrowserSession } from "@/server/cognitoAuth";
 import { log } from "@/server/logger";
 import {
   ACCOUNT_DELETION_RECEIPT_COOKIE,
@@ -62,7 +61,7 @@ const CSRF_HEADER_NAME = "x-csrf-token";
 const WORKSPACE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CSRF_TOKEN_RE = /^[0-9a-f]{64}$/;
 const WORKSPACE_BOOTSTRAP_PATH = "/api/workspaces/bootstrap";
-const SESSION_COOKIE_MAX_AGE_SECONDS = 3024000;
+const COGNITO_REFRESH_PATH = "/api/auth/refresh";
 
 const PUBLIC_PATHS: ReadonlyArray<string> = [
   "/api/auth/logout",
@@ -232,23 +231,6 @@ type VerifiedIdentity = Readonly<{
   emailVerified: boolean;
   authTime?: number;
 }>;
-
-const verifyAndExtractIdentity = async (jwt: string, graceSeconds: number): Promise<VerifiedIdentity> => {
-  const payload = await getJwtVerifier().verify(jwt, { graceSeconds });
-  const sub = payload.sub;
-  if (typeof sub !== "string" || sub.length === 0) {
-    throw new Error("JWT payload missing sub claim");
-  }
-  const email = "email" in payload ? payload.email : undefined;
-  if (typeof email !== "string" || email.length === 0) {
-    throw new Error("JWT payload missing email claim");
-  }
-  const emailVerifiedClaim = "email_verified" in payload ? payload.email_verified : undefined;
-  if (typeof emailVerifiedClaim !== "boolean") {
-    throw new Error("JWT payload missing boolean email_verified claim");
-  }
-  return { userId: sub, email, emailVerified: emailVerifiedClaim, authTime: payload.auth_time };
-};
 
 const forwardWithIdentity = (
   request: NextRequest,
@@ -471,7 +453,8 @@ export const proxy = async (request: NextRequest): Promise<NextResponse> => {
   }
 
   const deletionReauth = authMode === "cognito" && isAccountDeletionReauth(request);
-  if (isPublicPath(pathname) && !deletionReauth) {
+  const isCognitoRefresh = authMode === "cognito" && pathname === COGNITO_REFRESH_PATH && request.method === "POST";
+  if ((isPublicPath(pathname) && !deletionReauth) || isCognitoRefresh) {
     return forwardWithoutIdentity(request, nonce);
   }
 
@@ -491,28 +474,17 @@ export const proxy = async (request: NextRequest): Promise<NextResponse> => {
     return response;
   }
 
-  let identity: VerifiedIdentity;
-  let sessionExpired = false;
+  let session: Awaited<ReturnType<typeof verifyBrowserSession>>;
   try {
-    identity = await verifyAndExtractIdentity(sessionCookie, 0);
+    session = await verifyBrowserSession(sessionCookie);
   } catch (error) {
-    if (!(error instanceof JwtExpiredError)) {
-      if (deletionAction) return requireAccountDeletionSignIn(nonce);
-      const message = error instanceof Error ? error.message : String(error);
-      log({ domain: "auth", action: "proxy_auth_error", error: message });
-      return redirectToAuth(request, nonce);
-    }
-
-    try {
-      // An expired token can identify a tombstone even when Cognito has removed
-      // the account and refresh fails. It cannot authorize workspace access.
-      identity = await verifyAndExtractIdentity(sessionCookie, SESSION_COOKIE_MAX_AGE_SECONDS);
-      sessionExpired = true;
-    } catch {
-      return deletionAction ? requireAccountDeletionSignIn(nonce) : redirectToAuth(request, nonce);
-    }
+    if (deletionAction) return requireAccountDeletionSignIn(nonce);
+    const message = error instanceof Error ? error.message : String(error);
+    log({ domain: "auth", action: "proxy_auth_error", error: message });
+    return redirectToAuth(request, nonce);
   }
 
+  const { identity, expired: sessionExpired } = session;
   const deletionState = await getAccountDeletionState(identity.userId);
   if (deletionState === "deleted" && (pathname !== ACCOUNT_DELETION_PATH || sessionExpired)) {
     return rejectDeletedAccount(request, nonce);
@@ -530,22 +502,18 @@ export const proxy = async (request: NextRequest): Promise<NextResponse> => {
     if (refreshCookie === "") return redirectToAuth(request, nonce);
 
     let tokens: Awaited<ReturnType<typeof refreshTokens>>;
-    let refreshedIdentity: VerifiedIdentity;
     try {
-      tokens = await refreshTokens(refreshCookie);
-      refreshedIdentity = await verifyAndExtractIdentity(tokens.idToken, 0);
+      tokens = await refreshTokens(refreshCookie, identity);
     } catch {
       return redirectToAuth(request, nonce);
     }
 
-    const refreshedDeletionState = await getAccountDeletionState(refreshedIdentity.userId);
+    const refreshedDeletionState = await getAccountDeletionState(tokens.identity.userId);
     if (refreshedDeletionState === "deleted") return rejectDeletedAccount(request, nonce);
     const workspaceId = resolveWorkspaceId(request);
-    if (workspaceId === null && !needsOnlyIdentity(pathname)) {
-      return handleMissingWorkspaceCookie(request, nonce);
-    }
-
-    const response = forwardWithIdentity(request, refreshedIdentity, workspaceId, nonce, refreshedDeletionState);
+    const response = workspaceId !== null || needsOnlyIdentity(pathname)
+      ? forwardWithIdentity(request, tokens.identity, workspaceId, nonce, refreshedDeletionState)
+      : handleMissingWorkspaceCookie(request, nonce);
     response.headers.append("Set-Cookie", buildCookieHeader("session", tokens.idToken, SESSION_COOKIE_MAX_AGE_SECONDS));
     if (tokens.refreshToken !== undefined) {
       response.headers.append("Set-Cookie", buildCookieHeader("refresh", tokens.refreshToken, SESSION_COOKIE_MAX_AGE_SECONDS));

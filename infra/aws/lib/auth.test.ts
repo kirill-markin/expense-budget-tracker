@@ -4,6 +4,7 @@ import * as cdk from "aws-cdk-lib";
 import * as kms from "aws-cdk-lib/aws-kms";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import { Match, Template } from "aws-cdk-lib/assertions";
+import { LOCALIZED_SIGN_IN_EMAIL_LOCALES } from "@expense-budget-tracker/agent-shared/auth-email-copy";
 import { auth } from "./auth";
 
 const REFRESH_TOKEN_VALIDITY_MINUTES: number = cdk.Duration.days(35).toMinutes();
@@ -34,25 +35,52 @@ const synthesizeAuthTemplate = (): Template => {
 test("the app client can write no attribute but the inert name placeholder", (): void => {
   const clients = Object.values(synthesizeAuthTemplate().findResources("AWS::Cognito::UserPoolClient"));
 
-  assert.equal(clients.length, 1);
-  const writeAttributes: ReadonlyArray<string> = clients[0].Properties.WriteAttributes;
-  assert.deepEqual(writeAttributes, ["name"]);
-  assert.ok(writeAttributes.length > 0);
-  assert.equal(writeAttributes.includes("email"), false);
-  assert.equal(clients[0].Properties.ReadAttributes, undefined);
+  assert.equal(clients.length, 1 + LOCALIZED_SIGN_IN_EMAIL_LOCALES.length);
+  for (const { Properties } of clients) {
+    assert.deepEqual(Properties.WriteAttributes, ["name"]);
+    assert.equal(Properties.ReadAttributes, undefined);
+  }
 });
 
 test("the app client only allows USER_AUTH, so rotation stays permitted", (): void => {
-  synthesizeAuthTemplate().hasResourceProperties("AWS::Cognito::UserPoolClient", {
+  synthesizeAuthTemplate().allResourcesProperties("AWS::Cognito::UserPoolClient", {
     ExplicitAuthFlows: ["ALLOW_USER_AUTH"],
+    GenerateSecret: false,
+    SupportedIdentityProviders: ["COGNITO"],
   });
 });
 
 test("app client refresh tokens expire in 35 days and rotate with a 60 second grace period", (): void => {
-  synthesizeAuthTemplate().hasResourceProperties("AWS::Cognito::UserPoolClient", {
+  synthesizeAuthTemplate().allResourcesProperties("AWS::Cognito::UserPoolClient", {
     RefreshTokenValidity: REFRESH_TOKEN_VALIDITY_MINUTES,
     TokenValidityUnits: Match.objectLike({ RefreshToken: "minutes" }),
     RefreshTokenRotation: { Feature: "ENABLED", RetryGracePeriodSeconds: 60 },
+    EnableTokenRevocation: true,
+  });
+});
+
+test("the sender looks up all localized client IDs through a stack-scoped parameter", (): void => {
+  const template = synthesizeAuthTemplate();
+  const clients = template.findResources("AWS::Cognito::UserPoolClient");
+  const [parameter] = Object.values(template.findResources("AWS::SSM::Parameter"));
+  const fragments = parameter.Properties.Value["Fn::Join"][1] as Array<string | { Ref: string }>;
+  const localizedReferences = fragments.filter((part) => typeof part !== "string").map(({ Ref }) => Ref);
+  assert.deepEqual(localizedReferences, Object.keys(clients).slice(1));
+  const map = JSON.parse(fragments.map((part) => typeof part === "string" ? part : part.Ref).join(""));
+  assert.deepEqual(Object.keys(map), LOCALIZED_SIGN_IN_EMAIL_LOCALES);
+  template.hasResourceProperties("AWS::Lambda::Function", {
+    Environment: { Variables: { COGNITO_LOCALIZED_CLIENT_PARAMETER: parameter.Properties.Name } },
+  });
+  template.hasResourceProperties("AWS::IAM::Policy", {
+    PolicyDocument: {
+      Statement: Match.arrayWith([{
+        Action: "ssm:GetParameter",
+        Effect: "Allow",
+        Resource: {
+          "Fn::Join": ["", ["arn:", { Ref: "AWS::Partition" }, ":ssm:eu-central-1:123456789012:parameter/", { Ref: "AWS::StackName" }, "/cognito-localized-client-ids"]],
+        },
+      }]),
+    },
   });
 });
 

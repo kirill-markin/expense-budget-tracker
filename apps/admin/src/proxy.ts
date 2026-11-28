@@ -16,6 +16,7 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { JwtExpiredError } from "aws-jwt-verify/error";
+import { readCognitoIdTokenClientId } from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
 import type { JsonObject } from "aws-jwt-verify/safe-json-parse";
 import { decideAdminAccess } from "@/server/access";
 import {
@@ -136,29 +137,56 @@ type VerifiedSession = Readonly<{
   refreshed: RefreshResult | null;
 }>;
 
+type AccountDeletionReader = (subject: string) => Promise<boolean>;
+
+const isAccountDeleted = async (readDeletionStatus: AccountDeletionReader, subject: string): Promise<boolean> => {
+  try {
+    return await readDeletionStatus(subject);
+  } catch (error) {
+    // The ECS rollout precedes the account-deletion migration.
+    if (error instanceof Error && "code" in error && error.code === "42883") return false;
+    throw error;
+  }
+};
+
 /** Without verified claims the request goes to login; `clearCookies` tells whether the stored session is unusable. */
 const verifySession = async (
   auth: CognitoAuthConfig,
   request: NextRequest,
+  readDeletionStatus: AccountDeletionReader,
 ): Promise<VerifiedSession | Readonly<{ clearCookies: boolean }>> => {
   const sessionCookie = request.cookies.get("session")?.value ?? "";
   if (sessionCookie === "") return { clearCookies: false };
 
   const verifier = getJwtVerifier(auth);
+  let subject: string;
+  let clientId: string;
   try {
-    return { claims: await verifier.verify(sessionCookie), refreshed: null };
+    return { claims: await verifier.verify(sessionCookie, { includeRawJwtInErrors: true }), refreshed: null };
   } catch (error) {
     if (!(error instanceof JwtExpiredError)) {
       log({ domain: "admin_auth", action: "session_invalid", error: errorMessage(error) });
       return { clearCookies: true };
     }
+    // Signature verification precedes expiry; the token-use, client, and nbf checks follow it.
+    const payload = error.rawJwt?.payload;
+    const staleClientId = readCognitoIdTokenClientId(payload, auth.cognitoClients);
+    if (payload === undefined || staleClientId === null || typeof payload.sub !== "string" || payload.sub === ""
+      || (payload.nbf !== undefined && payload.nbf > Date.now() / 1000)) {
+      return { clearCookies: true };
+    }
+    subject = payload.sub;
+    clientId = staleClientId;
   }
 
   const refreshCookie = request.cookies.get("refresh")?.value ?? "";
-  if (refreshCookie === "") return { clearCookies: true };
+  if (refreshCookie === "" || await isAccountDeleted(readDeletionStatus, subject)) return { clearCookies: true };
   try {
-    const refreshed = await refreshTokens(auth, refreshCookie);
-    const claims = await verifier.verify(refreshed.idToken);
+    const refreshed = await refreshTokens(auth, refreshCookie, clientId);
+    const claims = await verifier.verify(refreshed.idToken, { clientId });
+    if (claims.sub !== subject || claims.aud !== clientId || typeof claims.exp !== "number") {
+      throw new Error("Refreshed Cognito ID token must match the session subject and client and have an expiry");
+    }
     log({ domain: "admin_auth", action: "refresh" });
     return { claims, refreshed };
   } catch (error) {
@@ -166,8 +194,6 @@ const verifySession = async (
     return { clearCookies: true };
   }
 };
-
-type AccountDeletionReader = (subject: string) => Promise<boolean>;
 
 const readAccountDeletionStatus: AccountDeletionReader = async (subject) => {
   const [deleted] = await queryReport(
@@ -191,7 +217,7 @@ const handleCognitoRequest = async (
   csp: string,
   readDeletionStatus: AccountDeletionReader,
 ): Promise<NextResponse> => {
-  const session = await verifySession(auth, request);
+  const session = await verifySession(auth, request, readDeletionStatus);
   if (!("claims" in session)) {
     return redirectToLogin(auth, config.adminOrigin, request, session.clearCookies, csp);
   }
@@ -202,16 +228,13 @@ const handleCognitoRequest = async (
   }
 
   const email = typeof session.claims.email === "string" ? session.claims.email : null;
-  if (decision === "allowed") {
+  if (decision === "allowed" || session.refreshed !== null) {
     const subject = session.claims.sub;
     if (typeof subject !== "string" || subject === "") {
       return redirectToLogin(auth, config.adminOrigin, request, true, csp);
     }
-    try {
-      if (await readDeletionStatus(subject)) return redirectToLogin(auth, config.adminOrigin, request, true, csp);
-    } catch (error) {
-      // The ECS rollout precedes the account-deletion migration.
-      if (!(error instanceof Error && "code" in error && error.code === "42883")) throw error;
+    if (await isAccountDeleted(readDeletionStatus, subject)) {
+      return redirectToLogin(auth, config.adminOrigin, request, true, csp);
     }
   }
   const response = decision === "allowed" && email !== null

@@ -1,10 +1,15 @@
+import {
+  readBrowserCognitoClients,
+  type BrowserCognitoClients,
+} from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
+
 export type CognitoAuthConfig = Readonly<{
   mode: "cognito";
   authDomain: string;
   cookieDomain: string;
   cognitoRegion: string;
   cognitoUserPoolId: string;
-  cognitoClientId: string;
+  cognitoClients: BrowserCognitoClients;
 }>;
 
 export type NoneAuthConfig = Readonly<{ mode: "none" }>;
@@ -116,7 +121,7 @@ export const parseAdminConfig = (environment: Environment): AdminConfig => {
       cookieDomain: requireNonEmpty(environment, "COOKIE_DOMAIN"),
       cognitoRegion: requireNonEmpty(environment, "COGNITO_REGION"),
       cognitoUserPoolId: requireNonEmpty(environment, "COGNITO_USER_POOL_ID"),
-      cognitoClientId: requireNonEmpty(environment, "COGNITO_CLIENT_ID"),
+      cognitoClients: readBrowserCognitoClients(environment),
     };
   return {
     auth,

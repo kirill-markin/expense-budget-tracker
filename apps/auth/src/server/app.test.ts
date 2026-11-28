@@ -29,6 +29,7 @@ test("root failures are structured and generic without logging request credentia
       throw new Error(`Browser challenge lookup failed near ${token}`);
     },
     verifyEmailOtp: async () => assert.fail("Verification requires the stored challenge"),
+    issueBrowserSession: async () => assert.fail("Cookie issuance requires the stored challenge"),
     recordBrowserOtpChallengeFailure: async () => assert.fail("Failure recording requires the stored challenge"),
     markBrowserOtpChallengeUsed: async () => assert.fail("Challenge completion requires the stored challenge"),
     now: () => 1_700_000_000_000,
@@ -175,6 +176,7 @@ test("the browser send-code route refuses a reserved email domain", async (): Pr
         refreshToken: "refresh-token",
         expiresIn: 3600,
       }),
+      issueDemoBrowserSession: async (_c, tokens) => tokens.idToken === "id-token",
       getDemoEmailPassword,
       checkAndRecordOtpSendDecision: async (): Promise<never> => {
         throw new Error("A reserved email domain must not be metered");
@@ -214,6 +216,7 @@ test("browser send-code validates locale metadata and stores the returned OTP se
       return { session: "cognito-otp-session" };
     },
     signInWithPassword: async () => assert.fail("The inbox must be verified"),
+    issueDemoBrowserSession: async () => assert.fail("Ordinary send does not issue a session"),
     getDemoEmailPassword: () => null,
     checkAndRecordOtpSendDecision: async () => "allowed",
     createBrowserOtpChallenge: async (email, session, csrfToken) => {

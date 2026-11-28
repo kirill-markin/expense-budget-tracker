@@ -288,7 +288,7 @@ REVOKE ALL ON FUNCTION auth.claim_account_deletion() FROM PUBLIC;
 REVOKE ALL ON FUNCTION auth.complete_account_deletion_task(UUID) FROM PUBLIC;
 REVOKE ALL ON FUNCTION auth.expire_account_deletion_markers() FROM PUBLIC;
 
-GRANT EXECUTE ON FUNCTION public.is_account_deleted(TEXT) TO app, admin_analytics;
+GRANT EXECUTE ON FUNCTION public.is_account_deleted(TEXT) TO app, admin_analytics, auth_service;
 GRANT EXECUTE ON FUNCTION auth.request_current_account_deletion() TO app;
 GRANT EXECUTE ON FUNCTION auth.claim_account_deletion() TO app;
 GRANT EXECUTE ON FUNCTION auth.complete_account_deletion_task(UUID) TO app;

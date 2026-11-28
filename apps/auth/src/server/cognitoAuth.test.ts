@@ -11,6 +11,7 @@ import {
   initiateEmailOtpWithDependencies,
   isDefinitiveCognitoRefreshRejection,
   refreshCognitoSessionWithDependencies,
+  verifyBrowserEmailOtp,
   type InitiateEmailOtpDependencies,
   type RefreshCognitoSessionDependencies,
 } from "./cognitoAuth.js";
@@ -56,7 +57,7 @@ test("Cognito refresh retries a transient network failure and then succeeds", as
       logRetry: (event) => { events.push(event); },
     };
 
-    const result = await refreshCognitoSessionWithDependencies("sensitive-refresh-token", dependencies);
+    const result = await refreshCognitoSessionWithDependencies("sensitive-refresh-token", dependencies, "test-client-id");
 
     assert.deepEqual(result, { idToken: "fresh-id-token", refreshToken: "rotated-refresh-token" });
     assert.deepEqual(calls, [
@@ -95,7 +96,7 @@ test("Cognito refresh raises the final transient error after bounded retries", a
     };
 
     await assert.rejects(
-      refreshCognitoSessionWithDependencies("sensitive-refresh-token", dependencies),
+      refreshCognitoSessionWithDependencies("sensitive-refresh-token", dependencies, "test-client-id"),
       (error: unknown) => error === finalError,
     );
     assert.equal(requests, 3);
@@ -125,7 +126,7 @@ test("Cognito refresh does not retry a definitive authentication rejection", asy
     };
 
     await assert.rejects(
-      refreshCognitoSessionWithDependencies("invalid-refresh-token", dependencies),
+      refreshCognitoSessionWithDependencies("invalid-refresh-token", dependencies, "test-client-id"),
       (error: unknown) => error === rejection,
     );
     assert.equal(isDefinitiveCognitoRefreshRejection(rejection), true);
@@ -152,7 +153,7 @@ test("Cognito refresh treats a rotated-out refresh token as definitive", async (
     };
 
     await assert.rejects(
-      refreshCognitoSessionWithDependencies("rotated-out-refresh-token", dependencies),
+      refreshCognitoSessionWithDependencies("rotated-out-refresh-token", dependencies, "test-client-id"),
       (error: unknown) => error === reuse,
     );
     assert.equal(isDefinitiveCognitoRefreshRejection(reuse), true);
@@ -170,7 +171,7 @@ test("Cognito refresh keeps the submitted token when the response omits a rotate
       logRetry: () => { throw new Error("unexpected retry log"); },
     };
 
-    const result = await refreshCognitoSessionWithDependencies("non-rotating-refresh-token", dependencies);
+    const result = await refreshCognitoSessionWithDependencies("non-rotating-refresh-token", dependencies, "test-client-id");
 
     assert.deepEqual(result, { idToken: "fresh-id-token", refreshToken: undefined });
   });
@@ -202,7 +203,7 @@ const createInitiateEmailOtpDependencies = (
   request: async (target) => {
     calls.targets.push(target);
     if (calls.targets.length === 1) throw cognitoError("UserNotFoundException", 400);
-    return { Session: "otp-session" };
+    return { Session: "otp-session", ChallengeName: "EMAIL_OTP" };
   },
   adminCreateUser: async (input) => {
     calls.creates.push(input);
@@ -222,7 +223,7 @@ test("email OTP creates a missing user as confirmed and verified, then initiates
 
     const result = await initiateEmailOtpWithDependencies(
       "new@example.com",
-      null,
+      "test-client-id",
       createInitiateEmailOtpDependencies(calls, null, null),
     );
 
@@ -256,7 +257,7 @@ test("email OTP proceeds when a concurrent request already created the user", as
 
     const result = await initiateEmailOtpWithDependencies(
       "race@example.com",
-      null,
+      "test-client-id",
       createInitiateEmailOtpDependencies(calls, exists, null),
     );
 
@@ -276,7 +277,7 @@ test("email OTP raises any other user creation failure without initiating sign-i
     });
 
     await assert.rejects(
-      initiateEmailOtpWithDependencies("bad@example.com", null, createInitiateEmailOtpDependencies(calls, invalid, null)),
+      initiateEmailOtpWithDependencies("bad@example.com", "test-client-id", createInitiateEmailOtpDependencies(calls, invalid, null)),
       (error: unknown) => error instanceof Error
         && error.cause === invalid
         && error.message === "Cognito AdminCreateUser failed for b***@example.com: InvalidParameterException: Invalid email address format.",
@@ -295,7 +296,7 @@ test("email OTP raises when the created user cannot get a permanent password", a
     });
 
     await assert.rejects(
-      initiateEmailOtpWithDependencies("new@example.com", null, createInitiateEmailOtpDependencies(calls, null, failure)),
+      initiateEmailOtpWithDependencies("new@example.com", "test-client-id", createInitiateEmailOtpDependencies(calls, null, failure)),
       (error: unknown) => error instanceof Error
         && error.cause === failure
         && error.message.startsWith("Cognito AdminSetUserPassword failed for n***@example.com after AdminCreateUser"),
@@ -305,19 +306,16 @@ test("email OTP raises when the created user cannot get a permanent password", a
   });
 });
 
-test("localized OTP retries for a missing user and returns the session from EMAIL_OTP selection", async (): Promise<void> => {
+test("localized OTP retries for a missing user on the same client and preferred challenge", async (): Promise<void> => {
   await withCognitoUserPool(async () => {
     const calls: InitiateEmailOtpCalls = { targets: [], creates: [], passwords: [] };
     const requests: Array<Readonly<{ target: string; body: Record<string, unknown> }>> = [];
     const dependencies = createInitiateEmailOtpDependencies(calls, null, null);
-    const result = await initiateEmailOtpWithDependencies("new@example.com", "es", {
+    const result = await initiateEmailOtpWithDependencies("new@example.com", "ptbrclient", {
       ...dependencies,
       request: async (target, body) => {
         requests.push({ target, body });
         if (requests.length === 1) throw cognitoError("UserNotFoundException", 400);
-        if (target === "InitiateAuth") {
-          return { Session: "choice-session", AvailableChallenges: ["PASSWORD", "EMAIL_OTP"] };
-        }
         return { ChallengeName: "EMAIL_OTP", Session: "otp-session" };
       },
     });
@@ -326,25 +324,12 @@ test("localized OTP retries for a missing user and returns the session from EMAI
       target: "InitiateAuth",
       body: {
         AuthFlow: "USER_AUTH",
-        ClientId: "test-client-id",
-        AuthParameters: { USERNAME: "new@example.com" },
+        ClientId: "ptbrclient",
+        AuthParameters: { USERNAME: "new@example.com", PREFERRED_CHALLENGE: "EMAIL_OTP" },
       },
     };
 
-    assert.deepEqual(requests, [
-      initiateRequest,
-      initiateRequest,
-      {
-        target: "RespondToAuthChallenge",
-        body: {
-          ClientId: "test-client-id",
-          ChallengeName: "SELECT_CHALLENGE",
-          Session: "choice-session",
-          ChallengeResponses: { USERNAME: "new@example.com", ANSWER: "EMAIL_OTP" },
-          ClientMetadata: { locale: "es" },
-        },
-      },
-    ]);
+    assert.deepEqual(requests, [initiateRequest, initiateRequest]);
     assert.deepEqual(result, { session: "otp-session" });
     assert.equal(calls.creates.length, 1);
     assert.equal(calls.passwords.length, 1);
@@ -355,24 +340,29 @@ test("localized OTP rejects a response that has a session for a different challe
   await withCognitoClientId(async () => {
     const calls: InitiateEmailOtpCalls = { targets: [], creates: [], passwords: [] };
     await assert.rejects(
-      initiateEmailOtpWithDependencies("existing@example.com", "es", {
+      initiateEmailOtpWithDependencies("existing@example.com", "ptbrclient", {
         ...createInitiateEmailOtpDependencies(calls, null, null),
-        request: async (target) => target === "InitiateAuth"
-          ? { Session: "choice-session", AvailableChallenges: ["PASSWORD", "EMAIL_OTP"] }
-          : { ChallengeName: "PASSWORD", Session: "password-session" },
+        request: async () => ({ ChallengeName: "PASSWORD", Session: "password-session" }),
       }),
-      /Cognito RespondToAuthChallenge did not return the EMAIL_OTP challenge/u,
+      /Cognito InitiateAuth did not return the EMAIL_OTP challenge/u,
     );
     assert.deepEqual(calls.creates, []);
   });
 });
 
-test("browser OTP uses a direct English challenge and forwards metadata for localized copy", async (t): Promise<void> => {
-  const previousRegion = process.env.COGNITO_REGION;
-  process.env.COGNITO_REGION = "eu-west-1";
+test("browser OTP selects only enabled localized clients and verifies the original and localized stored challenges", async (t): Promise<void> => {
+  const environment = {
+    COGNITO_REGION: "eu-west-1",
+    COGNITO_LOCALIZED_CLIENT_IDS: JSON.stringify({ "zh-Hant": "zhhantclient" }),
+    COGNITO_LOCALIZED_EMAIL_ENABLED: "false",
+  };
+  const previous = Object.entries(environment).map(([key]) => [key, process.env[key]] as const);
+  Object.assign(process.env, environment);
   t.after(() => {
-    if (previousRegion === undefined) delete process.env.COGNITO_REGION;
-    else process.env.COGNITO_REGION = previousRegion;
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   });
 
   const requests: Array<Readonly<{ target: string | null; body: Record<string, unknown> }>> = [];
@@ -381,40 +371,44 @@ test("browser OTP uses a direct English challenge and forwards metadata for loca
     const body = options?.body;
     assert(typeof body === "string");
     requests.push({ target, body: JSON.parse(body) as Record<string, unknown> });
-    if (requests.length === 2) return Response.json({ Session: "choice-session", AvailableChallenges: ["EMAIL_OTP"] });
+    if (target?.endsWith(".RespondToAuthChallenge")) {
+      return Response.json({ AuthenticationResult: {
+        IdToken: "id-token", AccessToken: "access-token", RefreshToken: "refresh-token", ExpiresIn: 3600,
+      } });
+    }
     return Response.json({ ChallengeName: "EMAIL_OTP", Session: "otp-session" });
   });
 
   await withCognitoClientId(async () => {
+    const legacy = await initiateBrowserEmailOtp("existing@example.com", "zh-Hant");
+    assert.equal(legacy.session, "otp-session");
+    process.env.COGNITO_LOCALIZED_EMAIL_ENABLED = "true";
     assert.deepEqual(await initiateBrowserEmailOtp("existing@example.com", "en"), { session: "otp-session" });
-    assert.deepEqual(await initiateBrowserEmailOtp("existing@example.com", "zh-Hant"), { session: "otp-session" });
+    const localized = await initiateBrowserEmailOtp("existing@example.com", "zh-Hant");
+    assert.equal(localized.session, "ebt-cognito-v1:zhhantclient:otp-session");
+
+    process.env.COGNITO_LOCALIZED_EMAIL_ENABLED = "false";
+    assert.equal((await verifyBrowserEmailOtp("existing@example.com", "12345678", legacy.session)).refreshToken, "refresh-token");
+    assert.equal(
+      (await verifyBrowserEmailOtp("existing@example.com", "12345678", localized.session)).refreshToken,
+      "ebt-cognito-v1:zhhantclient:refresh-token",
+    );
+    await assert.rejects(
+      verifyBrowserEmailOtp("existing@example.com", "12345678", "ebt-cognito-v1:unknown:otp-session"),
+      /unconfigured browser client/u,
+    );
   });
-  assert.deepEqual(requests, [
-    {
-      target: "AWSCognitoIdentityProviderService.InitiateAuth",
-      body: {
-        AuthFlow: "USER_AUTH",
-        ClientId: "test-client-id",
-        AuthParameters: { USERNAME: "existing@example.com", PREFERRED_CHALLENGE: "EMAIL_OTP" },
-      },
+  assert.deepEqual(requests.slice(0, 3), ["test-client-id", "test-client-id", "zhhantclient"].map((ClientId) => ({
+    target: "AWSCognitoIdentityProviderService.InitiateAuth",
+    body: { AuthFlow: "USER_AUTH", ClientId, AuthParameters: { USERNAME: "existing@example.com", PREFERRED_CHALLENGE: "EMAIL_OTP" } },
+  })));
+  assert.deepEqual(requests.slice(3), ["test-client-id", "zhhantclient"].map((ClientId) => ({
+    target: "AWSCognitoIdentityProviderService.RespondToAuthChallenge",
+    body: {
+      ClientId,
+      ChallengeName: "EMAIL_OTP",
+      Session: "otp-session",
+      ChallengeResponses: { USERNAME: "existing@example.com", EMAIL_OTP_CODE: "12345678" },
     },
-    {
-      target: "AWSCognitoIdentityProviderService.InitiateAuth",
-      body: {
-        AuthFlow: "USER_AUTH",
-        ClientId: "test-client-id",
-        AuthParameters: { USERNAME: "existing@example.com" },
-      },
-    },
-    {
-      target: "AWSCognitoIdentityProviderService.RespondToAuthChallenge",
-      body: {
-        ClientId: "test-client-id",
-        ChallengeName: "SELECT_CHALLENGE",
-        Session: "choice-session",
-        ChallengeResponses: { USERNAME: "existing@example.com", ANSWER: "EMAIL_OTP" },
-        ClientMetadata: { locale: "zh-Hant" },
-      },
-    },
-  ]);
+  })));
 });

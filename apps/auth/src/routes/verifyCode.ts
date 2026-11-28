@@ -10,8 +10,9 @@
  * CSRF token is compared with crypto.timingSafeEqual to prevent timing attacks.
  */
 import { timingSafeEqual } from "node:crypto";
+import { InvalidCognitoClientTokenError } from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
 import { Hono, type Context } from "hono";
-import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { deleteCookie, getCookie } from "hono/cookie";
 import { browserError } from "../i18n/browserErrors.js";
 import {
   lookupBrowserOtpChallenge,
@@ -19,8 +20,9 @@ import {
   recordBrowserOtpChallengeFailure,
   type BrowserOtpChallengeLookup,
 } from "../server/otp/otpChallengeStore.js";
-import { verifyEmailOtp } from "../server/cognitoAuth.js";
+import { verifyBrowserEmailOtp } from "../server/cognitoAuth.js";
 import { log, maskEmail } from "../server/logger.js";
+import { issueBrowserSession } from "../server/oauth/session.js";
 
 const CODE_RE = /^\d{8}$/;
 
@@ -30,7 +32,8 @@ type CognitoFailure = Error & Readonly<{
 
 type VerifyCodeDependencies = Readonly<{
   lookupBrowserOtpChallenge: (otpSessionToken: string, nowMs: number) => Promise<BrowserOtpChallengeLookup>;
-  verifyEmailOtp: (email: string, code: string, session: string) => Promise<Awaited<ReturnType<typeof verifyEmailOtp>>>;
+  verifyEmailOtp: typeof verifyBrowserEmailOtp;
+  issueBrowserSession: typeof issueBrowserSession;
   recordBrowserOtpChallengeFailure: (
     normalizedEmail: string,
     cognitoSession: string,
@@ -39,11 +42,6 @@ type VerifyCodeDependencies = Readonly<{
   markBrowserOtpChallengeUsed: (normalizedEmail: string, cognitoSession: string, nowMs: number) => Promise<void>;
   now: () => number;
 }>;
-
-const getCookieDomain = (): string | undefined => {
-  const domain = process.env.COOKIE_DOMAIN ?? "";
-  return domain === "" ? undefined : domain;
-};
 
 const clearOtpSessionCookie = (c: Context): void => {
   deleteCookie(c, "otp_session", { path: "/", secure: true });
@@ -56,6 +54,7 @@ const isInvalidOtpCodeError = (error: unknown): boolean => {
 };
 
 const isExpiredOtpCodeError = (error: unknown): boolean => {
+  if (error instanceof InvalidCognitoClientTokenError) return true;
   const cognitoError = error as CognitoFailure;
   return cognitoError.cognitoType === "ExpiredCodeException"
     || cognitoError.cognitoType === "InvalidParameterException";
@@ -97,7 +96,7 @@ export const createVerifyCodeApp = (dependencies: VerifyCodeDependencies): Hono 
       return c.json(browserError("invalid_otp_code"), 400);
     }
 
-    let tokens: Awaited<ReturnType<typeof verifyEmailOtp>>;
+    let tokens: Awaited<ReturnType<typeof verifyBrowserEmailOtp>>;
     try {
       tokens = await dependencies.verifyEmailOtp(challenge.email, code, challenge.cognitoSession);
     } catch (error) {
@@ -136,37 +135,9 @@ export const createVerifyCodeApp = (dependencies: VerifyCodeDependencies): Hono 
       dependencies.now(),
     );
 
-    const cookieDomain = getCookieDomain();
-
-    setCookie(c, "session", tokens.idToken, {
-      path: "/",
-      maxAge: 3024000,
-      httpOnly: true,
-      secure: true,
-      sameSite: "Lax",
-      domain: cookieDomain,
-    });
-
-    setCookie(c, "refresh", tokens.refreshToken, {
-      path: "/",
-      maxAge: 3024000,
-      httpOnly: true,
-      secure: true,
-      sameSite: "Lax",
-      domain: cookieDomain,
-    });
-
-    setCookie(c, "logged_in", "1", {
-      path: "/",
-      maxAge: 3024000,
-      httpOnly: false,
-      secure: true,
-      sameSite: "Lax",
-      domain: cookieDomain,
-    });
-
+    const issued = await dependencies.issueBrowserSession(c, tokens, tokens.clientId);
     clearOtpSessionCookie(c);
-    return c.json({ ok: true });
+    return issued ? c.json({ ok: true }) : c.json(browserError("verify_code_failed"), 400);
   });
 
   return app;
@@ -174,7 +145,8 @@ export const createVerifyCodeApp = (dependencies: VerifyCodeDependencies): Hono 
 
 const app = createVerifyCodeApp({
   lookupBrowserOtpChallenge,
-  verifyEmailOtp,
+  verifyEmailOtp: verifyBrowserEmailOtp,
+  issueBrowserSession,
   recordBrowserOtpChallengeFailure,
   markBrowserOtpChallengeUsed,
   now: () => Date.now(),
