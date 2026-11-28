@@ -1101,18 +1101,19 @@ inspection result does not replace Developer Mode response inspection.
 | Restricted data | Review fixtures and prompts must contain no PCI data, PHI, government IDs, credentials, OTPs, or passwords. Verify returned rows do not expose those categories. | Fixture is designed to comply; production evidence pending. |
 | Financial action boundary | Verify “transfers” means internal accounting records only and the plugin cannot execute money transfers, trades, lending, or other real-world financial services. | Runtime has no external-action tool; repeat this limitation in listing and reviewer evidence. |
 | Logging | Inspect sanitized production logs for all scenarios. Confirm raw prompts, tool bodies, financial rows, credentials, and tokens are absent; retain only necessary structured operational fields. | Source error logs are structured and omit raw credentials; production audit pending. |
-| Account deletion | Inventory and resolve every deletion claim in both Privacy and Terms across all localized public copies. Either implement the stated Settings action and backend deletion with documented hosted-data and backup coverage, or correct every claim to the truthful available request/process and coverage; then reassess whether that process satisfies OpenAI requirements. | **Blocked.** All eight Privacy copies (`en`, `es`, `ru`, `uk`, `he`, `ar`, `fa`, `zh`) say the account and associated hosted data can be deleted from Settings, and all eight Terms copies say data can be deleted at any time. This repository has neither a Settings account-deletion action nor an account-deletion backend route. Correcting only English, only Privacy, or only one sentence cannot pass. |
+| Account deletion | Verify the build, migration, and hosted feature availability through read-only production checks. Use isolated synthetic accounts to verify the purge, external cleanup, and preservation of shared data. Check both Privacy and Terms for every locale considered for publication. | **Blocked pending deployment and verification.** Isolated synthetic testing and read-only production retention checks are complete. Production readiness and legal-copy verification are pending. See [hosted account deletion](account-deletion.md). |
 
 Do not submit while any blocked item remains or while a pending item lacks
 objective evidence.
 
-The public legal-copy verification set is the default English `/privacy/` and
-`/terms/` pair plus the corresponding `/{locale}/privacy/` and
-`/{locale}/terms/` pair for `es`, `ru`, `uk`, `he`, `ar`, `fa`, and `zh`.
-After the separate implementation or policy change deploys, capture all sixteen
-pages and confirm both page families agree with actual deletion behavior,
-including hosted data and backups. The deletion control stays blocked if any
-localized copy retains an unsupported claim, even when L05 and L06 return 200.
+The current public inventory has sixteen pages: the English `/privacy/` and
+`/terms/` pair and the `/{locale}/privacy/` and `/{locale}/terms/` pairs for
+`es`, `ru`, `uk`, `he`, `ar`, `fa`, and `zh`. Verify both pages for every
+locale considered for publication, including any new locales. Once the
+implementation is deployed, confirm that both page families agree with the
+verified deletion behavior, including hosted data and backups. The deletion
+control stays blocked while any localized copy has an unsupported claim,
+even when L05 and L06 return 200.
 
 ## Operator flow
 
