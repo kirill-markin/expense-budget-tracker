@@ -6,7 +6,7 @@ import {
 } from "@expense-budget-tracker/agent-shared/auth-email-copy";
 import { handleCustomEmailSenderEvent } from "../lambda/custom-email-sender/index";
 
-test("the authentication email sends localized HTML and plaintext and falls back for legacy or invalid metadata", async (): Promise<void> => {
+test("the sender selects copy by the exact configured Cognito client ID for authentication only", async (): Promise<void> => {
   const english = ENGLISH_AUTH_EMAIL_COPY.signIn;
   const ptBR = getLocalizedSignInEmailCopy("pt-BR");
   const zhHant = getLocalizedSignInEmailCopy("zh-Hant");
@@ -15,34 +15,47 @@ test("the authentication email sends localized HTML and plaintext and falls back
   assert.equal(ptBR.subject, "Seu código para entrar no Expense Budget Tracker");
   assert.equal(zhHant.subject, "你的 Expense Budget Tracker 登入驗證碼");
   const cases = [
-    { locale: undefined, tag: "en", copy: english },
-    { locale: "unsupported", tag: "en", copy: english },
-    { locale: "en", tag: "en", copy: english },
-    { locale: "pt-BR", tag: "pt-BR", copy: ptBR },
-    { locale: "zh-hant", tag: "zh-Hant", copy: zhHant },
+    { clientId: undefined, tag: "en", copy: english, lookups: 0 },
+    { clientId: "originalclient", tag: "en", copy: english, lookups: 1 },
+    { clientId: "ptclientprefix", tag: "en", copy: english, lookups: 1 },
+    { clientId: "PTCLIENT", tag: "en", copy: english, lookups: 1 },
+    { clientId: "ptclient", tag: "pt-BR", copy: ptBR, lookups: 1 },
+    { clientId: "zhclient", tag: "zh-Hant", copy: zhHant, lookups: 1 },
+    { clientId: "ptclient", tag: "en", copy: english, lookups: 0, omitParameter: true },
+    { clientId: "ptclient", tag: "en", copy: english, lookups: 1, lookupFails: true },
+    { clientId: "ptclient", tag: "en", copy: ENGLISH_AUTH_EMAIL_COPY.passwordReset, lookups: 0, reset: true },
   ];
-  for (const { locale, tag, copy } of cases) {
+  for (const { clientId, tag, copy, lookups, omitParameter, lookupFails, reset } of cases) {
     const event = {
-      triggerSource: "CustomEmailSender_Authentication",
+      triggerSource: reset ? "CustomEmailSender_ForgotPassword" : "CustomEmailSender_Authentication",
+      callerContext: clientId === undefined ? undefined : { clientId },
       request: {
         code: "encrypted-otp",
-        clientMetadata: locale === undefined ? undefined : { locale },
+        clientMetadata: { locale: "fr" },
         userAttributes: { email: "mailbox@example.com" },
       },
     };
     let sends = 0;
+    let parameterReads = 0;
     const result = await handleCustomEmailSenderEvent(event, {
       keyArn: "key-arn",
       keyId: "key-id",
       resendApiKeySecretArn: "secret-arn",
       resendFromEmail: "auth@example.com",
       resendFromName: "Expense Budget Tracker",
+      localizedClientParameter: omitParameter ? undefined : "/test/client-ids",
     }, {
       decryptCode: async (code) => {
         assert.equal(code, "encrypted-otp");
         return "12345678";
       },
       loadResendApiKey: async () => "test-api-key",
+      loadLocalizedClientIds: async (name) => {
+        assert.equal(name, "/test/client-ids");
+        parameterReads += 1;
+        if (lookupFails) throw new Error("Parameter temporarily unavailable");
+        return JSON.stringify({ "pt-BR": "ptclient", "zh-Hant": "zhclient", fr: "frclient" });
+      },
       fetchFn: async (url, options) => {
         sends += 1;
         assert.equal(url, "https://api.resend.com/emails");
@@ -64,5 +77,60 @@ test("the authentication email sends localized HTML and plaintext and falls back
 
     assert.equal(result, event);
     assert.equal(sends, 1);
+    assert.equal(parameterReads, lookups);
   }
+});
+
+test("a recovered locale lookup keeps the same Resend key and suppresses duplicate delivery", async (): Promise<void> => {
+  const event = {
+    triggerSource: "CustomEmailSender_Authentication",
+    callerContext: { clientId: "ptclient" },
+    request: { code: "encrypted-otp", userAttributes: { email: "mailbox@example.com" } },
+  };
+  const environment = {
+    keyArn: "key-arn",
+    keyId: "key-id",
+    resendApiKeySecretArn: "secret-arn",
+    resendFromEmail: "auth@example.com",
+    resendFromName: "Expense Budget Tracker",
+    localizedClientParameter: "/test/client-ids",
+  };
+  const keys: Array<string | null> = [];
+  const subjects: string[] = [];
+  let lookups = 0;
+  const dependencies = {
+    decryptCode: async () => "12345678",
+    loadResendApiKey: async () => "test-api-key",
+    loadLocalizedClientIds: async () => {
+      lookups += 1;
+      if (lookups === 1) throw new Error("Parameter temporarily unavailable");
+      return JSON.stringify({ "pt-BR": "ptclient" });
+    },
+    fetchFn: async (_url: Parameters<typeof fetch>[0], options?: RequestInit) => {
+      keys.push(new Headers(options?.headers).get("Idempotency-Key"));
+      subjects.push((JSON.parse(String(options?.body)) as { subject: string }).subject);
+      return keys.length === 1
+        ? Response.json({ id: "resend-message-id" })
+        : Response.json({ name: "invalid_idempotent_request" }, { status: 409 });
+    },
+  };
+
+  await handleCustomEmailSenderEvent(event, environment, dependencies);
+  await handleCustomEmailSenderEvent(event, environment, dependencies);
+  assert.deepEqual(subjects, [ENGLISH_AUTH_EMAIL_COPY.signIn.subject, getLocalizedSignInEmailCopy("pt-BR")?.subject]);
+  // This key was generated by the English sender before email-client routing.
+  const legacyKey = "cognito-custom-email-sender-1f0b599d033b762dd5e85e6cb6226017494e79eec8ec2cb22d47b975a70f6bc1";
+  assert.deepEqual(keys, [legacyKey, legacyKey]);
+
+  const concurrentKeys: Array<string | null> = [];
+  await handleCustomEmailSenderEvent(event, environment, {
+    ...dependencies,
+    fetchFn: async (_url, options) => {
+      concurrentKeys.push(new Headers(options?.headers).get("Idempotency-Key"));
+      return concurrentKeys.length === 1
+        ? Response.json({ name: "concurrent_idempotent_requests" }, { status: 409 })
+        : Response.json({ id: "resend-message-id" });
+    },
+  });
+  assert.deepEqual(concurrentKeys, [legacyKey, legacyKey]);
 });

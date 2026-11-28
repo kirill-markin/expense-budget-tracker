@@ -6,6 +6,10 @@
  * the main app signed in too.
  */
 import { CognitoJwtVerifier } from "aws-jwt-verify";
+import {
+  decodeCognitoRefreshToken,
+  encodeCognitoClientToken,
+} from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
 import type { CognitoAuthConfig } from "@/server/config";
 
 const SESSION_COOKIE_MAX_AGE_SECONDS = 3024000;
@@ -48,7 +52,7 @@ const cognitoFetch = async (
 const createIdTokenVerifier = (config: CognitoAuthConfig) => CognitoJwtVerifier.create({
   userPoolId: config.cognitoUserPoolId,
   tokenUse: "id",
-  clientId: config.cognitoClientId,
+  clientId: config.cognitoClients.allowedClientIds,
 });
 
 type IdTokenVerifier = ReturnType<typeof createIdTokenVerifier>;
@@ -62,10 +66,15 @@ export const getJwtVerifier = (config: CognitoAuthConfig): IdTokenVerifier => {
   return verifier;
 };
 
-export const refreshTokens = async (config: CognitoAuthConfig, refreshToken: string): Promise<RefreshResult> => {
+export const refreshTokens = async (
+  config: CognitoAuthConfig,
+  refreshCookie: string,
+  expectedClientId: string,
+): Promise<RefreshResult> => {
+  const { token, clientId } = decodeCognitoRefreshToken(refreshCookie, config.cognitoClients, expectedClientId);
   const result = await cognitoFetch(config, "GetTokensFromRefreshToken", {
-    RefreshToken: refreshToken,
-    ClientId: config.cognitoClientId,
+    RefreshToken: token,
+    ClientId: clientId,
   });
 
   const authResult = result.AuthenticationResult;
@@ -78,7 +87,9 @@ export const refreshTokens = async (config: CognitoAuthConfig, refreshToken: str
   }
   return {
     idToken,
-    refreshToken: typeof newRefreshToken === "string" && newRefreshToken !== "" ? newRefreshToken : undefined,
+    refreshToken: typeof newRefreshToken === "string" && newRefreshToken !== ""
+      ? encodeCognitoClientToken(newRefreshToken, clientId, config.cognitoClients.defaultClientId)
+      : undefined,
   };
 };
 

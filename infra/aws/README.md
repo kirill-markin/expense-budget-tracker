@@ -565,6 +565,13 @@ To serve your own site on `domain.com`, point its DNS to your site's hosting (Ve
 6. App verifies IdToken from `session` cookie via `CognitoJwtVerifier` (`AUTH_MODE=cognito`)
 7. `/api/live` and `/api/health` bypass auth; `/api/live` is for ALB/ECS liveness and `/api/health` is for post-deploy DB readiness
 
+Deploy the localized Cognito clients, the email sender, and the auth, web, and
+admin tasks before setting the auth task's `COGNITO_LOCALIZED_EMAIL_ENABLED` to
+`true`. The sender reads the client map from Parameter Store and uses the
+English copy when the client ID is absent, unrecognized, or the lookup fails.
+To roll back selection, set the flag to `false` and keep the clients and their
+configuration available until their existing sessions expire.
+
 ## Monitoring
 
 All eight application Lambdas run pinned container images. Their update and

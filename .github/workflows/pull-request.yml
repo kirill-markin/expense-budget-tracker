@@ -69,6 +69,7 @@ jobs:
               - 'package-lock.json'
             admin_tests:
               - 'apps/admin/**'
+              - 'packages/agent-shared/**'
               - 'db/migrations/**'
               - 'scripts/migrate.sh'
               - '.github/workflows/pull-request.yml'

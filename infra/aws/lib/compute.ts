@@ -28,6 +28,7 @@ export interface ComputeProps {
   userPoolId: string;
   userPoolArn: string;
   userPoolClientId: string;
+  localizedClientIdsJson: string;
   appDomain: string;
   authDomain: string;
   adminDomain: string;
@@ -165,6 +166,10 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
     "apps/web/**",
     "!apps/web/src/app/styles/tokens.css",
     "!apps/web/src/app/styles/reset.css",
+    "!packages",
+    "packages/**",
+    "!packages/agent-shared",
+    "!packages/agent-shared/**",
   ];
   const migrateDockerAssetExclude = [
     "**",
@@ -217,6 +222,7 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
       COOKIE_DOMAIN: `.${props.appDomain.split(".").slice(1).join(".")}`,
       COGNITO_USER_POOL_ID: props.userPoolId,
       COGNITO_CLIENT_ID: props.userPoolClientId,
+      COGNITO_LOCALIZED_CLIENT_IDS: props.localizedClientIdsJson,
       COGNITO_REGION: cdk.Aws.REGION,
       DB_HOST: props.db.dbInstanceEndpointAddress,
       DB_NAME: "tracker",
@@ -329,6 +335,9 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
     environment: {
       PORT: "8081",
       COGNITO_CLIENT_ID: props.userPoolClientId,
+      COGNITO_LOCALIZED_CLIENT_IDS: props.localizedClientIdsJson,
+      // Activate after the sender and all browser session consumers are deployed.
+      COGNITO_LOCALIZED_EMAIL_ENABLED: "false",
       COGNITO_USER_POOL_ID: props.userPoolId,
       COGNITO_REGION: cdk.Aws.REGION,
       ALLOWED_REDIRECT_URIS: `https://${props.appDomain},https://${props.adminDomain}`,
@@ -411,6 +420,7 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
       COGNITO_REGION: cdk.Aws.REGION,
       COGNITO_USER_POOL_ID: props.userPoolId,
       COGNITO_CLIENT_ID: props.userPoolClientId,
+      COGNITO_LOCALIZED_CLIENT_IDS: props.localizedClientIdsJson,
       ADMIN_EMAILS: props.adminEmails,
       // Always set: an empty value is the deliberate "exclude nobody extra".
       ANALYTICS_EXCLUDED_EMAILS: props.demoEmailDostip,

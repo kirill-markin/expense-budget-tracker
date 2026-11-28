@@ -30,7 +30,7 @@ export const POST = async (request: NextRequest): Promise<Response> => {
 
   let tokens: Awaited<ReturnType<typeof refreshTokens>>;
   try {
-    tokens = await refreshTokens(refreshToken);
+    tokens = await refreshTokens(refreshToken, null);
   } catch {
     const headers = new Headers();
     headers.set("Cache-Control", "no-store");
