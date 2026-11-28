@@ -100,6 +100,11 @@ export const lambdaImageCandidates = (
     memorySize: 256,
     environment: { ...dbEnvironment, DB_SECRET_ARN: props.appDbSecret.secretArn },
   });
+  const nentafMachineEndpoints: Readonly<Record<string, string>> = props.nentaf === undefined ? {} : {
+    NENTAF_PUBLIC_API_BASE_URL: `https://${props.nentaf.apiDomain}/v1`,
+    NENTAF_OAUTH_ISSUER: `https://${props.nentaf.authDomain}`,
+    NENTAF_OAUTH_RESOURCE: `https://${props.nentaf.mcpDomain}/mcp`,
+  };
   const api = create("api", {
     ...dbNetwork,
     timeout: cdk.Duration.seconds(35),
@@ -109,6 +114,7 @@ export const lambdaImageCandidates = (
       DB_SECRET_ARN: props.appDbSecret.secretArn,
       PUBLIC_API_BASE_URL: `https://api.${props.baseDomain}/v1`,
       PUBLIC_AUTH_BASE_URL: `https://auth.${props.baseDomain}`,
+      ...nentafMachineEndpoints,
     },
   });
   const mcp = create("mcp", {
@@ -121,10 +127,7 @@ export const lambdaImageCandidates = (
       DB_SECRET_ARN: props.appDbSecret.secretArn,
       OAUTH_ISSUER: `https://auth.${props.baseDomain}`,
       OAUTH_RESOURCE: `https://mcp.${props.baseDomain}/mcp`,
-      ...(props.nentaf === undefined ? {} : {
-        NENTAF_OAUTH_ISSUER: `https://${props.nentaf.authDomain}`,
-        NENTAF_OAUTH_RESOURCE: `https://${props.nentaf.mcpDomain}/mcp`,
-      }),
+      ...nentafMachineEndpoints,
     },
   });
   for (const fn of [authorizer, api, mcp]) props.appDbSecret.grantRead(fn);

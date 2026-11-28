@@ -1,21 +1,15 @@
-/**
- * Login page route. Validates redirect_uri origin against ALLOWED_REDIRECT_URIS,
- * negotiates locale, and serves the HTML login page.
- *
- * The redirect_uri may include a path (e.g. https://app.example.com/budget)
- * so the user returns to the page they originally visited after login.
- * Only the origin is validated against ALLOWED_REDIRECT_URIS.
- */
 import { Hono } from "hono";
 import {
   getRawQueryByteLength,
   MAX_OAUTH_LOGIN_QUERY_BYTES,
+  requiresFreshBrowserLogin,
 } from "@expense-budget-tracker/agent-shared";
 import {
   APP_LOCALE_COOKIE,
   AUTH_LOCALE_COOKIE,
   CARRY_LOCALE_QUERY_PARAM,
   LOCALE_REGISTRY,
+  type SupportedLocale,
   matchAcceptLanguage,
   parseSupportedLocale,
 } from "@expense-budget-tracker/agent-shared/locales";
@@ -48,10 +42,45 @@ const isBrowserContinuation = (url: URL): boolean =>
   (url.protocol === "https:" || url.protocol === "http:")
   && url.origin !== URL.parse(process.env.OAUTH_ISSUER ?? "")?.origin;
 
+const getHostedAuthOrigin = (value: string | undefined): URL | null => {
+  const url = URL.parse(value ?? "");
+  return url !== null && url.origin === value && url.protocol === "https:"
+    && url.port === "" && url.hostname.startsWith("auth.") ? url : null;
+};
+
+const getNentafBrowserLogin = (request: Request, returnUrl: URL, savedLocale: SupportedLocale | null): URL | null => {
+  const nentafAuth = getHostedAuthOrigin(process.env.NENTAF_BROWSER_LOGIN_ORIGIN);
+  if (nentafAuth === null || request.method !== "GET") return null;
+
+  const legacyAuth = getHostedAuthOrigin(process.env.OAUTH_ISSUER);
+  const requestUrl = new URL(request.url);
+  if (legacyAuth === null || requestUrl.host !== legacyAuth.host || legacyAuth.host === nentafAuth.host) return null;
+  if (returnUrl.protocol !== "https:" || returnUrl.username !== "" || returnUrl.password !== "") return null;
+
+  const legacyDomain = legacyAuth.hostname.slice("auth.".length);
+  const browserHost = ["app", "admin"].find((label) => returnUrl.origin === `https://${label}.${legacyDomain}`);
+  if (browserHost === undefined) return null;
+
+  const continuation = new URL(returnUrl);
+  continuation.hostname = `${browserHost}.${nentafAuth.hostname.slice("auth.".length)}`;
+  const login = new URL("/login", nentafAuth);
+  login.searchParams.set("redirect_uri", continuation.href);
+  const lang = requestUrl.searchParams.get("lang");
+  if (lang !== null && parseSupportedLocale(lang) !== null) login.searchParams.set("lang", lang);
+  else if (savedLocale !== null && parseSupportedLocale(returnUrl.searchParams.get("locale")) === null) {
+    login.searchParams.set("display_lang", LOCALE_REGISTRY[savedLocale].tag);
+  }
+  if (requestUrl.searchParams.get(CARRY_LOCALE_QUERY_PARAM) === "1") {
+    login.searchParams.set(CARRY_LOCALE_QUERY_PARAM, "1");
+  }
+  return getRawQueryByteLength(login.href) <= MAX_OAUTH_LOGIN_QUERY_BYTES ? login : null;
+};
+
 export const createLoginPageApp = (dependencies: LoginPageDependencies): Hono => {
   const app = new Hono();
 
   app.get("/login", async (c) => {
+    c.header("Cache-Control", "no-store");
     if (getRawQueryByteLength(c.req.url) > MAX_OAUTH_LOGIN_QUERY_BYTES) {
       return c.text(`Login query must not exceed ${MAX_OAUTH_LOGIN_QUERY_BYTES} UTF-8 bytes`, 400);
     }
@@ -67,6 +96,7 @@ export const createLoginPageApp = (dependencies: LoginPageDependencies): Hono =>
     }
 
     const browserContinuation = isBrowserContinuation(returnUrl);
+    const freshLogin = browserContinuation && requiresFreshBrowserLogin(returnUrl);
     const continuationLocale = browserContinuation ? parseSupportedLocale(returnUrl.searchParams.get("locale")) : null;
     const requestedLocale = parseSupportedLocale(c.req.query("lang"));
     const carryLocale = browserContinuation
@@ -74,7 +104,13 @@ export const createLoginPageApp = (dependencies: LoginPageDependencies): Hono =>
     const appLocale = parseSupportedLocale(getCookie(c, APP_LOCALE_COOKIE));
     const authLocale = parseSupportedLocale(getCookie(c, AUTH_LOCALE_COOKIE));
     const savedLocale = browserContinuation ? appLocale ?? authLocale : authLocale ?? appLocale;
-    const locale = requestedLocale ?? continuationLocale ?? savedLocale ?? matchAcceptLanguage(c.req.header("accept-language"));
+    if (!freshLogin) {
+      const nentafLogin = getNentafBrowserLogin(c.req.raw, returnUrl, savedLocale);
+      if (nentafLogin !== null) return c.redirect(nentafLogin.href, 302);
+    }
+
+    const displayLocale = browserContinuation ? parseSupportedLocale(c.req.query("display_lang")) : null;
+    const locale = requestedLocale ?? continuationLocale ?? displayLocale ?? savedLocale ?? matchAcceptLanguage(c.req.header("accept-language"));
 
     // The OAuth authorize continuation carries the original client's parameters.
     let continuation = redirectUri;
@@ -83,8 +119,9 @@ export const createLoginPageApp = (dependencies: LoginPageDependencies): Hono =>
       continuation = returnUrl.toString();
     }
 
-    const identity = await dependencies.resolveBrowserSession(c);
-    if (identity !== null) return c.redirect(continuation, 302);
+    if (!freshLogin && await dependencies.resolveBrowserSession(c) !== null) {
+      return c.redirect(continuation, 302);
+    }
 
     const domain = process.env.COOKIE_DOMAIN ?? "";
     const websiteUrl = domain.startsWith(".")

@@ -22,6 +22,7 @@ import { getCategories } from "@/server/transactions/getTransactions";
 import { getUserSettings } from "@/server/userSettings";
 import { queryAs } from "@/server/db";
 import { listAgentConnections } from "@/server/agent/connections";
+import { getSettingsAgentDiscoveryUrl } from "@/server/agent/discovery";
 import { AgentConnectionsManager } from "@/ui/settings/AgentConnectionsManager";
 import { AccountDeletion } from "@/ui/settings/AccountDeletion";
 import { FilteredCategorySettings } from "@/ui/settings/FilteredCategorySettings";
@@ -127,9 +128,10 @@ async function FilteredCategoriesData() {
 
 async function AgentConnectionsData() {
   const demo = await isDemoMode();
+  const discoveryUrl = getSettingsAgentDiscoveryUrl();
 
   if (demo) {
-    return <AgentConnectionsManager initialConnections={[]} canCreateApiKey={false} />;
+    return <AgentConnectionsManager initialConnections={[]} canCreateApiKey={false} discoveryUrl={discoveryUrl} />;
   }
 
   const headersList = await headers();
@@ -141,6 +143,7 @@ async function AgentConnectionsData() {
     <AgentConnectionsManager
       initialConnections={connections}
       canCreateApiKey={getConfiguredAuthMode(process.env) === "proxy_jwt"}
+      discoveryUrl={discoveryUrl}
     />
   );
 }

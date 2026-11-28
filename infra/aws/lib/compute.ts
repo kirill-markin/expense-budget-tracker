@@ -332,7 +332,7 @@ const serviceDeploymentProps = {
 function createBrowserServices(
   scope: Construct,
   props: ComputeProps,
-  domains: BrowserDomains & Partial<Pick<NentafDomains, "apiDomain">>,
+  domains: BrowserDomains & Partial<Pick<NentafDomains, "apiDomain" | "mcpDomain">>,
   resources: BrowserResources,
 ): BrowserServices {
   const { cluster, webImage, authImage, adminImage, webLogGroup, authLogGroup, adminLogGroup } = resources;
@@ -357,6 +357,8 @@ function createBrowserServices(
       HOSTNAME: "0.0.0.0",
       CORS_ORIGIN: `https://${domains.appDomain}`,
       AUTH_DOMAIN: domains.authDomain,
+      ...(domains.apiDomain === undefined ? {} : { PUBLIC_API_BASE_URL: `https://${domains.apiDomain}/v1` }),
+      ...(domains.mcpDomain === undefined ? {} : { PUBLIC_MCP_URL: `https://${domains.mcpDomain}/mcp` }),
       COOKIE_DOMAIN: cookieDomain,
       COGNITO_USER_POOL_ID: props.userPoolId,
       COGNITO_CLIENT_ID: props.userPoolClientId,
@@ -472,6 +474,9 @@ function createBrowserServices(
       OAUTH_ISSUER: `https://${domains.authDomain}`,
       OAUTH_RESOURCE: `https://mcp.${baseDomain}/mcp`,
       ...(domains.apiDomain === undefined ? {} : { PUBLIC_API_BASE_URL: `https://${domains.apiDomain}/v1` }),
+      ...(domains.authDomain === props.authDomain && props.nentaf?.legacyBrowserLoginCutover === true ? {
+        NENTAF_BROWSER_LOGIN_ORIGIN: `https://${props.nentaf.authDomain}`,
+      } : {}),
       DB_HOST: props.db.dbInstanceEndpointAddress,
       DB_NAME: "tracker",
       DB_USER: "auth_service",

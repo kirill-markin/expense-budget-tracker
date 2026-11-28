@@ -58,6 +58,16 @@ export const parseDatabasePoolLimit = (rawValue: string | undefined): number | u
 export const MAX_OAUTH_AUTHORIZE_QUERY_BYTES = 4_000;
 export const MAX_OAUTH_LOGIN_QUERY_BYTES = 12_000;
 
+export const ACCOUNT_DELETION_QUERY_PARAM = "delete-account";
+export const ACCOUNT_DELETION_RETURN_PATH = `/settings?${ACCOUNT_DELETION_QUERY_PARAM}=1`;
+
+const SIGNED_OUT_QUERY_PARAM = "signed-out";
+export const BROWSER_LOGOUT_RETURN_PATH = `/?${SIGNED_OUT_QUERY_PARAM}=1`;
+
+export const requiresFreshBrowserLogin = (returnUrl: URL): boolean =>
+  (returnUrl.pathname === "/" && returnUrl.searchParams.get(SIGNED_OUT_QUERY_PARAM) === "1")
+  || (returnUrl.pathname === "/settings" && returnUrl.searchParams.get(ACCOUNT_DELETION_QUERY_PARAM) === "1");
+
 export const getRawQueryByteLength = (url: string): number => {
   const queryStart = url.indexOf("?");
   if (queryStart < 0) return 0;

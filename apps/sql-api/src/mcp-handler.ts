@@ -16,7 +16,12 @@ import {
   type AuthenticatedMcpAccessToken,
 } from "./mcp/auth.js";
 import { getReadOnlyTransactionDeadlineError } from "./dbDeadline.js";
-import { getMcpRuntimeConfig, getNentafMcpRuntimeConfig, type McpRuntimeConfig } from "./mcp/config.js";
+import {
+  getMcpRuntimeConfig,
+  getNentafMcpRuntimeConfig,
+  MCP_DEFAULT_API_DISCOVERY_URL,
+  type McpRuntimeConfig,
+} from "./mcp/config.js";
 import { MCP_MAX_REQUEST_BODY_BYTES } from "./mcp/limits.js";
 import {
   buildBearerChallenge,
@@ -176,6 +181,7 @@ const handleMcpTransportRequest = async (
     connection,
     deadline,
     buildMcpCallerLabel(request.headers.get("user-agent")),
+    config.machineApiBaseUrl === undefined ? MCP_DEFAULT_API_DISCOVERY_URL : `${config.machineApiBaseUrl}/`,
   );
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,

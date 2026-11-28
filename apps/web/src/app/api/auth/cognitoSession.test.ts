@@ -3,8 +3,9 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import test, { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { ACCOUNT_DELETION_PATH, ACCOUNT_DELETION_RECEIPT_PATH } from "@/lib/accountDeletion";
+import { readBrowserLogoutRedirect } from "@/lib/browserLogout";
 import { getJwtVerifier } from "@/server/cognitoAuth";
-import { ACCOUNT_DELETION_RECEIPT_COOKIE, BROWSER_SIGN_IN_MARKER_HEADER } from "@/server/cookies";
+import { ACCOUNT_DELETION_RECEIPT_COOKIE, BROWSER_LOGOUT_COOKIE, BROWSER_SIGN_IN_MARKER_HEADER } from "@/server/cookies";
 import type { QueryFn } from "@/server/db/contextRunner";
 
 const origin = "https://app.example.com";
@@ -232,6 +233,75 @@ test("web refresh and logout route each client's cookie and reject unconfigured 
   assert.equal(fetchMock.mock.callCount(), 5);
 });
 
+test("logout returns a configured fresh-login URL and keeps dormant legacy tabs on that flow", async (t) => {
+  const proxy = await loadProxy();
+  const { POST: logout } = await import("./logout/route");
+  const logoutTime = Date.now();
+  const clock = t.mock.method(Date, "now", () => logoutTime);
+  const session = signCognitoToken(originalClient, 600, "id");
+  const workspace = "00000000-0000-4000-8000-000000000001";
+  for (const [postQuery, oldPage, action, continuation] of [
+    ["", "/", "logout", "/?signed-out=1"],
+    ["?delete-account=1", "/settings?delete-account=1", "delete-account", "/settings?delete-account=1"],
+  ]) {
+    const logoutRequest = request(`/api/auth/logout${postQuery}`, "POST", `session=${session}; app_locale=pt-BR`);
+    const gate = await proxy(logoutRequest);
+    assert.equal(gate.headers.get("x-middleware-next"), "1");
+
+    const internalRequest = new NextRequest(`http://internal.invalid/api/auth/logout${postQuery}`, {
+      method: "POST",
+      headers: logoutRequest.headers,
+    });
+    const response = await logout(internalRequest);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const redirect = new URL(await readBrowserLogoutRedirect(response, continuation));
+    assert.equal(redirect.origin, "https://auth.example.com");
+    assert.equal(redirect.pathname, "/login");
+    assert.equal(redirect.searchParams.get("redirect_uri"), origin + continuation);
+    assert.equal(redirect.searchParams.get("lang"), "pt-BR");
+    assert.ok(response.headers.getSetCookie().some((cookie) => cookie.startsWith("session=;")
+      && cookie.includes("Domain=.example.com")));
+    assert.ok(response.headers.getSetCookie().includes(
+      `${BROWSER_LOGOUT_COOKIE}=${action}; Path=/; Max-Age=34560000; HttpOnly; Secure; SameSite=Lax`,
+    ));
+
+    clock.mock.mockImplementation(() => logoutTime + 180_000);
+    for (const path of [oldPage, "/transactions"]) {
+      const cachedTab = new NextRequest(origin + path, {
+        headers: { cookie: `${BROWSER_LOGOUT_COOKIE}=${action}; app_locale=pt-BR` },
+      });
+      const legacyResponse = await proxy(cachedTab);
+      assert.equal(legacyResponse.status, 307);
+      assert.equal(legacyResponse.headers.get("location"), redirect.href);
+      assert.ok(legacyResponse.headers.getSetCookie().every((cookie) => !cookie.startsWith(`${BROWSER_LOGOUT_COOKIE}=`)));
+    }
+
+    const afterOtp = await proxy(request(
+      continuation, "GET",
+      `${BROWSER_LOGOUT_COOKIE}=${action}; session=${session}; workspace=${workspace}; logged_in=${"a".repeat(32)}`,
+    ));
+    assert.equal(afterOtp.headers.get("x-middleware-next"), "1");
+    assert.equal(afterOtp.headers.get("x-middleware-request-x-user-id"), "test-user");
+    assert.equal(afterOtp.headers.get("x-middleware-request-x-workspace-id"), workspace);
+    assert.equal(afterOtp.headers.get("location"), null);
+    assert.ok(afterOtp.headers.getSetCookie().includes(
+      `${BROWSER_LOGOUT_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`,
+    ));
+    clock.mock.mockImplementation(() => logoutTime);
+  }
+  const ordinary = await proxy(new NextRequest(`${origin}/transactions`));
+  assert.equal(new URL(ordinary.headers.get("location")!).searchParams.get("redirect_uri"), `${origin}/transactions`);
+});
+
+test("logout accepts the old web task's success response during rolling deployment", async () => {
+  for (const path of ["/?signed-out=1", "/settings?delete-account=1"]) {
+    assert.equal(await readBrowserLogoutRedirect(Response.json({ ok: true }), path), path);
+  }
+  await assert.rejects(readBrowserLogoutRedirect(Response.json({ ok: false }), "/?signed-out=1"));
+  await assert.rejects(readBrowserLogoutRedirect(Response.json({ ok: true, redirectTo: null }), "/?signed-out=1"));
+});
+
 test("explicit refresh verifies the replacement signature and binds the subject and client", async (t) => {
   const refresh = await loadRefresh();
   const path = "/api/auth/refresh";
@@ -405,6 +475,8 @@ test("account deletion requires the confirmation subject to match the signed ses
   assert.equal(accepted.status, 202);
   assert.equal(accepted.headers.get("cache-control"), "no-store");
   assert.ok(accepted.headers.getSetCookie().some((cookie) => cookie.startsWith(`${ACCOUNT_DELETION_RECEIPT_COOKIE}=1;`)
+    && !cookie.includes("Domain=")));
+  assert.ok(accepted.headers.getSetCookie().some((cookie) => cookie.startsWith(`${BROWSER_LOGOUT_COOKIE}=logout;`)
     && !cookie.includes("Domain=")));
   assert.equal(withUserOnlyContext.mock.callCount(), 1);
   assert.deepEqual(deleteQuery.mock.calls.map((call) => call.arguments[0]), [

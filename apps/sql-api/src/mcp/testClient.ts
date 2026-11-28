@@ -5,6 +5,7 @@ import {
   MCP_SQL_STATEMENT_TIMEOUT_MS,
 } from "@expense-budget-tracker/agent-shared/sql-policy";
 import type { AuthenticatedMcpAccessToken } from "./auth.js";
+import { MCP_DEFAULT_API_DISCOVERY_URL } from "./config.js";
 import {
   createMcpServerWithDependencies,
   type McpServerDependencies,
@@ -27,6 +28,7 @@ export const withMcpClient = async <T>(
     connection,
     deadline,
     TEST_MCP_CALLER,
+    MCP_DEFAULT_API_DISCOVERY_URL,
     dependencies,
   );
   const client = new Client({ name: clientName, version: "1.0.0" });

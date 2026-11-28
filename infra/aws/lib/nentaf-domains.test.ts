@@ -31,3 +31,14 @@ test("Nentaf rejects wildcards, URL syntax and overlapping browser cookie domain
     assert.throws(() => readNentafDomains(stack, legacyDomain, "fixture-auth"), /disjoint browser cookie domains/);
   }
 });
+
+test("legacy browser cutover is a separate opt-in that requires Nentaf domains", (): void => {
+  for (const value of [undefined, "false", "true"]) {
+    const stack = fixture(value === undefined ? complete : { ...complete, nentafLegacyBrowserLoginCutover: value });
+    assert.equal(readNentafDomains(stack, legacyDomain, "fixture-auth")?.legacyBrowserLoginCutover, value === "true");
+  }
+  assert.throws(
+    () => readNentafDomains(fixture({ nentafLegacyBrowserLoginCutover: "true" }), legacyDomain, ""),
+    /requires configured Nentaf domains/u,
+  );
+});

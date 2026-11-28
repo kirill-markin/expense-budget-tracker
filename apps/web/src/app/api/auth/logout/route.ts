@@ -1,13 +1,15 @@
-/**
- * Logout endpoint. Revokes the refresh token server-side, clears all auth and
- * legacy ALB cookies, returns JSON.
- *
- * Uses POST to prevent CSRF-based forced logout via image tags or navigation.
- */
 import type { NextRequest } from "next/server";
+import { BROWSER_LOGOUT_RETURN_PATH } from "@expense-budget-tracker/agent-shared";
+import { ACCOUNT_DELETION_QUERY_PARAM, ACCOUNT_DELETION_RETURN_PATH } from "@/lib/accountDeletion";
 import { revokeRefreshToken } from "@/server/cognitoAuth";
-import { ACCOUNT_DELETION_RECEIPT_COOKIE, clearAccountDeletionReceiptCookie, clearAuthCookies } from "@/server/cookies";
+import {
+  ACCOUNT_DELETION_RECEIPT_COOKIE,
+  clearAccountDeletionReceiptCookie,
+  clearAuthCookies,
+  setBrowserLogoutCookie,
+} from "@/server/cookies";
 import { getConfiguredAuthMode } from "@/server/authMode";
+import { buildBrowserLoginUrl } from "@/server/browserLogin";
 
 export const POST = async (request: NextRequest): Promise<Response> => {
   const authMode = getConfiguredAuthMode(process.env);
@@ -15,21 +17,23 @@ export const POST = async (request: NextRequest): Promise<Response> => {
     return Response.json({ error: "Logout not available: AUTH_MODE is not cognito" }, { status: 400 });
   }
 
-  // Revoke refresh token server-side (best-effort, never blocks logout)
+  const { searchParams } = request.nextUrl;
+  const deletionReauth = searchParams.get(ACCOUNT_DELETION_QUERY_PARAM) === "1";
+  const returnPath = deletionReauth ? ACCOUNT_DELETION_RETURN_PATH : BROWSER_LOGOUT_RETURN_PATH;
+  const redirectTo = buildBrowserLoginUrl(returnPath, searchParams, request.headers).href;
+
   const refreshToken = request.cookies.get("refresh")?.value ?? "";
   if (refreshToken !== "") {
     await revokeRefreshToken(refreshToken);
   }
 
-  const headers = new Headers();
-  headers.set("Content-Type", "application/json");
+  const headers = new Headers({ "Cache-Control": "no-store" });
 
   clearAuthCookies(headers);
   if (request.cookies.has(ACCOUNT_DELETION_RECEIPT_COOKIE)) {
     clearAccountDeletionReceiptCookie(headers);
   }
 
-  // Clear legacy ALB session cookies
   for (let i = 0; i <= 2; i++) {
     headers.append(
       "Set-Cookie",
@@ -37,5 +41,6 @@ export const POST = async (request: NextRequest): Promise<Response> => {
     );
   }
 
-  return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
+  setBrowserLogoutCookie(headers, deletionReauth ? "delete-account" : "logout");
+  return Response.json({ ok: true, redirectTo }, { headers });
 };
