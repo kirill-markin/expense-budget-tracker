@@ -8,11 +8,13 @@ import * as logs from "aws-cdk-lib/aws-logs";
 import { SQL_API_DB_POOL_MAX_CONNECTIONS } from "@expense-budget-tracker/agent-shared";
 import { MCP_SQL_STATEMENT_TIMEOUT_MS } from "@expense-budget-tracker/agent-shared/sql-policy";
 import { Construct } from "constructs";
+import type { NentafDomains } from "./nentaf-domains";
 
 export interface McpGatewayProps {
   mcpFn: lambda.Function;
   baseDomain: string;
   mcpCertificateArn: string | undefined;
+  nentaf?: NentafDomains;
 }
 
 export interface McpGatewayResult {
@@ -79,17 +81,18 @@ export const addMcpHttpApiRoutes = (
 
 export const createMcpHttpApiCustomDomain = (
   scope: Construct,
+  idPrefix: string,
   mcpDomainName: string,
   certificate: acm.ICertificate,
   httpApi: apigwv2.HttpApi,
   httpStage: apigwv2.HttpStage,
 ): apigwv2.DomainName => {
-  const domain = new apigwv2.DomainName(scope, "McpApiDomain", {
+  const domain = new apigwv2.DomainName(scope, `${idPrefix}McpApiDomain`, {
     domainName: mcpDomainName,
     certificate,
     endpointType: apigwv2.EndpointType.REGIONAL,
   });
-  new apigwv2.ApiMapping(scope, "McpApiMapping", {
+  new apigwv2.ApiMapping(scope, `${idPrefix}McpApiMapping`, {
     api: httpApi,
     domainName: domain,
     stage: httpStage,
@@ -136,6 +139,19 @@ export function mcpGateway(scope: Construct, props: McpGatewayProps): McpGateway
     },
   });
 
+  if (props.nentaf !== undefined) {
+    const certificate = acm.Certificate.fromCertificateArn(
+      scope, "NentafMcpCertificate", props.nentaf.mcpCertificateArn,
+    );
+    const domain = createMcpHttpApiCustomDomain(
+      scope, "Nentaf", props.nentaf.mcpDomain, certificate, httpApi, httpStage,
+    );
+    new cdk.CfnOutput(scope, "NentafMcpCustomDomain", {
+      value: domain.regionalDomainName,
+      description: "Regional API Gateway target for the Nentaf MCP hostname",
+    });
+  }
+
   if (props.mcpCertificateArn === undefined) {
     return { httpApi, httpStage, mcpFn, customDomainTarget: undefined };
   }
@@ -147,6 +163,7 @@ export function mcpGateway(scope: Construct, props: McpGatewayProps): McpGateway
   );
   const domain = createMcpHttpApiCustomDomain(
     scope,
+    "",
     mcpDomainName,
     certificate,
     httpApi,

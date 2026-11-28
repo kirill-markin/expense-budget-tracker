@@ -16,6 +16,13 @@ const apiBaseUrl = trimTrailingSlash(
 const appBaseUrl = trimTrailingSlash(
   process.env.EXPENSE_AGENT_SMOKE_APP_BASE_URL ?? "https://app.expense-budget-tracker.com",
 );
+const discoveryAuthBaseUrl = trimTrailingSlash(
+  process.env.EXPENSE_AGENT_SMOKE_DISCOVERY_AUTH_BASE_URL ?? authBaseUrl,
+);
+const discoveryApiBaseUrl = trimTrailingSlash(
+  process.env.EXPENSE_AGENT_SMOKE_DISCOVERY_API_BASE_URL ?? apiBaseUrl,
+);
+const requirePrivateCacheBypass = process.env.EXPENSE_AGENT_SMOKE_REQUIRE_PRIVATE_CACHE_BYPASS === "true";
 const reviewEmail = (process.env.EXPENSE_AGENT_SMOKE_REVIEW_EMAIL ?? "e2e-test@example.com").trim().toLowerCase();
 const runId = (process.env.GITHUB_RUN_ID ?? `${Date.now()}`).trim();
 // Same prefix the scheduled deleter defaults to (scripts/cleanup-live-e2e-workspaces.mjs),
@@ -54,6 +61,7 @@ async function main() {
     verifyAgentCodeContract(minted.payload);
     await verifyUnauthorizedMe();
     await verifyAuthenticatedEndpoints(issuedApiKey, mintedConnectionId);
+    if (requirePrivateCacheBypass) await verifyUnauthorizedMe();
     createdWorkspaceId = await createWorkspace(issuedApiKey, workspaceName);
     await selectWorkspace(issuedApiKey, createdWorkspaceId);
     const relationName = await verifySchema(issuedApiKey);
@@ -165,6 +173,13 @@ async function requestJson(method, url, headers, body, expectedStatus, label, re
     }
 
     if (response.status === expectedStatus) {
+      if (requirePrivateCacheBypass && method === "GET" && headers.authorization !== undefined) {
+        assertCondition(
+          ["BYPASS", "DYNAMIC"].includes(response.headers.get("cf-cache-status")),
+          `${label}: expected Cloudflare cache bypass for the authenticated API response`,
+        );
+        assertCondition(!response.headers.has("set-cookie"), `${label}: unexpected Set-Cookie on an ApiKey response`);
+      }
       return payload;
     }
 
@@ -443,10 +458,10 @@ async function deleteWorkspaceThroughWeb(idToken, workspaceId, targetWorkspaceNa
 async function verifyDiscoveryEndpoints() {
   const discovery = await requestJson("GET", `${apiBaseUrl}/`, {}, null, 200, "discovery_root", true);
   expectEnvelope(discovery, "discovery_root");
-  assertCondition(discovery.data.auth.bootstrapUrl === `${authBaseUrl}/api/agent/send-code`, "discovery_root: bootstrapUrl mismatch");
-  assertCondition(discovery.data.authBaseUrl === authBaseUrl, "discovery_root: authBaseUrl mismatch");
-  assertCondition(discovery.data.apiBaseUrl === apiBaseUrl, "discovery_root: apiBaseUrl mismatch");
-  assertCondition(discovery.data.docs?.discoveryUrl === `${apiBaseUrl}/`, "discovery_root: discoveryUrl mismatch");
+  assertCondition(discovery.data.auth.bootstrapUrl === `${discoveryAuthBaseUrl}/api/agent/send-code`, "discovery_root: bootstrapUrl mismatch");
+  assertCondition(discovery.data.authBaseUrl === discoveryAuthBaseUrl, "discovery_root: authBaseUrl mismatch");
+  assertCondition(discovery.data.apiBaseUrl === discoveryApiBaseUrl, "discovery_root: apiBaseUrl mismatch");
+  assertCondition(discovery.data.docs?.discoveryUrl === `${discoveryApiBaseUrl}/`, "discovery_root: discoveryUrl mismatch");
   assertCondition(discovery.data.docs?.docsUrl === sourceDocsUrl, "discovery_root: docsUrl mismatch");
   expectSourceLinks(discovery.data.docs?.source, "discovery_root");
   expectActionNamed(discovery, "send_code", "discovery_root");
@@ -481,7 +496,7 @@ async function verifySourceDiscoveryEndpoints() {
     assertCondition(payload.ok === true, `${label}: expected ok=true`);
     assertCondition(payload.openapiAvailable === false, `${label}: expected openapiAvailable=false`);
     assertCondition(typeof payload.message === "string" && /^[\x20-\x7e]{1,100}$/u.test(payload.message), `${label}: invalid message`);
-    assertCondition(payload.discoveryUrl === `${apiBaseUrl}/`, `${label}: discoveryUrl mismatch`);
+    assertCondition(payload.discoveryUrl === `${discoveryApiBaseUrl}/`, `${label}: discoveryUrl mismatch`);
     assertCondition(payload.docsUrl === sourceDocsUrl, `${label}: docsUrl mismatch`);
     expectSourceLinks(payload.source, label);
     assertCondition(!("openapi" in payload), `${label}: unexpected OpenAPI document`);

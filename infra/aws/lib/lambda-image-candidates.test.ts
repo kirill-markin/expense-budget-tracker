@@ -16,6 +16,7 @@ import { auth } from "./auth";
 import { customEmailSenderKey } from "./custom-email-sender";
 import { fxFetcher } from "./fx-fetcher";
 import { mcpGateway } from "./mcp-gateway";
+import { readNentafDomains } from "./nentaf-domains";
 
 test("Lambda image staging prunes CDK output after root Docker ignore negations", (): void => {
   const root = path.join(__dirname, "../../..");
@@ -38,9 +39,16 @@ test("Lambda image staging prunes CDK output after root Docker ignore negations"
 });
 
 test("production image functions have isolated roles, preserved budgets and direct caller bindings", (): void => {
-  const stack = new cdk.Stack(new cdk.App(), "CandidateTest", {
+  const certificateArn = "arn:aws:acm:eu-central-1:123456789012:certificate/00000000-0000-0000-0000-000000000000";
+  const stack = new cdk.Stack(new cdk.App({ context: {
+    nentafDomainName: "nentaf.example",
+    nentafCertificateArn: certificateArn,
+    nentafApiCertificateArn: certificateArn,
+    nentafMcpCertificateArn: certificateArn,
+  } }), "CandidateTest", {
     env: { account: "123456789012", region: "eu-central-1" },
   });
+  const nentaf = readNentafDomains(stack, "example.com", "fixture-origin-auth");
   const vpc = new ec2.Vpc(stack, "Vpc");
   const appDbSecret = new secretsmanager.Secret(stack, "AppSecret");
   const workerDbSecret = new secretsmanager.Secret(stack, "WorkerSecret");
@@ -65,6 +73,7 @@ test("production image functions have isolated roles, preserved budgets and dire
     resendApiKeySecretArn,
     resendSenderEmail: "sender@example.com",
     baseDomain: "example.com",
+    nentaf,
   }, (name) => lambda.DockerImageCode.fromEcr(repository, { tagOrDigest: name }));
   const identity = auth(stack, {
     preSignUpFn: functions.signup,
@@ -75,12 +84,14 @@ test("production image functions have isolated roles, preserved budgets and dire
     authorizerFn: functions.authorizer,
     sqlApiFn: functions.api,
     baseDomain: "example.com",
-    apiCertificateArn: undefined,
+    apiCertificateArn: certificateArn,
+    nentaf,
   });
-  mcpGateway(stack, {
+  const mcp = mcpGateway(stack, {
     mcpFn: functions.mcp,
     baseDomain: "example.com",
-    mcpCertificateArn: undefined,
+    mcpCertificateArn: certificateArn,
+    nentaf,
   });
   fxFetcher(stack, { fxFetcherFn: functions.fx });
   const template = Template.fromStack(stack);
@@ -90,6 +101,22 @@ test("production image functions have isolated roles, preserved budgets and dire
   template.resourceCountIs("AWS::Events::Rule", 1);
   template.resourceCountIs("AWS::ApiGateway::RestApi", 1);
   template.resourceCountIs("AWS::ApiGatewayV2::Api", 1);
+  template.resourceCountIs("AWS::ApiGatewayV2::Stage", 1);
+  template.resourceCountIs("AWS::ApiGateway::BasePathMapping", 2);
+  template.resourceCountIs("AWS::ApiGatewayV2::ApiMapping", 2);
+  template.allResourcesProperties("AWS::ApiGateway::BasePathMapping", {
+    RestApiId: stack.resolve(restApi.restApiId),
+    Stage: stack.resolve(restApi.deploymentStage.stageName),
+    BasePath: "v1",
+  });
+  template.allResourcesProperties("AWS::ApiGatewayV2::ApiMapping", {
+    ApiId: stack.resolve(mcp.httpApi.apiId),
+    Stage: "$default",
+    ApiMappingKey: Match.absent(),
+  });
+  template.hasResourceProperties("AWS::ApiGatewayV2::Api", { DisableExecuteApiEndpoint: true });
+  template.hasResourceProperties("AWS::ApiGateway::DomainName", { DomainName: "api.nentaf.example" });
+  template.hasResourceProperties("AWS::ApiGatewayV2::DomainName", { DomainName: "mcp.nentaf.example" });
   template.resourceCountIs("AWS::Cognito::UserPool", 1);
   template.hasResourceProperties("AWS::Cognito::UserPool", {
     LambdaConfig: {
@@ -179,7 +206,7 @@ test("production image functions have isolated roles, preserved budgets and dire
     Environment: { Variables: {
       NODE_OPTIONS: "--max-old-space-size=6144",
       CHAT_SANDBOX_OBJECT_HOSTS: Match.anyValue(),
-      CHAT_SANDBOX_SQL_BRIDGE_ORIGIN: Match.stringLikeRegexp("^https://app\\."),
+      CHAT_SANDBOX_SQL_BRIDGE_ORIGIN: "https://app.example.com,https://app.nentaf.example",
     } },
   });
   template.hasResourceProperties("AWS::Lambda::Function", {
@@ -191,6 +218,8 @@ test("production image functions have isolated roles, preserved budgets and dire
     Environment: { Variables: Match.objectLike({
       OAUTH_ISSUER: "https://auth.example.com",
       OAUTH_RESOURCE: "https://mcp.example.com/mcp",
+      NENTAF_OAUTH_ISSUER: "https://auth.nentaf.example",
+      NENTAF_OAUTH_RESOURCE: "https://mcp.nentaf.example/mcp",
       DB_SECRET_ARN: stack.resolve(appDbSecret.secretArn),
       NODE_EXTRA_CA_CERTS: "/var/task/rds-global-bundle.pem",
     }) },

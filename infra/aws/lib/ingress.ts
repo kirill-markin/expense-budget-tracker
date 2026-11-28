@@ -6,6 +6,8 @@ import * as wafv2 from "aws-cdk-lib/aws-wafv2";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import * as acm from "aws-cdk-lib/aws-certificatemanager";
 import { Construct } from "constructs";
+import type { BrowserServices } from "./compute";
+import type { BrowserDomains, NentafDomains } from "./nentaf-domains";
 import {
   CHAT_SANDBOX_SQL_AUTHORIZATION_SCHEME,
   CHAT_SANDBOX_SQL_ROUTE_PATH,
@@ -25,14 +27,21 @@ export interface IngressProps {
   authDomain: string;
   adminDomain: string;
   originSharedSecret: string;
+  nentaf?: NentafDomains & BrowserServices;
 }
 
 export interface IngressResult {
   alb: elbv2.ApplicationLoadBalancer;
   accessLogsBucket: s3.Bucket;
   webTargetGroup: elbv2.ApplicationTargetGroup;
+  nentafTargetGroups: ReadonlyArray<NentafTargetGroup>;
   webAclName: string;
 }
+
+export type NentafTargetGroup = Readonly<{
+  id: "Web" | "Auth" | "Admin";
+  group: elbv2.ApplicationTargetGroup;
+}>;
 
 type ByteMatchPositionalConstraint = "EXACTLY" | "STARTS_WITH";
 
@@ -262,6 +271,7 @@ export const buildIngressWafRules = (
   appDomain: string,
   authDomain: string,
   originSharedSecret: string,
+  nentaf?: Pick<BrowserDomains, "appDomain" | "authDomain">,
 ): ReadonlyArray<wafv2.CfnWebACL.RuleProperty> => {
   // A blank or whitespace-only context value means "not configured": it must leave
   // the web ACL untouched instead of producing a live rule matching a literal that
@@ -278,65 +288,49 @@ export const buildIngressWafRules = (
   const fromTrustedZone: ReadonlyArray<wafv2.CfnWebACL.StatementProperty> =
     sharedSecret === "" ? [] : [originSharedSecretMatches(sharedSecret)];
 
-  const chatJsonRequest = postRequestToApp(appDomain, "/api/chat", "application/json");
-  const newChatJsonRequest = postRequestToApp(
-    appDomain,
-    "/api/chat/new",
-    "application/json",
-  );
-  const chatTranscriptionUploadRequest = postRequestToApp(
-    appDomain,
-    "/api/chat/transcriptions",
-    "multipart/form-data",
-  );
-  const allowedLargeBodyRequest = orStatement([
-    chatJsonRequest,
-    newChatJsonRequest,
-    chatTranscriptionUploadRequest,
-    chatSandboxSqlRequest(appDomain),
-  ]);
+  const appDomains = nentaf === undefined ? [appDomain] : [appDomain, nentaf.appDomain];
+  const authDomains = nentaf === undefined ? [authDomain] : [authDomain, nentaf.authDomain];
+  const onAuthHost = nentaf === undefined
+    ? headerIs("host", authDomain)
+    : orStatement(authDomains.map((host) => headerIs("host", host)));
+  const transcriptionRequest = (host: string): wafv2.CfnWebACL.StatementProperty =>
+    postRequestToApp(host, "/api/chat/transcriptions", "multipart/form-data");
+  const chatTranscriptionUploadRequest = nentaf === undefined
+    ? transcriptionRequest(appDomain)
+    : orStatement(appDomains.map(transcriptionRequest));
+  const allowedLargeBodyRequest = orStatement(appDomains.flatMap((host) => [
+    postRequestToApp(host, "/api/chat", "application/json"),
+    postRequestToApp(host, "/api/chat/new", "application/json"),
+    transcriptionRequest(host),
+    chatSandboxSqlRequest(host),
+  ]));
   // The only routes that accept a request body. Everything else on the ALB, such as
   // page URLs, the base-domain redirect, or a bare ALB hostname, is a probe target.
   const bodyAcceptingRouteRequest = orStatement([
-    andStatement([headerIs("host", appDomain), uriPathStartsWith("/api/")]),
-    headerIs("host", authDomain),
+    ...appDomains.map((host) => andStatement([headerIs("host", host), uriPathStartsWith("/api/")])),
+    ...authDomains.map((host) => headerIs("host", host)),
   ]);
-  const dynamicClientRegistrationJsonRequest = postRequestToAuth(
-    authDomain,
-    "/oauth/register",
-    "application/json",
-  );
-  const consentFormRequest = postRequestToAuth(
-    authDomain,
-    "/oauth/authorize",
-    "application/x-www-form-urlencoded",
-  );
-  const tokenExchangeFormRequest = postRequestToAuth(
-    authDomain,
-    "/oauth/token",
-    "application/x-www-form-urlencoded",
-  );
   // A registered loopback redirect URI is echoed by the consent form and the
   // authorization-code exchange, so those form posts share the registration exception.
-  const oauthRedirectUriBodyRequest = orStatement([
-    dynamicClientRegistrationJsonRequest,
-    consentFormRequest,
-    tokenExchangeFormRequest,
-  ]);
-  const boundedOAuthQueryRequest = orStatement([
+  const oauthRedirectUriBodyRequest = orStatement(authDomains.flatMap((host) => [
+    postRequestToAuth(host, "/oauth/register", "application/json"),
+    postRequestToAuth(host, "/oauth/authorize", "application/x-www-form-urlencoded"),
+    postRequestToAuth(host, "/oauth/token", "application/x-www-form-urlencoded"),
+  ]));
+  const boundedOAuthQueryRequest = orStatement(authDomains.flatMap((host) => [
     andStatement([
       methodIs("GET"),
-      headerIs("host", authDomain),
+      headerIs("host", host),
       uriPathIs("/oauth/authorize"),
       querySizeAtMost(MAX_OAUTH_AUTHORIZE_QUERY_BYTES),
     ]),
     andStatement([
       methodIs("GET"),
-      headerIs("host", authDomain),
+      headerIs("host", host),
       uriPathIs("/login"),
       querySizeAtMost(MAX_OAUTH_LOGIN_QUERY_BYTES),
     ]),
-  ]);
+  ]));
 
   const rules: ReadonlyArray<wafv2.CfnWebACL.RuleProperty> = [
     {
@@ -481,7 +475,7 @@ export const buildIngressWafRules = (
           },
           limit: DYNAMIC_CLIENT_REGISTRATION_RATE_LIMIT,
           scopeDownStatement: andStatement([
-            headerIs("host", authDomain),
+            onAuthHost,
             methodIs("POST"),
             uriPathIs("/oauth/register"),
             ...fromTrustedZone,
@@ -508,7 +502,7 @@ export const buildIngressWafRules = (
           },
           limit: OAUTH_TOKEN_EXCHANGE_RATE_LIMIT,
           scopeDownStatement: andStatement([
-            headerIs("host", authDomain),
+            onAuthHost,
             methodIs("POST"),
             uriPathIs("/oauth/token"),
             ...fromTrustedZone,
@@ -625,6 +619,34 @@ export function ingress(scope: Construct, props: IngressProps): IngressResult {
     }),
   });
 
+  const nentafTargetGroups: NentafTargetGroup[] = [];
+  if (props.nentaf !== undefined) {
+    const nentaf = props.nentaf;
+    const certificate = acm.Certificate.fromCertificateArn(scope, "NentafCertificate", nentaf.certificateArn);
+    httpsListener.addCertificates("NentafSniCertificate", [certificate]);
+    const routes = [
+      { id: "Web", host: nentaf.appDomain, service: nentaf.webService, port: 8080, path: "/api/live", priority: 11 },
+      { id: "Auth", host: nentaf.authDomain, service: nentaf.authService, port: 8081, path: "/health", priority: 12 },
+      { id: "Admin", host: nentaf.adminDomain, service: nentaf.adminService, port: 8080, path: "/health", priority: 16 },
+    ] as const;
+    for (const route of routes) {
+      const targetGroup = new elbv2.ApplicationTargetGroup(scope, `Nentaf${route.id}Tg`, {
+        vpc: props.vpc,
+        port: route.port,
+        protocol: elbv2.ApplicationProtocol.HTTP,
+        targetType: elbv2.TargetType.IP,
+        healthCheck: { path: route.path, interval: cdk.Duration.seconds(30) },
+      });
+      nentafTargetGroups.push({ id: route.id, group: targetGroup });
+      route.service.attachToApplicationTargetGroup(targetGroup);
+      httpsListener.addAction(`Nentaf${route.id}Route`, {
+        priority: route.priority,
+        conditions: [elbv2.ListenerCondition.hostHeaders([route.host])],
+        action: elbv2.ListenerAction.forward([targetGroup]),
+      });
+    }
+  }
+
   alb.addListener("HttpRedirect", {
     port: 80,
     open: false,
@@ -656,6 +678,7 @@ export function ingress(scope: Construct, props: IngressProps): IngressResult {
         props.appDomain,
         props.authDomain,
         props.originSharedSecret,
+        props.nentaf,
       ),
     ],
   });
@@ -666,5 +689,5 @@ export function ingress(scope: Construct, props: IngressProps): IngressResult {
     webAclArn: waf.attrArn,
   });
 
-  return { alb, accessLogsBucket, webTargetGroup, webAclName };
+  return { alb, accessLogsBucket, webTargetGroup, nentafTargetGroups, webAclName };
 }

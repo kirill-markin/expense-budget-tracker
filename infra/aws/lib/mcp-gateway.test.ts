@@ -74,6 +74,7 @@ const synthesizeMcpHttpApiDomainTemplate = (): Template => {
   );
   createMcpHttpApiCustomDomain(
     resources.stack,
+    "",
     "mcp.example.com",
     certificate,
     resources.httpApi,

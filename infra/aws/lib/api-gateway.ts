@@ -22,12 +22,14 @@ import {
   MISSING_API_KEY_MESSAGE,
   buildErrorEnvelope,
 } from "@expense-budget-tracker/agent-shared";
+import type { NentafDomains } from "./nentaf-domains";
 
 export interface ApiGatewayProps {
   authorizerFn: lambda.Function;
   sqlApiFn: lambda.Function;
   baseDomain: string;
   apiCertificateArn: string | undefined;
+  nentaf?: NentafDomains;
 }
 
 export interface ApiGatewayResult {
@@ -237,6 +239,23 @@ export function apiGateway(scope: Construct, props: ApiGatewayProps): ApiGateway
     new cdk.CfnOutput(scope, "ApiCustomDomain", {
       value: domain.domainNameAliasDomainName,
       description: "API Gateway custom domain — point Cloudflare CNAME here",
+    });
+  }
+
+  if (props.nentaf !== undefined) {
+    const certificate = cdk.aws_certificatemanager.Certificate.fromCertificateArn(
+      scope, "NentafApiCertificate", props.nentaf.apiCertificateArn,
+    );
+    const domain = new apigw.DomainName(scope, "NentafSqlApiDomain", {
+      domainName: props.nentaf.apiDomain,
+      certificate,
+      endpointType: apigw.EndpointType.REGIONAL,
+      securityPolicy: apigw.SecurityPolicy.TLS_1_2,
+    });
+    domain.addBasePathMapping(restApi, { basePath: "v1", stage: restApi.deploymentStage });
+    new cdk.CfnOutput(scope, "NentafApiCustomDomain", {
+      value: domain.domainNameAliasDomainName,
+      description: "Regional API Gateway target for the Nentaf REST hostname",
     });
   }
 

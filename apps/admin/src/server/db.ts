@@ -1,4 +1,5 @@
 import pg from "pg";
+import { parseDatabasePoolLimit } from "@expense-budget-tracker/agent-shared";
 import { getAdminConfig } from "@/server/config";
 import { log } from "@/server/logger";
 
@@ -9,19 +10,29 @@ export type RawRow = Readonly<Record<string, unknown>>;
 
 let pool: pg.Pool | undefined;
 
-const getPool = (): pg.Pool => {
-  if (pool !== undefined) return pool;
+const processPools = globalThis as typeof globalThis & { expenseTrackerAdminPool?: pg.Pool };
+
+const createPool = (max: number | undefined): pg.Pool => {
   const { database } = getAdminConfig();
-  pool = new pg.Pool({
+  const dbPool = new pg.Pool({
     connectionString: database.connectionString,
     ssl: database.ssl,
+    max,
     application_name: "expense-budget-tracker-admin",
   });
-  // Without this listener an idle connection closed by the server emits an
-  // unhandled 'error' event and Node terminates the process.
-  pool.on("error", (error: Error): void => {
+  // The server can close idle connections during maintenance or failover.
+  dbPool.on("error", (error: Error): void => {
     log({ domain: "db", action: "pool_error", error: error.message });
   });
+  return dbPool;
+};
+
+const getPool = (): pg.Pool => {
+  if (pool !== undefined) return pool;
+  const poolLimit = parseDatabasePoolLimit(process.env.DB_POOL_MAX_CONNECTIONS);
+  pool = poolLimit === undefined
+    ? createPool(poolLimit)
+    : (processPools.expenseTrackerAdminPool ??= createPool(poolLimit));
   return pool;
 };
 

@@ -10,8 +10,9 @@ import * as s3 from "aws-cdk-lib/aws-s3";
 import { Construct } from "constructs";
 import * as path from "path";
 import { CHAT_FILES_EXPIRATION_DAYS, CHAT_FILES_OBJECT_PREFIX } from "./chat-files-bucket";
+import type { BrowserDomains, NentafDomains } from "./nentaf-domains";
 
-export interface ComputeProps {
+export interface ComputeProps extends BrowserDomains {
   vpc: ec2.Vpc;
   ecsSg: ec2.SecurityGroup;
   db: rds.DatabaseInstance;
@@ -29,23 +30,25 @@ export interface ComputeProps {
   userPoolArn: string;
   userPoolClientId: string;
   localizedClientIdsJson: string;
-  appDomain: string;
-  authDomain: string;
-  adminDomain: string;
+  nentaf?: NentafDomains;
   adminEmails: string;
   demoEmailDostip: string;
   demoPasswordSecret: cdk.aws_secretsmanager.ISecret | null;
 }
 
-export interface ComputeResult {
-  cluster: ecs.Cluster;
+export interface BrowserServices {
   webService: ecs.FargateService;
   webContainer: ecs.ContainerDefinition;
-  webLogGroup: logs.LogGroup;
   authService: ecs.FargateService;
-  authLogGroup: logs.LogGroup;
   adminService: ecs.FargateService;
+}
+
+export interface ComputeResult extends BrowserServices {
+  cluster: ecs.Cluster;
+  webLogGroup: logs.LogGroup;
+  authLogGroup: logs.LogGroup;
   adminLogGroup: logs.LogGroup;
+  nentaf?: NentafDomains & BrowserServices;
   migrateTaskDef: ecs.FargateTaskDefinition;
   migrateLogGroup: logs.LogGroup;
 }
@@ -54,15 +57,6 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
   // --- ECS Cluster + Web Service ---
   // Docker images are built and pushed by CDK via fromAsset() — no manual ECR repos needed.
   // CDK uses the bootstrap ECR repo (cdk-hnb659fds-container-assets-*) for image storage.
-  const serviceDeploymentProps = {
-    circuitBreaker: { enable: true, rollback: true },
-    minHealthyPercent: 100,
-    maxHealthyPercent: 200,
-    healthCheckGracePeriod: cdk.Duration.minutes(3),
-  } satisfies Pick<
-    ecs.FargateServiceProps,
-    "circuitBreaker" | "minHealthyPercent" | "maxHealthyPercent" | "healthCheckGracePeriod"
-  >;
   const webDockerAssetExclude = [
     "**",
     "!.npmrc",
@@ -195,6 +189,156 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
     platform: Platform.LINUX_ARM64,
   });
 
+  const authImage = ecs.ContainerImage.fromAsset(path.join(__dirname, "../../.."), {
+    file: "apps/auth/Dockerfile",
+    exclude: authDockerAssetExclude,
+    ignoreMode: cdk.IgnoreMode.DOCKER,
+    platform: Platform.LINUX_ARM64,
+  });
+  const adminImage = ecs.ContainerImage.fromAsset(path.join(__dirname, "../../.."), {
+    file: "apps/admin/Dockerfile",
+    exclude: adminDockerAssetExclude,
+    ignoreMode: cdk.IgnoreMode.DOCKER,
+    platform: Platform.LINUX_ARM64,
+  });
+
+  const webLogGroup = new logs.LogGroup(scope, "WebLogGroup", {
+    logGroupName: "/expense-tracker/web",
+    retention: logs.RetentionDays.ONE_MONTH,
+    removalPolicy: cdk.RemovalPolicy.DESTROY,
+  });
+
+  const authLogGroup = new logs.LogGroup(scope, "AuthLogGroup", {
+    logGroupName: "/expense-tracker/auth",
+    retention: logs.RetentionDays.ONE_MONTH,
+    removalPolicy: cdk.RemovalPolicy.DESTROY,
+  });
+
+  const adminLogGroup = new logs.LogGroup(scope, "AdminLogGroup", {
+    logGroupName: "/expense-tracker/admin",
+    retention: logs.RetentionDays.ONE_MONTH,
+    removalPolicy: cdk.RemovalPolicy.DESTROY,
+  });
+
+  const browserResources = {
+    cluster,
+    webImage: ecs.ContainerImage.fromDockerImageAsset(webDockerImageAsset),
+    authImage,
+    adminImage,
+    webLogGroup,
+    authLogGroup,
+    adminLogGroup,
+  };
+  const legacy = createBrowserServices(scope, props, {
+    appDomain: props.appDomain,
+    authDomain: props.authDomain,
+    adminDomain: props.adminDomain,
+  }, browserResources);
+  const nentaf = props.nentaf === undefined ? undefined : {
+    ...props.nentaf,
+    ...createBrowserServices(new Construct(scope, "Nentaf"), props, props.nentaf, browserResources),
+  };
+
+  // Auto-scaling: 1–3 tasks, scale on CPU. Hard cap at 3 to limit cost.
+  const scaling = legacy.webService.autoScaleTaskCount({
+    minCapacity: 1,
+    maxCapacity: 3,
+  });
+  scaling.scaleOnCpuUtilization("CpuScaling", {
+    targetUtilizationPercent: 70,
+    scaleInCooldown: cdk.Duration.minutes(10),
+    scaleOutCooldown: cdk.Duration.minutes(3),
+  });
+
+  // --- Migration Task Definition (one-off, not a service) ---
+  const migrateTaskDef = new ecs.FargateTaskDefinition(scope, "MigrateTask", {
+    cpu: 256,
+    memoryLimitMiB: 512,
+    runtimePlatform: {
+      cpuArchitecture: ecs.CpuArchitecture.ARM64,
+      operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
+    },
+  });
+
+  const migrateLogGroup = new logs.LogGroup(scope, "MigrateLogGroup", {
+    logGroupName: "/expense-tracker/migrate",
+    retention: logs.RetentionDays.ONE_MONTH,
+    removalPolicy: cdk.RemovalPolicy.DESTROY,
+  });
+
+  // Migration needs the DB owner (tracker) credentials to run DDL + create the app role.
+  migrateTaskDef.addContainer("migrate", {
+    image: ecs.ContainerImage.fromAsset(path.join(__dirname, "../../.."), {
+      file: "infra/docker/Dockerfile.migrate",
+      platform: Platform.LINUX_ARM64,
+      exclude: migrateDockerAssetExclude,
+      ignoreMode: cdk.IgnoreMode.DOCKER,
+    }),
+    environment: {
+      DB_HOST: props.db.dbInstanceEndpointAddress,
+      DB_NAME: "tracker",
+    },
+    secrets: {
+      DB_USER: ecs.Secret.fromSecretsManager(props.db.secret!, "username"),
+      DB_PASSWORD: ecs.Secret.fromSecretsManager(props.db.secret!, "password"),
+      APP_DB_PASSWORD: ecs.Secret.fromSecretsManager(props.appDbSecret, "password"),
+      AUTH_DB_PASSWORD: ecs.Secret.fromSecretsManager(props.authDbSecret, "password"),
+      WORKER_DB_PASSWORD: ecs.Secret.fromSecretsManager(props.workerDbSecret, "password"),
+      ADMIN_READER_DB_PASSWORD: ecs.Secret.fromSecretsManager(props.adminReaderDbSecret, "password"),
+      ADMIN_ANALYTICS_DB_PASSWORD: ecs.Secret.fromSecretsManager(props.adminAnalyticsDbSecret, "password"),
+    },
+    logging: ecs.LogDrivers.awsLogs({
+      logGroup: migrateLogGroup,
+      streamPrefix: "migrate",
+    }),
+  });
+
+  return {
+    cluster,
+    ...legacy,
+    nentaf,
+    webLogGroup,
+    authLogGroup,
+    adminLogGroup,
+    migrateTaskDef,
+    migrateLogGroup,
+  };
+}
+
+type BrowserResources = Readonly<{
+  cluster: ecs.Cluster;
+  webImage: ecs.ContainerImage;
+  authImage: ecs.ContainerImage;
+  adminImage: ecs.ContainerImage;
+  webLogGroup: logs.LogGroup;
+  authLogGroup: logs.LogGroup;
+  adminLogGroup: logs.LogGroup;
+}>;
+
+// The three parallel services add at most seven pool connections (including two
+// for web telemetry) at desired count or fourteen while tasks overlap.
+const NENTAF_DATABASE_POOL_LIMITS = { web: "2", auth: "2", admin: "1" } as const;
+
+const serviceDeploymentProps = {
+  circuitBreaker: { enable: true, rollback: true },
+  minHealthyPercent: 100,
+  maxHealthyPercent: 200,
+  healthCheckGracePeriod: cdk.Duration.minutes(3),
+} satisfies Pick<
+  ecs.FargateServiceProps,
+  "circuitBreaker" | "minHealthyPercent" | "maxHealthyPercent" | "healthCheckGracePeriod"
+>;
+
+function createBrowserServices(
+  scope: Construct,
+  props: ComputeProps,
+  domains: BrowserDomains & Partial<Pick<NentafDomains, "apiDomain">>,
+  resources: BrowserResources,
+): BrowserServices {
+  const { cluster, webImage, authImage, adminImage, webLogGroup, authLogGroup, adminLogGroup } = resources;
+  const poolLimits = domains.apiDomain === undefined ? undefined : NENTAF_DATABASE_POOL_LIMITS;
+  const baseDomain = domains.appDomain.slice("app.".length);
+  const cookieDomain = `.${baseDomain}`;
   const webTaskDef = new ecs.FargateTaskDefinition(scope, "WebTask", {
     cpu: 1024,
     memoryLimitMiB: 2048,
@@ -204,22 +348,16 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
     },
   });
 
-  const webLogGroup = new logs.LogGroup(scope, "WebLogGroup", {
-    logGroupName: "/expense-tracker/web",
-    retention: logs.RetentionDays.ONE_MONTH,
-    removalPolicy: cdk.RemovalPolicy.DESTROY,
-  });
-
   const webContainer = webTaskDef.addContainer("web", {
-    image: ecs.ContainerImage.fromDockerImageAsset(webDockerImageAsset),
+    image: webImage,
     portMappings: [{ containerPort: 8080 }],
     // Full list of ECS env vars is also documented in .env.example
     environment: {
       AUTH_MODE: "cognito",
       HOSTNAME: "0.0.0.0",
-      CORS_ORIGIN: `https://${props.appDomain}`,
-      AUTH_DOMAIN: props.authDomain,
-      COOKIE_DOMAIN: `.${props.appDomain.split(".").slice(1).join(".")}`,
+      CORS_ORIGIN: `https://${domains.appDomain}`,
+      AUTH_DOMAIN: domains.authDomain,
+      COOKIE_DOMAIN: cookieDomain,
       COGNITO_USER_POOL_ID: props.userPoolId,
       COGNITO_CLIENT_ID: props.userPoolClientId,
       COGNITO_LOCALIZED_CLIENT_IDS: props.localizedClientIdsJson,
@@ -227,6 +365,7 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
       DB_HOST: props.db.dbInstanceEndpointAddress,
       DB_NAME: "tracker",
       DB_USER: "app",
+      ...(poolLimits === undefined ? {} : { DB_POOL_MAX_CONNECTIONS: poolLimits.web }),
       CHAT_FILES_BUCKET: props.chatFilesBucket.bucketName,
       CHAT_FILES_S3_REGION: cdk.Aws.REGION,
       // The bucket's own lifecycle rule, so the app can give an upload whose
@@ -268,7 +407,12 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
       "ecs:GetTaskProtection",
       "ecs:UpdateTaskProtection",
     ],
-    resources: ["*"],
+    resources: poolLimits === undefined ? ["*"] : [cdk.Stack.of(scope).formatArn({
+      service: "ecs",
+      resource: "task",
+      resourceName: `${cluster.clusterName}/*`,
+      arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
+    })],
   }));
 
   props.chatFilesBucket.grantReadWrite(
@@ -302,17 +446,6 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
   });
   webService.node.addDependency(webTaskDef.taskRole);
 
-  // Auto-scaling: 1–3 tasks, scale on CPU. Hard cap at 3 to limit cost.
-  const scaling = webService.autoScaleTaskCount({
-    minCapacity: 1,
-    maxCapacity: 3,
-  });
-  scaling.scaleOnCpuUtilization("CpuScaling", {
-    targetUtilizationPercent: 70,
-    scaleInCooldown: cdk.Duration.minutes(10),
-    scaleOutCooldown: cdk.Duration.minutes(3),
-  });
-
   // --- Auth Service ---
   const authTaskDef = new ecs.FargateTaskDefinition(scope, "AuthTask", {
     cpu: 256,
@@ -323,19 +456,8 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
     },
   });
 
-  const authLogGroup = new logs.LogGroup(scope, "AuthLogGroup", {
-    logGroupName: "/expense-tracker/auth",
-    retention: logs.RetentionDays.ONE_MONTH,
-    removalPolicy: cdk.RemovalPolicy.DESTROY,
-  });
-
   authTaskDef.addContainer("auth", {
-    image: ecs.ContainerImage.fromAsset(path.join(__dirname, "../../.."), {
-      file: "apps/auth/Dockerfile",
-      exclude: authDockerAssetExclude,
-      ignoreMode: cdk.IgnoreMode.DOCKER,
-      platform: Platform.LINUX_ARM64,
-    }),
+    image: authImage,
     portMappings: [{ containerPort: 8081 }],
     environment: {
       PORT: "8081",
@@ -345,13 +467,15 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
       COGNITO_LOCALIZED_EMAIL_ENABLED: "true",
       COGNITO_USER_POOL_ID: props.userPoolId,
       COGNITO_REGION: cdk.Aws.REGION,
-      ALLOWED_REDIRECT_URIS: `https://${props.appDomain},https://${props.adminDomain}`,
-      COOKIE_DOMAIN: `.${props.appDomain.split(".").slice(1).join(".")}`,
-      OAUTH_ISSUER: `https://${props.authDomain}`,
-      OAUTH_RESOURCE: `https://mcp.${props.appDomain.split(".").slice(1).join(".")}/mcp`,
+      ALLOWED_REDIRECT_URIS: `https://${domains.appDomain},https://${domains.adminDomain}`,
+      COOKIE_DOMAIN: cookieDomain,
+      OAUTH_ISSUER: `https://${domains.authDomain}`,
+      OAUTH_RESOURCE: `https://mcp.${baseDomain}/mcp`,
+      ...(domains.apiDomain === undefined ? {} : { PUBLIC_API_BASE_URL: `https://${domains.apiDomain}/v1` }),
       DB_HOST: props.db.dbInstanceEndpointAddress,
       DB_NAME: "tracker",
       DB_USER: "auth_service",
+      ...(poolLimits === undefined ? {} : { DB_POOL_MAX_CONNECTIONS: poolLimits.auth }),
       NODE_EXTRA_CA_CERTS: "/app/rds-global-bundle.pem",
       ...(props.demoEmailDostip !== "" ? { DEMO_EMAIL_DOSTIP: props.demoEmailDostip } : {}),
     },
@@ -402,26 +526,15 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
     },
   });
 
-  const adminLogGroup = new logs.LogGroup(scope, "AdminLogGroup", {
-    logGroupName: "/expense-tracker/admin",
-    retention: logs.RetentionDays.ONE_MONTH,
-    removalPolicy: cdk.RemovalPolicy.DESTROY,
-  });
-
   // Environment parsed by apps/admin/src/server/config.ts.
   adminTaskDef.addContainer("admin", {
-    image: ecs.ContainerImage.fromAsset(path.join(__dirname, "../../.."), {
-      file: "apps/admin/Dockerfile",
-      exclude: adminDockerAssetExclude,
-      ignoreMode: cdk.IgnoreMode.DOCKER,
-      platform: Platform.LINUX_ARM64,
-    }),
+    image: adminImage,
     portMappings: [{ containerPort: 8080 }],
     environment: {
       ADMIN_AUTH_MODE: "cognito",
-      ADMIN_ORIGIN: `https://${props.adminDomain}`,
-      AUTH_DOMAIN: props.authDomain,
-      COOKIE_DOMAIN: `.${props.appDomain.split(".").slice(1).join(".")}`,
+      ADMIN_ORIGIN: `https://${domains.adminDomain}`,
+      AUTH_DOMAIN: domains.authDomain,
+      COOKIE_DOMAIN: cookieDomain,
       COGNITO_REGION: cdk.Aws.REGION,
       COGNITO_USER_POOL_ID: props.userPoolId,
       COGNITO_CLIENT_ID: props.userPoolClientId,
@@ -432,6 +545,7 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
       DB_HOST: props.db.dbInstanceEndpointAddress,
       DB_NAME: "tracker",
       DB_USER: "admin_analytics",
+      ...(poolLimits === undefined ? {} : { DB_POOL_MAX_CONNECTIONS: poolLimits.admin }),
       NODE_EXTRA_CA_CERTS: "/app/rds-global-bundle.pem",
     },
     secrets: {
@@ -460,59 +574,5 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
     ...serviceDeploymentProps,
   });
 
-  // --- Migration Task Definition (one-off, not a service) ---
-  const migrateTaskDef = new ecs.FargateTaskDefinition(scope, "MigrateTask", {
-    cpu: 256,
-    memoryLimitMiB: 512,
-    runtimePlatform: {
-      cpuArchitecture: ecs.CpuArchitecture.ARM64,
-      operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
-    },
-  });
-
-  const migrateLogGroup = new logs.LogGroup(scope, "MigrateLogGroup", {
-    logGroupName: "/expense-tracker/migrate",
-    retention: logs.RetentionDays.ONE_MONTH,
-    removalPolicy: cdk.RemovalPolicy.DESTROY,
-  });
-
-  // Migration needs the DB owner (tracker) credentials to run DDL + create the app role.
-  migrateTaskDef.addContainer("migrate", {
-    image: ecs.ContainerImage.fromAsset(path.join(__dirname, "../../.."), {
-      file: "infra/docker/Dockerfile.migrate",
-      platform: Platform.LINUX_ARM64,
-      exclude: migrateDockerAssetExclude,
-      ignoreMode: cdk.IgnoreMode.DOCKER,
-    }),
-    environment: {
-      DB_HOST: props.db.dbInstanceEndpointAddress,
-      DB_NAME: "tracker",
-    },
-    secrets: {
-      DB_USER: ecs.Secret.fromSecretsManager(props.db.secret!, "username"),
-      DB_PASSWORD: ecs.Secret.fromSecretsManager(props.db.secret!, "password"),
-      APP_DB_PASSWORD: ecs.Secret.fromSecretsManager(props.appDbSecret, "password"),
-      AUTH_DB_PASSWORD: ecs.Secret.fromSecretsManager(props.authDbSecret, "password"),
-      WORKER_DB_PASSWORD: ecs.Secret.fromSecretsManager(props.workerDbSecret, "password"),
-      ADMIN_READER_DB_PASSWORD: ecs.Secret.fromSecretsManager(props.adminReaderDbSecret, "password"),
-      ADMIN_ANALYTICS_DB_PASSWORD: ecs.Secret.fromSecretsManager(props.adminAnalyticsDbSecret, "password"),
-    },
-    logging: ecs.LogDrivers.awsLogs({
-      logGroup: migrateLogGroup,
-      streamPrefix: "migrate",
-    }),
-  });
-
-  return {
-    cluster,
-    webService,
-    webContainer,
-    webLogGroup,
-    authService,
-    authLogGroup,
-    adminService,
-    adminLogGroup,
-    migrateTaskDef,
-    migrateLogGroup,
-  };
+  return { webService, webContainer, authService, adminService };
 }

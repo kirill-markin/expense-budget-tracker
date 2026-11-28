@@ -17,6 +17,7 @@ import { ciCd } from "./ci-cd";
 import { backupPlan } from "./backup";
 import { outputs } from "./outputs";
 import { lambdaImageCandidates, lambdaImageCode } from "./lambda-image-candidates";
+import { readNentafDomains } from "./nentaf-domains";
 
 function getOptionalContextValue(stack: cdk.Stack, key: string): string | undefined {
   const value = stack.node.tryGetContext(key);
@@ -41,6 +42,7 @@ export class ExpenseBudgetTrackerStack extends cdk.Stack {
     const mcpCertificateArn = getOptionalContextValue(this, "mcpCertificateArn");
     const demoEmailDostip = this.node.tryGetContext("demoEmailDostip") as string | undefined ?? "";
     const originSharedSecret = this.node.tryGetContext("originSharedSecret") as string | undefined ?? "";
+    const nentaf = readNentafDomains(this, baseDomain, originSharedSecret);
     const resendApiKeySecretArn = getOptionalContextValue(this, "resendApiKeySecretArn");
     const resendSenderEmail = getOptionalContextValue(this, "resendSenderEmail");
     const natAmiId = this.node.tryGetContext("natAmiId") as string;
@@ -61,7 +63,9 @@ export class ExpenseBudgetTrackerStack extends cdk.Stack {
     const net = networking(this, { natAmiId });
     const dbResult = database(this, { vpc: net.vpc, dbSg: net.dbSg });
     const sec = secrets(this);
-    const chatFiles = chatFilesBucket(this, { appDomain });
+    const chatFiles = chatFilesBucket(this, {
+      appOrigins: [appDomain, ...(nentaf === undefined ? [] : [nentaf.appDomain])].map((host) => `https://${host}`),
+    });
     if (resendApiKeySecretArn === undefined) {
       throw new Error("resendApiKeySecretArn is required for Cognito email delivery");
     }
@@ -81,6 +85,7 @@ export class ExpenseBudgetTrackerStack extends cdk.Stack {
       resendApiKeySecretArn,
       resendSenderEmail,
       baseDomain,
+      nentaf,
     }, lambdaImageCode);
     const authResult = auth(this, {
       preSignUpFn: images.signup,
@@ -108,6 +113,7 @@ export class ExpenseBudgetTrackerStack extends cdk.Stack {
       appDomain,
       authDomain,
       adminDomain,
+      nentaf,
       adminEmails,
       demoEmailDostip,
       demoPasswordSecret: demoEmailDostip !== "" ? sec.demoPasswordSecret : null,
@@ -124,6 +130,7 @@ export class ExpenseBudgetTrackerStack extends cdk.Stack {
       authDomain,
       adminDomain,
       originSharedSecret,
+      nentaf: comp.nentaf,
     });
 
     const fx = fxFetcher(this, {
@@ -134,16 +141,19 @@ export class ExpenseBudgetTrackerStack extends cdk.Stack {
       sqlApiFn: images.api,
       baseDomain,
       apiCertificateArn,
+      nentaf,
     });
     const mcp = mcpGateway(this, {
       mcpFn: images.mcp,
       baseDomain,
       mcpCertificateArn,
+      nentaf,
     });
     const mon = monitoring(this, {
       alertEmail,
       alb: ing.alb,
       webTargetGroup: ing.webTargetGroup,
+      nentafTargetGroups: ing.nentafTargetGroups,
       webLogGroup: comp.webLogGroup,
       authLogGroup: comp.authLogGroup,
       webAclName: ing.webAclName,

@@ -16,7 +16,7 @@ import {
   type AuthenticatedMcpAccessToken,
 } from "./mcp/auth.js";
 import { getReadOnlyTransactionDeadlineError } from "./dbDeadline.js";
-import { getMcpRuntimeConfig, type McpRuntimeConfig } from "./mcp/config.js";
+import { getMcpRuntimeConfig, getNentafMcpRuntimeConfig, type McpRuntimeConfig } from "./mcp/config.js";
 import { MCP_MAX_REQUEST_BODY_BYTES } from "./mcp/limits.js";
 import {
   buildBearerChallenge,
@@ -38,6 +38,7 @@ export type McpHandlerDependencies = Readonly<{
   authenticateMcpAccessToken: typeof authenticateMcpAccessToken;
   createMcpServer: typeof createMcpServer;
   getMcpRuntimeConfig: typeof getMcpRuntimeConfig;
+  getNentafMcpRuntimeConfig: typeof getNentafMcpRuntimeConfig;
   log: typeof log;
   now: () => number;
 }>;
@@ -50,6 +51,7 @@ const defaultDependencies: McpHandlerDependencies = {
   authenticateMcpAccessToken,
   createMcpServer,
   getMcpRuntimeConfig,
+  getNentafMcpRuntimeConfig,
   log,
   now: Date.now,
 };
@@ -74,17 +76,17 @@ const buildBearerChallengeResponse = (
   { "WWW-Authenticate": buildBearerChallenge(config) },
 );
 
-const validateCanonicalRequestSource = (
-  request: Request,
+const isCanonicalRequestSource = (
+  host: string | undefined | null,
+  origin: string | undefined | null,
   config: McpRuntimeConfig,
-): boolean => {
-  const host = request.headers.get("host");
-  if (host === null || host.toLowerCase() !== config.canonicalHost.toLowerCase()) {
-    return false;
-  }
-  const origin = request.headers.get("origin");
-  return origin === null || origin === config.resourceOrigin;
-};
+): boolean => host?.toLowerCase() === config.canonicalHost.toLowerCase()
+  && (origin == null || origin === config.resourceOrigin);
+
+const INVALID_REQUEST_SOURCE = {
+  error: "invalid_request_source",
+  error_description: "The request Host or Origin is not allowed for this MCP resource.",
+} as const;
 
 const buildHttpApiV2RequestUrl = (event: APIGatewayProxyEventV2): string => {
   if (event.version !== "2.0") {
@@ -204,17 +206,16 @@ const buildMcpRoutes = (
   };
   app.get("/.well-known/oauth-protected-resource/mcp", protectedResourceMetadata);
 
+  app.use("/mcp", async (context, next) => {
+    await next();
+    context.header("Cache-Control", "no-store");
+  });
+
   app.on(["GET", "POST"], "/mcp", async (context): Promise<Response> => {
     const deadline = createRequestDeadline();
     const config = dependencies.getMcpRuntimeConfig();
-    if (!validateCanonicalRequestSource(context.req.raw, config)) {
-      return context.json(
-        {
-          error: "invalid_request_source",
-          error_description: "The request Host or Origin is not allowed for this MCP resource.",
-        },
-        403,
-      );
+    if (!isCanonicalRequestSource(context.req.header("host"), context.req.header("origin"), config)) {
+      return context.json(INVALID_REQUEST_SOURCE, 403);
     }
 
     const token = extractBearerAccessToken(context.req.header("authorization"));
@@ -316,8 +317,24 @@ export const createMcpHandler = (
 ): McpHttpApiV2Handler =>
   async (event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> => {
     const deadline = createSqlExecutionDeadline(MCP_SQL_STATEMENT_TIMEOUT_MS, dependencies.now);
+    const primary = dependencies.getMcpRuntimeConfig();
+    const domain = event.requestContext.domainName;
+    const config = domain === primary.canonicalHost ? primary : dependencies.getNentafMcpRuntimeConfig();
+    if (
+      config === undefined || domain !== config.canonicalHost
+      || !isCanonicalRequestSource(event.headers.host, event.headers.origin, config)
+    ) {
+      return createHttpApiV2ResultFromMcpResponse(Response.json(INVALID_REQUEST_SOURCE, {
+        status: 403,
+        headers: { "Cache-Control": "no-store" },
+      }));
+    }
+
     const request = createMcpRequestFromHttpApiV2Event(event);
-    const app = createMcpAppWithDeadlineFactory(dependencies, () => deadline);
+    const app = createMcpAppWithDeadlineFactory({
+      ...dependencies,
+      getMcpRuntimeConfig: () => config,
+    }, () => deadline);
     const response = await app.fetch(request);
     return createHttpApiV2ResultFromMcpResponse(response);
   };

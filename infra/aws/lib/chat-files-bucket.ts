@@ -18,7 +18,7 @@ export const CHAT_FILES_OBJECT_PREFIX = "sessions/";
 export const CHAT_FILES_EXPIRATION_DAYS = 90;
 
 export interface ChatFilesBucketProps {
-  appDomain: string;
+  appOrigins: ReadonlyArray<string>;
 }
 
 export interface ChatFilesBucketResult {
@@ -49,10 +49,10 @@ export function chatFilesBucket(
       { abortIncompleteMultipartUploadAfter: cdk.Duration.days(1) },
     ],
     // Browser uploads and downloads go straight to S3 with pre-signed URLs,
-    // so only the app origin may call the bucket cross-origin.
+    // so only the configured app origins may call the bucket cross-origin.
     cors: [{
       allowedMethods: [s3.HttpMethods.PUT, s3.HttpMethods.GET],
-      allowedOrigins: [`https://${props.appDomain}`],
+      allowedOrigins: [...props.appOrigins],
       allowedHeaders: ["content-type", "x-amz-checksum-sha256"],
       exposedHeaders: ["ETag"],
       maxAge: 300,
