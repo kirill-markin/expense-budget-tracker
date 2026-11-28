@@ -17,6 +17,7 @@
     "test:e2e:theme": "npm run build && playwright test --config=playwright.theme.config.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-cognito-identity-provider": "^3.1177.0",
     "@aws-sdk/client-lambda": "^3.1177.0",
     "@aws-sdk/client-s3": "^3.1177.0",
     "@aws-sdk/s3-request-presigner": "^3.1177.0",

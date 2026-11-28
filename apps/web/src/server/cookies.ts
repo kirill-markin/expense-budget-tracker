@@ -25,3 +25,8 @@ export const clearAuthCookies = (headers: Headers): void => {
     `${APP_CSRF_COOKIE_NAME}=; Path=/; Max-Age=0; Secure; SameSite=Strict`,
   );
 };
+
+export const clearAccountSessionCookies = (headers: Headers): void => {
+  clearAuthCookies(headers);
+  headers.append("Set-Cookie", "workspace=; Path=/; Max-Age=0; Secure; SameSite=Lax");
+};

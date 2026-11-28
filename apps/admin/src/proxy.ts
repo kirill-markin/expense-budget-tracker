@@ -26,6 +26,7 @@ import {
   type RefreshResult,
 } from "@/server/cognitoAuth";
 import { getAdminConfig, type AdminConfig, type CognitoAuthConfig } from "@/server/config";
+import { queryReport } from "@/server/db";
 import { ADMIN_EMAIL_HEADER } from "@/server/identity";
 import { log } from "@/server/logger";
 
@@ -166,12 +167,29 @@ const verifySession = async (
   }
 };
 
+type AccountDeletionReader = (subject: string) => Promise<boolean>;
+
+const readAccountDeletionStatus: AccountDeletionReader = async (subject) => {
+  const [deleted] = await queryReport(
+    "account_deletion_status",
+    "SELECT public.is_account_deleted($1) AS deleted",
+    [subject],
+    (row): boolean => {
+      if (typeof row.deleted !== "boolean") throw new Error("Account deletion status returned no boolean");
+      return row.deleted;
+    },
+  );
+  if (deleted === undefined) throw new Error("Account deletion status returned no row");
+  return deleted;
+};
+
 const handleCognitoRequest = async (
   config: AdminConfig,
   auth: CognitoAuthConfig,
   request: NextRequest,
   nonce: string,
   csp: string,
+  readDeletionStatus: AccountDeletionReader,
 ): Promise<NextResponse> => {
   const session = await verifySession(auth, request);
   if (!("claims" in session)) {
@@ -184,6 +202,18 @@ const handleCognitoRequest = async (
   }
 
   const email = typeof session.claims.email === "string" ? session.claims.email : null;
+  if (decision === "allowed") {
+    const subject = session.claims.sub;
+    if (typeof subject !== "string" || subject === "") {
+      return redirectToLogin(auth, config.adminOrigin, request, true, csp);
+    }
+    try {
+      if (await readDeletionStatus(subject)) return redirectToLogin(auth, config.adminOrigin, request, true, csp);
+    } catch (error) {
+      // The ECS rollout precedes the account-deletion migration.
+      if (!(error instanceof Error && "code" in error && error.code === "42883")) throw error;
+    }
+  }
   const response = decision === "allowed" && email !== null
     ? forwardAsAdmin(request, email, nonce, csp)
     : rewriteToForbidden(request, nonce, csp);
@@ -199,7 +229,9 @@ const handleCognitoRequest = async (
   return response;
 };
 
-export const proxy = async (request: NextRequest): Promise<NextResponse> => {
+export const createAdminProxy = (
+  readDeletionStatus: AccountDeletionReader,
+): ((request: NextRequest) => Promise<NextResponse>) => async (request) => {
   const config = getAdminConfig();
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
   const csp = buildCsp(nonce, config.adminOrigin);
@@ -220,8 +252,10 @@ export const proxy = async (request: NextRequest): Promise<NextResponse> => {
     return forwardAsAdmin(request, LOCAL_ADMIN_EMAIL, nonce, csp);
   }
 
-  return handleCognitoRequest(config, config.auth, request, nonce, csp);
+  return handleCognitoRequest(config, config.auth, request, nonce, csp, readDeletionStatus);
 };
+
+export const proxy = createAdminProxy(readAccountDeletionStatus);
 
 export const config = {
   matcher: ["/((?!_next/static|_next/image|health$).*)"],

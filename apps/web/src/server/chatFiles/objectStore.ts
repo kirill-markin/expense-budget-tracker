@@ -365,7 +365,7 @@ export class ChatFilesObjectStore {
    * Every key stored under one session's prefix, including an object whose
    * chat_files row was already removed or never written.
    */
-  async listSessionObjectKeys(sessionId: string): Promise<ReadonlyArray<string>> {
+  async listSessionObjectKeys(sessionId: string, abortSignal?: AbortSignal): Promise<ReadonlyArray<string>> {
     const prefix = buildSessionObjectPrefix(sessionId);
     const objectKeys: Array<string> = [];
     let continuationToken: string | undefined;
@@ -375,7 +375,7 @@ export class ChatFilesObjectStore {
         Bucket: this.bucket,
         Prefix: prefix,
         ContinuationToken: continuationToken,
-      }));
+      }), { abortSignal });
       for (const storedObject of response.Contents ?? []) {
         if (storedObject.Key === undefined) {
           throw new Error(
@@ -400,7 +400,7 @@ export class ChatFilesObjectStore {
   }
 
   /** One request, so a caller knows exactly which keys a failure left behind. */
-  async deleteObjectBatch(objectKeys: ReadonlyArray<string>): Promise<void> {
+  async deleteObjectBatch(objectKeys: ReadonlyArray<string>, abortSignal?: AbortSignal): Promise<void> {
     if (objectKeys.length === 0 || objectKeys.length > MAX_DELETE_OBJECTS_BATCH_SIZE) {
       throw new Error(
         `Object batch delete takes between 1 and ${MAX_DELETE_OBJECTS_BATCH_SIZE} keys, got ${objectKeys.length}`,
@@ -414,7 +414,7 @@ export class ChatFilesObjectStore {
         // Only the failures come back; a successful key needs no echo.
         Quiet: true,
       },
-    }));
+    }), { abortSignal });
     const failures = response.Errors ?? [];
     if (failures.length > 0) {
       const failureDetails = failures

@@ -8,7 +8,7 @@ import { createSign, generateKeyPairSync } from "node:crypto";
 import { mock, test } from "node:test";
 import { NextRequest } from "next/server";
 
-import { proxy } from "./proxy";
+import { createAdminProxy } from "./proxy";
 import { getJwtVerifier } from "./server/cognitoAuth";
 import { getAdminConfig } from "./server/config";
 import { ADMIN_EMAIL_HEADER } from "./server/identity";
@@ -69,19 +69,46 @@ const signIdToken = (sub: string, email: string): string => {
 const requestWithSession = (token: string): NextRequest =>
   new NextRequest("https://admin.example.com/users", { headers: { cookie: `session=${token}` } });
 
+const DELETED_SUBJECT = "deleted-admin-sub";
+
+const readDeletionStatus = mock.fn(async (subject: string): Promise<boolean> => subject === DELETED_SUBJECT);
+const proxy = createAdminProxy(readDeletionStatus);
+
 test("admits the exact admin email and forwards it unchanged", async () => {
   const response = await proxy(requestWithSession(signIdToken("admin-sub", ADMIN_EMAIL)));
 
   assert.equal(response.status, 200);
   assert.equal(response.headers.get(`x-middleware-request-${ADMIN_EMAIL_HEADER}`), ADMIN_EMAIL);
+  assert.deepEqual(readDeletionStatus.mock.calls.at(-1)?.arguments, ["admin-sub"]);
+});
+
+test("clears the session and redirects an allowlisted admin whose subject is deleted", async () => {
+  const response = await proxy(requestWithSession(signIdToken(DELETED_SUBJECT, ADMIN_EMAIL)));
+
+  assert.equal(response.status, 307);
+  assert.equal(response.headers.get("location"), "https://auth.example.com/login?redirect_uri=https%3A%2F%2Fadmin.example.com%2Fusers");
+  assert.equal(response.headers.get(`x-middleware-request-${ADMIN_EMAIL_HEADER}`), null);
+  assert.ok(response.headers.getSetCookie().some((cookie) => cookie.startsWith("session=;") && cookie.includes("Max-Age=0")));
+  assert.deepEqual(readDeletionStatus.mock.calls.at(-1)?.arguments, [DELETED_SUBJECT]);
+});
+
+test("fails closed when the deletion-status reader fails", async () => {
+  const error = new Error("Deletion status database unavailable");
+  const failingProxy = createAdminProxy(async (): Promise<boolean> => {
+    throw error;
+  });
+
+  await assert.rejects(failingProxy(requestWithSession(signIdToken("admin-sub", ADMIN_EMAIL))), error);
 });
 
 test("forbids a case variant of the admin email and logs the user id, not the email", async () => {
   const logMock = mock.method(console, "log", (): void => {});
+  const readsBefore = readDeletionStatus.mock.callCount();
   try {
     const response = await proxy(requestWithSession(signIdToken("variant-sub", "Admin@Example.com")));
 
     assert.equal(response.status, 403);
+    assert.equal(readDeletionStatus.mock.callCount(), readsBefore);
     const lines = logMock.mock.calls.map((call): string => String(call.arguments[0]));
     assert.deepEqual(lines.map((line: string): unknown => JSON.parse(line)), [
       { domain: "admin_auth", action: "forbidden", userId: "variant-sub", path: "/users" },

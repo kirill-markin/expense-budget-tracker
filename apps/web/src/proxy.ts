@@ -32,10 +32,17 @@ import { CARRY_LOCALE_QUERY_PARAM, LOCALE_REGISTRY } from "@expense-budget-track
 import { parseLocaleHint, readAppLocaleCookie } from "@/lib/localeCookie";
 import { getJwtVerifier, refreshTokens } from "@/server/cognitoAuth";
 import { log } from "@/server/logger";
-import { clearAuthCookies } from "@/server/cookies";
+import { clearAccountSessionCookies, clearAuthCookies } from "@/server/cookies";
 import { LOCAL_USER_EMAIL } from "@/server/users";
 import { getConfiguredAuthMode, type AuthMode } from "@/server/authMode";
 import { ACTIVE_WORKSPACE_RELOAD_MESSAGE } from "@/server/workspaceErrors";
+import {
+  ACCOUNT_DELETION_PATH,
+  ACCOUNT_DELETION_READY_HEADER,
+  ACCOUNT_DELETION_RECEIPT_PATH,
+  AUTH_TIME_HEADER,
+} from "@/lib/accountDeletion";
+import { getAccountDeletionState, type AccountDeletionState } from "@/server/accountDeletionStore";
 
 const LOCAL_USER_ID = "local";
 const LOCAL_WORKSPACE_ID = "local";
@@ -56,6 +63,7 @@ const PUBLIC_PATHS: ReadonlyArray<string> = [
   "/api/live",
   "/api/health",
   "/.well-known/agent.json",
+  ACCOUNT_DELETION_RECEIPT_PATH,
 ];
 /**
  * The route verifies its own signed capability and reads no identity header,
@@ -215,6 +223,7 @@ type VerifiedIdentity = Readonly<{
   userId: string;
   email: string;
   emailVerified: boolean;
+  authTime?: number;
 }>;
 
 const verifyAndExtractIdentity = async (jwt: string): Promise<VerifiedIdentity> => {
@@ -231,7 +240,7 @@ const verifyAndExtractIdentity = async (jwt: string): Promise<VerifiedIdentity> 
   if (typeof emailVerifiedClaim !== "boolean") {
     throw new Error("JWT payload missing boolean email_verified claim");
   }
-  return { userId: sub, email, emailVerified: emailVerifiedClaim };
+  return { userId: sub, email, emailVerified: emailVerifiedClaim, authTime: payload.auth_time };
 };
 
 const forwardWithIdentity = (
@@ -239,6 +248,7 @@ const forwardWithIdentity = (
   identity: VerifiedIdentity,
   workspaceId: string | null,
   nonce: string,
+  accountDeletionState?: AccountDeletionState,
 ): NextResponse => {
   const csp = buildCsp(nonce);
   const headers = new Headers(request.headers);
@@ -250,6 +260,10 @@ const forwardWithIdentity = (
   }
   headers.set(USER_EMAIL_HEADER, identity.email);
   headers.set(USER_EMAIL_VERIFIED_HEADER, identity.emailVerified ? "true" : "false");
+  headers.delete(AUTH_TIME_HEADER);
+  if (identity.authTime !== undefined) headers.set(AUTH_TIME_HEADER, String(identity.authTime));
+  headers.delete(ACCOUNT_DELETION_READY_HEADER);
+  if (accountDeletionState === "available") headers.set(ACCOUNT_DELETION_READY_HEADER, "true");
   headers.set(REQUEST_PATH_HEADER, request.nextUrl.pathname + request.nextUrl.search);
   headers.set("x-nonce", nonce);
   headers.set("Content-Security-Policy", csp);
@@ -267,6 +281,8 @@ const forwardWithoutIdentity = (request: NextRequest, nonce: string): NextRespon
   headers.delete(WORKSPACE_ID_HEADER);
   headers.delete(USER_EMAIL_HEADER);
   headers.delete(USER_EMAIL_VERIFIED_HEADER);
+  headers.delete(AUTH_TIME_HEADER);
+  headers.delete(ACCOUNT_DELETION_READY_HEADER);
   headers.set(REQUEST_PATH_HEADER, request.nextUrl.pathname + request.nextUrl.search);
   headers.set("x-nonce", nonce);
   headers.set("Content-Security-Policy", csp);
@@ -332,6 +348,24 @@ const handleMissingWorkspaceCookie = (
   }
 
   const response = new NextResponse(ACTIVE_WORKSPACE_RELOAD_MESSAGE, { status: 409 });
+  addSecurityHeaders(response, nonce);
+  return response;
+};
+
+const rejectDeletedAccount = (request: NextRequest, nonce: string): NextResponse => {
+  const response = request.method === "GET" || request.method === "HEAD"
+    ? NextResponse.redirect(new URL(ACCOUNT_DELETION_RECEIPT_PATH, request.url), 303)
+    : new NextResponse("Account access has ended", { status: 401 });
+  clearAccountSessionCookies(response.headers);
+  addSecurityHeaders(response, nonce);
+  return response;
+};
+
+const needsOnlyIdentity = (pathname: string): boolean =>
+  pathname === WORKSPACE_BOOTSTRAP_PATH || pathname === ACCOUNT_DELETION_PATH;
+
+const requireAccountDeletionSignIn = (nonce: string): NextResponse => {
+  const response = new NextResponse("Sign in again before deleting the account", { status: 428 });
   addSecurityHeaders(response, nonce);
   return response;
 };
@@ -409,6 +443,9 @@ export const proxy = async (request: NextRequest): Promise<NextResponse> => {
   const sessionCookie = request.cookies.get("session")?.value ?? "";
 
   if (sessionCookie === "") {
+    if (pathname === ACCOUNT_DELETION_PATH) {
+      return requireAccountDeletionSignIn(nonce);
+    }
     const redirectUrl = buildAuthRedirectUrl(request);
     const response = NextResponse.redirect(redirectUrl);
     addSecurityHeaders(response, nonce);
@@ -419,6 +456,7 @@ export const proxy = async (request: NextRequest): Promise<NextResponse> => {
   try {
     identity = await verifyAndExtractIdentity(sessionCookie);
   } catch (err) {
+    if (pathname === ACCOUNT_DELETION_PATH) return requireAccountDeletionSignIn(nonce);
     // Token expired — refresh inline instead of GET redirect
     if (err instanceof JwtExpiredError) {
       const refreshCookie = request.cookies.get("refresh")?.value ?? "";
@@ -440,24 +478,14 @@ export const proxy = async (request: NextRequest): Promise<NextResponse> => {
         return redirectToAuth(request, nonce);
       }
 
-      if (pathname === WORKSPACE_BOOTSTRAP_PATH) {
-        const response = forwardWithIdentity(request, refreshedIdentity, resolveWorkspaceId(request), nonce);
-        response.headers.append("Set-Cookie", buildCookieHeader("session", tokens.idToken, 3024000));
-        if (tokens.refreshToken !== undefined) {
-          response.headers.append("Set-Cookie", buildCookieHeader("refresh", tokens.refreshToken, 3024000));
-        }
-        const cookieDomain = process.env.COOKIE_DOMAIN ?? "";
-        const domainAttr = cookieDomain !== "" ? `; Domain=${cookieDomain}` : "";
-        response.headers.append("Set-Cookie", `logged_in=1; Path=/; Max-Age=3024000; Secure; SameSite=Lax${domainAttr}`);
-        return response;
-      }
-
+      const deletionState = await getAccountDeletionState(refreshedIdentity.userId);
+      if (deletionState === "deleted") return rejectDeletedAccount(request, nonce);
       const workspaceId = resolveWorkspaceId(request);
-      if (workspaceId === null) {
+      if (workspaceId === null && !needsOnlyIdentity(pathname)) {
         return handleMissingWorkspaceCookie(request, nonce);
       }
 
-      const response = forwardWithIdentity(request, refreshedIdentity, workspaceId, nonce);
+      const response = forwardWithIdentity(request, refreshedIdentity, workspaceId, nonce, deletionState);
       response.headers.append("Set-Cookie", buildCookieHeader("session", tokens.idToken, 3024000));
       if (tokens.refreshToken !== undefined) {
         response.headers.append("Set-Cookie", buildCookieHeader("refresh", tokens.refreshToken, 3024000));
@@ -475,16 +503,17 @@ export const proxy = async (request: NextRequest): Promise<NextResponse> => {
     return redirectToAuth(request, nonce);
   }
 
-  if (pathname === WORKSPACE_BOOTSTRAP_PATH) {
-    return forwardWithIdentity(request, identity, resolveWorkspaceId(request), nonce);
+  const deletionState = await getAccountDeletionState(identity.userId);
+  if (deletionState === "deleted" && pathname !== ACCOUNT_DELETION_PATH) {
+    return rejectDeletedAccount(request, nonce);
   }
 
   const workspaceId = resolveWorkspaceId(request);
-  if (workspaceId === null) {
+  if (workspaceId === null && !needsOnlyIdentity(pathname)) {
     return handleMissingWorkspaceCookie(request, nonce);
   }
 
-  return forwardWithIdentity(request, identity, workspaceId, nonce);
+  return forwardWithIdentity(request, identity, workspaceId, nonce, deletionState);
 };
 
 export const config = {

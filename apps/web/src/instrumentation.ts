@@ -19,6 +19,7 @@ import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { NodeSDK } from "@opentelemetry/sdk-node";
 import { BatchSpanProcessor, type SpanProcessor } from "@opentelemetry/sdk-trace";
 import { getAuthModeValidationErrors, isInsecureNoAuthAllowed } from "@/server/authMode";
+import { startAccountDeletionWorker } from "@/server/accountDeletionWorker";
 import { getDatabaseConnectionSettings } from "@/server/db/connectionSettings";
 import { log } from "@/server/logger";
 import { createOwnTracerSpanProcessor } from "@/server/telemetry/ownTracerSpanProcessor";
@@ -135,4 +136,5 @@ export const register = (): void => {
   }
 
   startTelemetry();
+  if (authMode === "cognito") startAccountDeletionWorker();
 };
