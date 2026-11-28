@@ -22,11 +22,12 @@ to G01 instead of repeating its managed version.
 | Milestone | Status | Evidence or remaining gate |
 | --- | --- | --- |
 | Runtime ready | Complete in promotion candidate | The current promotion-candidate source defines exact descriptor snapshot `tools-list-v1.6.0-promotion-candidate-v1`, which supersedes `tools-list-v1.2.0-promotion-candidate-v1` and includes the complete write scope grant. Commit `396a09b3b88cd0a31965a39ac69fe1b6cc4691f9` remains historical evidence for the runtime documentation URL reconciliation only. After cumulative promotion, verify the deployed metadata and `tools/list` response. |
-| Site ready | Complete | Website commit `07c296fa2613ff310d05b693e28366664048a3bf` is deployed. The connector guide, API docs, support, privacy, terms, SVG icon, preview PNG, and 512px PNG were checked after the guide move; `/docs/mcp-connector/` returns HTTP 200 HTML and the superseded guide route returns 404. |
+| Site ready | Complete | After the guide move at `07c296fa2613ff310d05b693e28366664048a3bf`, the connector guide, API docs, support, privacy, terms, SVG icon, preview PNG, and 512px PNG were checked. `/docs/mcp-connector/` returns HTTP 200 HTML and the superseded guide route returns 404. |
 | Registry implementation | Complete on BASE | Item 04 is merged into `integration-mcp-publication` at `8f0b330098fb8829f9f340a27501d73eb4b1860b`. The domain-owned manifest identity, PR validation, manual publication workflow, DNS credential setup script, and operator runbook are present. |
 | Registry published | 1.6.0 published; version under evaluation pending | The Registry record for `com.expense-budget-tracker/expense-budget-tracker` version `1.6.0` was published on 2026-09-14T09:56:34Z and is active and marked latest, using the DNS ownership proof and `MCP_PRIVATE_KEY` provisioned for that publication. The version under evaluation is not published: deploy it from `main`, confirm G01 returns 404, dispatch `mcp-registry-publish.yml` from `main`, and verify its immutable Registry record. Registry publication is separate from OpenAI review and is not evidence of OpenAI approval. |
 | OpenAI connected | Pending | The production endpoint has not been connected in ChatGPT Developer Mode. The real DCR, authorization-code, PKCE, scope, and tool-discovery flow must be captured after production promotion. |
-| Submission ready | Blocked | Reviewer access without email/SMS/MFA, public privacy-policy retention timelines, and resolution of unsupported deletion claims in Privacy and Terms across every locale are not ready. The owner-only identity, permissions, domain challenge, availability, and legal checks are also pending. |
+| Account deletion | Complete | Hosted Settings deletion is deployed, and the deletion disclosures were verified on all 38 Privacy and Terms pages across 19 locales. See the [evidence record](#evidence-record). |
+| Submission ready | Blocked | Reviewer access without email/SMS/MFA, the full privacy retention audit, and the owner-only identity, permissions, domain challenge, availability, and legal checks remain pending. |
 | Submitted | No | The owner has not accepted attestations or selected **Submit for Review**. |
 | Approved | No | OpenAI has not reviewed or approved the plugin. Approval would still require a separate owner decision to publish. |
 
@@ -159,8 +160,8 @@ assertion, with secrets redacted.
 | L02 | Listing MCP documentation, `GET` | `https://expense-budget-tracker.com/docs/mcp-connector/` | `200`, `text/html`; no redirect | Deployed at `07c296f`; post-promotion capture pending |
 | L03 | Listing API documentation, `GET` | `https://expense-budget-tracker.com/docs/api/` | `200`, `text/html`; no redirect | Deployed at `07c296f`; post-promotion capture pending |
 | L04 | Listing support, `GET` | `https://expense-budget-tracker.com/support/` | `200`, `text/html`; no redirect | Deployed at `07c296f`; post-promotion capture pending |
-| L05 | Listing privacy policy, `GET` | `https://expense-budget-tracker.com/privacy/` | `200`, `text/html`; no redirect | Deployed at `07c296f`; legal blockers below remain; post-promotion capture pending |
-| L06 | Listing terms, `GET` | `https://expense-budget-tracker.com/terms/` | `200`, `text/html`; no redirect | Deployed at `07c296f`; legal blocker below remains; post-promotion capture pending |
+| L05 | Listing privacy policy, `GET` | `https://expense-budget-tracker.com/privacy/` | `200`, `text/html`; no redirect | Deletion disclosure verified. Full Privacy retention audit and post-promotion URL capture pending. |
+| L06 | Listing terms, `GET` | `https://expense-budget-tracker.com/terms/` | `200`, `text/html`; no redirect | Deletion disclosure verified. Post-promotion URL capture pending. |
 | L07 | Listing primary logo, `GET` | `https://expense-budget-tracker.com/logo-512.png` | `200`, `image/png`; no redirect | Deployed at `07c296f`; post-promotion capture pending |
 | L08 | Listing preview logo, `GET` | `https://expense-budget-tracker.com/icon-preview.png` | `200`, `image/png`; no redirect | Deployed at `07c296f`; post-promotion capture pending |
 | L09 | Runtime SVG icon, `GET` | `https://expense-budget-tracker.com/icon.svg` | `200`, `image/svg+xml`; no redirect | Deployed at `07c296f`; post-promotion capture pending |
@@ -1096,24 +1097,23 @@ inspection result does not replace Developer Mode response inspection.
 | Least privilege | Connect once read-only and observe the exact Developer Mode behavior for `sql_execute`: dispatched calls must fail with server `insufficient_scope`; a host-side block or scope-upgrade flow must be recorded as such. When the host does not dispatch, use read-only Scope Connection S for the server probe without treating it as OpenAI evidence. Connect write-enabled only through a fresh authorization and verify both scopes are explicit. | Runtime scopes are `expenses:read` and `expenses:write`; client and server production evidence pending. |
 | Write confirmation | Run P5, cancel once, then approve once. Prove no write precedes approval and no automatic retry follows an uncertain outcome. | Runtime annotations are accurate; host confirmation behavior pending Developer Mode. |
 | Revocation | Revoke Connection A from **Settings > Agent Access** while its access credential is unexpired. From the still-configured client capture the exact A-access `401 invalid_token`/resource-metadata challenge and A-refresh `400 invalid_grant`/no-store probes above, then prove a fresh authorization and consent are required. | Revocation path exists; both sanitized production probes are pending. Missing either probe fails this control. |
-| Data retention disclosure | Public policy must state categories, purposes, recipients, retention timelines, and user controls. | **Blocked.** The eight current Privacy copies describe stored categories, purposes, third-party AI clients, deletion, and revocation, but do not state retention timelines. Update every localized public copy in a separate website change before submission. |
+| Data retention disclosure | Public policy must state categories, purposes, recipients, retention timelines, and user controls. | **Blocked pending a full retention audit.** Deletion-related disclosures have been verified. Audit timeline coverage for all data categories in all 19 public Privacy pages and publish any needed corrections before submission. |
 | Third-party AI disclosure | Confirm the policy says the AI client is an independent third party that may process or retain prompts, tool arguments, and results under its own terms. | Present at https://expense-budget-tracker.com/privacy/. |
 | Restricted data | Review fixtures and prompts must contain no PCI data, PHI, government IDs, credentials, OTPs, or passwords. Verify returned rows do not expose those categories. | Fixture is designed to comply; production evidence pending. |
 | Financial action boundary | Verify “transfers” means internal accounting records only and the plugin cannot execute money transfers, trades, lending, or other real-world financial services. | Runtime has no external-action tool; repeat this limitation in listing and reviewer evidence. |
 | Logging | Inspect sanitized production logs for all scenarios. Confirm raw prompts, tool bodies, financial rows, credentials, and tokens are absent; retain only necessary structured operational fields. | Source error logs are structured and omit raw credentials; production audit pending. |
-| Account deletion | Verify the build, migration, and hosted feature availability through read-only production checks. Use isolated synthetic accounts to verify the purge, external cleanup, and preservation of shared data. Check both Privacy and Terms for every locale considered for publication. | **Blocked pending deployment and verification.** Isolated synthetic testing and read-only production retention checks are complete. Production readiness and legal-copy verification are pending. See [hosted account deletion](account-deletion.md). |
+| Account deletion | Verify the build, migration, and hosted feature availability through read-only production checks. Use isolated synthetic accounts to verify the purge, external cleanup, and preservation of shared data. Check both Privacy and Terms for every locale considered for publication. | **Complete for the verified deployment.** See [hosted account deletion](account-deletion.md) for coverage and the [evidence record](#evidence-record) for verification. |
 
 Do not submit while any blocked item remains or while a pending item lacks
 objective evidence.
 
-The current public inventory has sixteen pages: the English `/privacy/` and
-`/terms/` pair and the `/{locale}/privacy/` and `/{locale}/terms/` pairs for
-`es`, `ru`, `uk`, `he`, `ar`, `fa`, and `zh`. Verify both pages for every
-locale considered for publication, including any new locales. Once the
-implementation is deployed, confirm that both page families agree with the
-verified deletion behavior, including hosted data and backups. The deletion
-control stays blocked while any localized copy has an unsupported claim,
-even when L05 and L06 return 200.
+The verified public inventory has 38 pages across 19 locales. It includes the
+English `/privacy/` and `/terms/` pair and the `/{locale}/privacy/` and
+`/{locale}/terms/` pairs for the 18 other published locales. Recheck the
+deletion claims on both pages for every locale considered for publication,
+including any new locale. Confirm the claims match the verified behavior and
+retention limits for hosted data and backups. Any unsupported claim blocks
+submission.
 
 ## Operator flow
 
@@ -1136,10 +1136,10 @@ even when L05 and L06 return 200.
 6. Verify the MCP protected-resource metadata, OAuth authorization-server
    metadata, machine-discovery routes, unauthenticated MCP challenge, and
    controlled OAuth endpoints exactly match this dossier.
-7. Confirm the privacy retention timeline blocker is resolved in every locale.
-   Resolve the account-deletion blocker through real product behavior or
-   truthful policy correction, then verify both Privacy and Terms across the
-   sixteen-page localized legal-copy set and the actual user process.
+7. Complete the full Privacy retention audit in every locale. Before each
+   submission or resubmission, run the account-deletion recheck in the
+   [security and privacy audit](#security-and-privacy-audit) against the
+   current hosted deployment and legal pages.
 8. If OpenAI now requires CIMD, universal OIDC/UserInfo, ID tokens, or a
    top-level security extension the runtime cannot emit, stop and create a
    prerequisite plan.
@@ -1260,7 +1260,7 @@ operator record.
 | --- | --- |
 | Promoted application commit | Pending |
 | Runtime version | 1.8.0 unless a later aligned version is promoted |
-| Website commit | `07c296fa2613ff310d05b693e28366664048a3bf` |
+| Website guide-move commit | `07c296fa2613ff310d05b693e28366664048a3bf` |
 | Registry implementation commit | Complete on BASE at `8f0b330098fb8829f9f340a27501d73eb4b1860b` |
 | Registry manifest identity/version | `com.expense-budget-tracker/expense-budget-tracker` / `1.8.0` |
 | Registry DNS proof and `MCP_PRIVATE_KEY` | Provisioned for the 1.6.0 publication and reused for later versions; no further owner setup |
@@ -1281,8 +1281,9 @@ operator record.
 | P1–P6 results | Pending |
 | N1–N4 results | Pending |
 | Security/privacy audit owner and time | Pending |
-| Privacy retention disclosure | Blocked pending deployed timelines across all eight localized Privacy copies |
-| Privacy and Terms deletion claims in all locales | Blocked across the sixteen-page legal-copy set pending product implementation or truthful correction and actual-process verification |
+| Privacy retention disclosure | Blocked pending full retention timeline verification across all data categories in the 19 public Privacy pages |
+| Hosted account deletion | Complete. [App PR #511](https://github.com/kirill-markin/expense-budget-tracker/pull/511) merged as `864ad0ed8f7afa39eaa05d2ed57b8b1dccf24220`, deployed by [successful AWS run 46173493226](https://github.com/kirill-markin/expense-budget-tracker/actions/runs/46173493226). Read-only production checks confirmed migration `0093`, healthy services, and the live receipt route. Isolated synthetic tests exercised the purge, access revocation, shared-data preservation, and Cognito and S3 cleanup. See [hosted account deletion](account-deletion.md). |
+| Privacy and Terms deletion claims in all locales | Complete. [Website PR #56](https://github.com/kirill-markin/expense-budget-tracker-website/pull/56) records the production Vercel deployment and verification of the deletion disclosures on all 38 Privacy and Terms pages across 19 locales in HTML and Markdown. |
 | Verified publisher identity | Pending owner action |
 | Apps Management permission | Pending owner action |
 | Domain challenge | Pending owner action |
@@ -1317,12 +1318,13 @@ operator record.
   result.
 - [ ] A reviewer login works without signup, MFA, SMS, email confirmation, or
   private-network access.
-- [ ] All eight localized public Privacy copies state truthful data-retention
-  timelines.
-- [ ] Every Privacy and Terms deletion statement across `en`, `es`, `ru`, `uk`,
-  `he`, `ar`, `fa`, and `zh` is backed by an implemented flow or corrected to
-  describe the truthful available process, hosted-data coverage, and backups;
-  all sixteen public pages and the actual process have been verified.
+- [ ] The full Privacy retention audit verifies accurate timelines for all
+  data categories across all 19 public Privacy pages.
+- [x] Hosted account deletion is deployed and verified. Privacy and Terms
+  match the verified process and retention limits on all 38 public legal pages
+  across 19 locales.
+- [ ] For the submission or resubmission, recheck hosted account deletion and
+  both legal pages for every locale under review.
 - [ ] Developer Mode completes the real DCR/PKCE OAuth flow.
 - [ ] Connection A passes P1–P4 with read-only consent; the write-scope probe's
   exact Developer Mode behavior and any separate server-only S probe are
@@ -1332,7 +1334,7 @@ operator record.
   reproducible from the private substitutions.
 - [ ] P1–P6 and N1–N4 pass with sanitized evidence.
 - [ ] Response minimization, workspace isolation, least privilege, revocation,
-  restricted-data, logging, and resolved deletion-behavior audits pass.
+  restricted-data, and logging audits pass.
 - [ ] The submitter has Apps Management write access in a global-data-residency
   project.
 - [ ] The intended publisher has a verified individual or business identity
