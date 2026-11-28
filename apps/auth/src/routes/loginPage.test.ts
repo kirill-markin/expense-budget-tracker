@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { MAX_OAUTH_LOGIN_QUERY_BYTES } from "@expense-budget-tracker/agent-shared";
+import { SUPPORTED_LOCALES } from "@expense-budget-tracker/agent-shared/locales";
 import { createLoginPageApp } from "./loginPage.js";
 import { clearBrowserSessionCookies } from "../server/oauth/session.js";
 
@@ -69,13 +70,14 @@ test("login renders supported locale and picker values without remembering a URL
 
     const html = await response.text();
     assert.match(html, /<html lang="zh-Hans" dir="ltr">/u);
-    assert.match(html, /<select id="lang-select" aria-label="Language">/u);
-    assert.doesNotMatch(html, /<input[^>]+id="lang-search"/u);
-    assert.match(html, /<option value="zh" selected>中文<\/option>/u);
-    assert.deepEqual(
-      Array.from(html.matchAll(/<option value="([^"]+)"/gu), (match) => match[1]),
-      ["en", "es", "zh", "ru", "uk", "fa", "ar", "he"],
-    );
+    assert.match(html, /<select id="lang-select" aria-label="语言">/u);
+    assert.match(html, /<label[^>]+for="lang-search">搜索语言<\/label>/u);
+    assert.match(html, /<input[^>]+id="lang-search"/u);
+    assert.match(html, /<option value="zh" selected[^>]*>简体中文 \(zh-Hans\)<\/option>/u);
+    assert.match(html, /<option value="zh-Hant"[^>]*>繁體中文 \(zh-Hant\)<\/option>/u);
+    const pickerLocales = Array.from(html.matchAll(/<option value="([^"]+)"/gu), (match) => match[1]);
+    assert.deepEqual(pickerLocales.slice(0, 3), ["en", "es", "zh"]);
+    assert.deepEqual(pickerLocales.sort(), [...SUPPORTED_LOCALES].sort());
   }
 
   const response = await app.request(`${loginPath}&lang=es-MX`, {

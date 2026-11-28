@@ -367,7 +367,7 @@ test("localized OTP rejects a response that has a session for a different challe
   });
 });
 
-test("browser OTP with English copy uses the direct challenge without metadata", async (t): Promise<void> => {
+test("browser OTP uses a direct English challenge and forwards metadata for localized copy", async (t): Promise<void> => {
   const previousRegion = process.env.COGNITO_REGION;
   process.env.COGNITO_REGION = "eu-west-1";
   t.after(() => {
@@ -375,20 +375,46 @@ test("browser OTP with English copy uses the direct challenge without metadata",
     else process.env.COGNITO_REGION = previousRegion;
   });
 
-  const requests = t.mock.method(globalThis, "fetch", async (_input: Parameters<typeof fetch>[0], options?: RequestInit) => {
-    assert.equal(new Headers(options?.headers).get("X-Amz-Target"), "AWSCognitoIdentityProviderService.InitiateAuth");
+  const requests: Array<Readonly<{ target: string | null; body: Record<string, unknown> }>> = [];
+  t.mock.method(globalThis, "fetch", async (_input: Parameters<typeof fetch>[0], options?: RequestInit) => {
+    const target = new Headers(options?.headers).get("X-Amz-Target");
     const body = options?.body;
     assert(typeof body === "string");
-    assert.deepEqual(JSON.parse(body), {
-      AuthFlow: "USER_AUTH",
-      ClientId: "test-client-id",
-      AuthParameters: { USERNAME: "existing@example.com", PREFERRED_CHALLENGE: "EMAIL_OTP" },
-    });
+    requests.push({ target, body: JSON.parse(body) as Record<string, unknown> });
+    if (requests.length === 2) return Response.json({ Session: "choice-session", AvailableChallenges: ["EMAIL_OTP"] });
     return Response.json({ ChallengeName: "EMAIL_OTP", Session: "otp-session" });
   });
 
   await withCognitoClientId(async () => {
     assert.deepEqual(await initiateBrowserEmailOtp("existing@example.com", "en"), { session: "otp-session" });
+    assert.deepEqual(await initiateBrowserEmailOtp("existing@example.com", "zh-Hant"), { session: "otp-session" });
   });
-  assert.equal(requests.mock.callCount(), 1);
+  assert.deepEqual(requests, [
+    {
+      target: "AWSCognitoIdentityProviderService.InitiateAuth",
+      body: {
+        AuthFlow: "USER_AUTH",
+        ClientId: "test-client-id",
+        AuthParameters: { USERNAME: "existing@example.com", PREFERRED_CHALLENGE: "EMAIL_OTP" },
+      },
+    },
+    {
+      target: "AWSCognitoIdentityProviderService.InitiateAuth",
+      body: {
+        AuthFlow: "USER_AUTH",
+        ClientId: "test-client-id",
+        AuthParameters: { USERNAME: "existing@example.com" },
+      },
+    },
+    {
+      target: "AWSCognitoIdentityProviderService.RespondToAuthChallenge",
+      body: {
+        ClientId: "test-client-id",
+        ChallengeName: "SELECT_CHALLENGE",
+        Session: "choice-session",
+        ChallengeResponses: { USERNAME: "existing@example.com", ANSWER: "EMAIL_OTP" },
+        ClientMetadata: { locale: "zh-Hant" },
+      },
+    },
+  ]);
 });

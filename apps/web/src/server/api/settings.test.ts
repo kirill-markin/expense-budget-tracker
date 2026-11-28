@@ -97,6 +97,14 @@ test("parseUserSettingsBody preserves the saved locale ID for Simplified Chinese
   }
 });
 
+test("parseUserSettingsBody stores the canonical locale ID for the new script and region tags", (): void => {
+  for (const [locale, expected] of [["zh-hant", "zh-Hant"], ["pt-br", "pt-BR"]]) {
+    const result = parseUserSettingsBody({ locale });
+    assert.equal(result.locale, expected);
+    assert.equal(result.hasLocale, true);
+  }
+});
+
 test("parseUserSettingsBody rejects unregistered regional preferences", (): void => {
   assert.throws(
     () => parseUserSettingsBody({ locale: "es-MX" }),

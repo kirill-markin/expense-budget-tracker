@@ -3,13 +3,24 @@ import type { SupportedLocale } from "@/lib/locale";
 import type { TranslationBundle } from "./i18nConfig";
 
 import ar from "./ar.json";
+import de from "./de.json";
 import en from "./en.json";
 import es from "./es.json";
 import fa from "./fa.json";
+import fr from "./fr.json";
 import he from "./he.json";
+import id from "./id.json";
+import it from "./it.json";
+import ja from "./ja.json";
+import ko from "./ko.json";
+import pl from "./pl.json";
+import ptBR from "./pt-br.json";
 import ru from "./ru.json";
+import tr from "./tr.json";
 import uk from "./uk.json";
+import vi from "./vi.json";
 import zh from "./zh.json";
+import zhHant from "./zh-hant.json";
 
 const bundles: Readonly<Record<SupportedLocale, TranslationBundle>> = {
   en,
@@ -20,6 +31,17 @@ const bundles: Readonly<Record<SupportedLocale, TranslationBundle>> = {
   zh,
   ar,
   he,
+  de,
+  fr,
+  id,
+  it,
+  ja,
+  ko,
+  pl,
+  "pt-BR": ptBR,
+  tr,
+  vi,
+  "zh-Hant": zhHant,
 };
 
 export const getMessages = (locale: SupportedLocale): TranslationBundle => bundles[locale];

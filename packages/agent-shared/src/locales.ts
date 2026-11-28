@@ -10,9 +10,20 @@ export const LOCALE_REGISTRY = {
   es: { tag: "es", label: "Español", direction: "ltr" },
   uk: { tag: "uk", label: "Українська", direction: "ltr" },
   fa: { tag: "fa", label: "فارسی", direction: "rtl" },
-  zh: { tag: "zh-Hans", label: "中文", direction: "ltr" },
+  zh: { tag: "zh-Hans", label: "简体中文", direction: "ltr" },
   ar: { tag: "ar", label: "العربية", direction: "rtl" },
   he: { tag: "he", label: "עברית", direction: "rtl" },
+  de: { tag: "de", label: "Deutsch", direction: "ltr" },
+  fr: { tag: "fr", label: "Français", direction: "ltr" },
+  id: { tag: "id", label: "Bahasa Indonesia", direction: "ltr" },
+  it: { tag: "it", label: "Italiano", direction: "ltr" },
+  ja: { tag: "ja", label: "日本語", direction: "ltr" },
+  ko: { tag: "ko", label: "한국어", direction: "ltr" },
+  pl: { tag: "pl", label: "Polski", direction: "ltr" },
+  "pt-BR": { tag: "pt-BR", label: "Português (Brasil)", direction: "ltr" },
+  tr: { tag: "tr", label: "Türkçe", direction: "ltr" },
+  vi: { tag: "vi", label: "Tiếng Việt", direction: "ltr" },
+  "zh-Hant": { tag: "zh-Hant", label: "繁體中文", direction: "ltr" },
 } as const satisfies Readonly<Record<string, LocaleMetadata>>;
 
 export type SupportedLocale = keyof typeof LOCALE_REGISTRY;

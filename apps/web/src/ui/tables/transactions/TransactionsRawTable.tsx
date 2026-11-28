@@ -120,8 +120,13 @@ export const TransactionsRawTable = (props: Props): ReactElement => {
       kinds: filterOptions.kinds.map((kind) => ({
         value: kind,
         label: transactionKindLabel(kind, t),
+        searchCode: kind,
       })),
-      currencies: filterOptions.currencies.map((currency) => ({ value: currency, label: currency })),
+      currencies: filterOptions.currencies.map((currency) => ({
+        value: currency,
+        label: currency,
+        searchCode: currency,
+      })),
       counterparties: [
         { value: "", label: t("txn.filterNoCounterparty") },
         ...filterOptions.counterparties.map((counterparty) => ({ value: counterparty, label: counterparty })),

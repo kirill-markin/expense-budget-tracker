@@ -149,10 +149,10 @@ test("proxy sends only supported app locale hints to Cognito using the full tag"
     assert.doesNotMatch(response.headers.getSetCookie().join("\n"), /locale_hint=/u);
 
     const invalidHint = new NextRequest("https://app.example.com/transactions?locale=es-MX", {
-      headers: { cookie: "locale=ar; app_locale=ru" },
+      headers: { cookie: "locale=ar; app_locale=pt-BR" },
     });
     const remembered = new URL((await proxy(invalidHint)).headers.get("location")!);
-    assert.equal(remembered.searchParams.get("lang"), "ru");
+    assert.equal(remembered.searchParams.get("lang"), "pt-BR");
 
     const newVisitor = new URL((await proxy(createRequest("/transactions?locale=es-MX"))).headers.get("location")!);
     assert.equal(newVisitor.searchParams.has("lang"), false);

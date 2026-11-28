@@ -208,7 +208,7 @@ const assertConfirmationPhrase = (
   translationKey: string,
   confirmationPhrase: string,
 ): void => {
-  if (confirmationPhrase !== t(locale, translationKey)) {
+  if (confirmationPhrase.normalize("NFC") !== t(locale, translationKey).normalize("NFC")) {
     throw new MonthlyCategoryShareRequestError(
       "Confirmation phrase does not match",
       SETTINGS_ERROR_CODES.confirmationPhraseMismatch,

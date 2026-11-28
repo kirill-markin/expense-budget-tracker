@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { useCellOverlayPosition } from "./useCellOverlayPosition";
 import { cn } from "@/lib/cn";
 
-import type { FilterMultiSelectOption } from "@/ui/tables/shared/filterMultiSelectOption";
+import { createFilterOptionMatcher, type FilterMultiSelectOption } from "@/ui/tables/shared/filterMultiSelectOption";
 import styles from "@/ui/tables/shared/TableUi.module.css";
 
 type Rect = Readonly<{ top: number; left: number; width: number; height: number }>;
@@ -132,6 +132,7 @@ const buildFiltered = (
   locale: string,
 ): ReadonlyArray<FilteredItem> => {
   const query = search.toLocaleLowerCase(locale);
+  const matchesQuery = createFilterOptionMatcher(search, locale);
   const items: Array<FilteredItem> = [];
 
   if (emptyLabel !== null && emptyLabel.toLocaleLowerCase(locale).includes(query)) {
@@ -139,8 +140,7 @@ const buildFiltered = (
   }
 
   for (const option of options) {
-    if (option.label.toLocaleLowerCase(locale).includes(query)
-      || option.value.toLocaleLowerCase(locale).includes(query)) {
+    if (matchesQuery(option)) {
       items.push({ key: `option:${option.value}`, ...option });
     }
   }

@@ -55,7 +55,11 @@ export const EditableKind = (props: Props): ReactElement => {
       {transactionKindLabel(entry.kind, t)}
       {open && rect !== null && (
         <CellSelectOverlay
-          options={TRANSACTION_KIND_LABEL_VALUES.map((kind) => ({ value: kind, label: transactionKindLabel(kind, t) }))}
+          options={TRANSACTION_KIND_LABEL_VALUES.map((kind) => ({
+            value: kind,
+            label: transactionKindLabel(kind, t),
+            searchCode: kind,
+          }))}
           currentValue={entry.kind}
           allowEmpty={false}
           rect={rect}
