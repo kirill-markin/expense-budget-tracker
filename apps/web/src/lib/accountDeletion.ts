@@ -1,4 +1,5 @@
 export const ACCOUNT_DELETION_PATH = "/api/account/delete";
+export const ACCOUNT_DELETION_QUERY_PARAM = "delete-account";
 export const ACCOUNT_DELETION_RECEIPT_PATH = "/account-deleted";
 export const ACCOUNT_DELETION_READY_HEADER = "x-account-deletion-ready";
 export const AUTH_TIME_HEADER = "x-auth-time";

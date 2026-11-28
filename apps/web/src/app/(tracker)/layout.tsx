@@ -1,14 +1,15 @@
-import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import { redirect, unstable_rethrow } from "next/navigation";
 
 import { readChatCookies } from "@/lib/chatCookies";
+import { CSRF_COOKIE_NAME } from "@/lib/csrf";
 import { isDemoMode } from "@/lib/demoMode";
 import { DEFAULT_USER_SETTINGS, LOCALE_REGISTRY, type SupportedLocale } from "@/lib/locale";
 import { getLowercaseCookie } from "@/lib/lowercaseCookie";
 import { getInitialLocale, getLocaleCookie, readAppLocaleCookie } from "@/lib/localeCookie";
 import { SYSTEM_THEME_INIT_SCRIPT, type ThemePreference } from "@/lib/theme";
 import { getThemeCookie } from "@/lib/themeCookie";
+import { TRACKER_HISTORY_SCRIPT } from "@/lib/trackerHistory";
 import { I18nProvider } from "@/i18n/I18nProvider";
 import { getMessages, t } from "@/i18n/serverT";
 import { buildRequestIdentity } from "@/server/db/requestIdentity";
@@ -35,21 +36,9 @@ import { Navigation } from "@/ui/Navigation";
 import { TableEditorActivationProvider } from "@/ui/tables/shared/TableEditorActivationProvider";
 import { ThemeProvider } from "@/ui/ThemeProvider";
 
-import "./globals.css";
+import "../globals.css";
 
-export const metadata: Metadata = {
-  title: "Expense Budget Tracker",
-  description: "Personal finance tracker",
-};
-
-// `interactiveWidget: "resizes-content"` makes a mobile on-screen keyboard shrink
-// the layout viewport instead of covering the chat composer, which keeps the
-// `height: 100%` shell chain correct.
-export const viewport: Viewport = {
-  width: "device-width",
-  initialScale: 1,
-  interactiveWidget: "resizes-content",
-};
+export { metadata, viewport } from "../documentMetadata";
 
 // The address is only an account hint inside the opened account menu, so a
 // request that reached the layout without the mirrored header still renders.
@@ -67,46 +56,14 @@ export default async function RootLayout(props: Readonly<{ children: React.React
   const headersList = await headers();
   const nonce = headersList.get("x-nonce") ?? undefined;
   const requestPath = headersList.get("x-request-path") ?? "";
-  const isPublicMonthlySharePage = requestPath.startsWith("/share/monthly/");
-
-  if (isPublicMonthlySharePage) {
-    const publicLocale = await getLocaleCookie();
-    const publicTheme = await getThemeCookie();
-    const publicLowercase = await getLowercaseCookie();
-
-    return (
-      <html
-        lang={LOCALE_REGISTRY[publicLocale].tag}
-        dir={LOCALE_REGISTRY[publicLocale].direction}
-        data-lowercase={String(publicLowercase)}
-        data-theme={publicTheme === "system" ? undefined : publicTheme}
-        suppressHydrationWarning
-      >
-        <head>
-          {publicTheme === "system" && (
-            <script nonce={nonce} dangerouslySetInnerHTML={{ __html: SYSTEM_THEME_INIT_SCRIPT }} />
-          )}
-        </head>
-        <body>
-          <ThemeProvider initialPreference={publicTheme} canPersist={false} canAdopt={false}>
-            <LowercaseProvider initialLowercase={publicLowercase}>
-              <I18nProvider locale={publicLocale} messages={getMessages(publicLocale)}>
-                {children}
-              </I18nProvider>
-            </LowercaseProvider>
-          </ThemeProvider>
-        </body>
-      </html>
-    );
-  }
-
   const demo = await isDemoMode();
   const { chatOpen, chatWidth } = await readChatCookies();
   const currentUserId = extractUserIdFromHeaders(headersList);
 
   // Every authenticated mode carries a real per-user identity, so the active
   // workspace must be resolved against it. AUTH_MODE=none has a single fixed one.
-  const authEnabled = process.env.AUTH_MODE !== "none";
+  const authMode = process.env.AUTH_MODE;
+  const authEnabled = authMode !== "none";
   // Demo mode serves shared sample data and AUTH_MODE=none has no real account,
   // so neither names an address worth showing.
   const accountEmail = authEnabled && !demo ? readAccountEmail(headersList) : "";
@@ -182,6 +139,13 @@ export default async function RootLayout(props: Readonly<{ children: React.React
       suppressHydrationWarning
     >
       <head>
+        {authMode === "cognito" && (
+          <script
+            nonce={nonce}
+            data-csrf-cookie={CSRF_COOKIE_NAME}
+            dangerouslySetInnerHTML={{ __html: TRACKER_HISTORY_SCRIPT }}
+          />
+        )}
         {theme === "system" && (
           <script nonce={nonce} dangerouslySetInnerHTML={{ __html: SYSTEM_THEME_INIT_SCRIPT }} />
         )}

@@ -7,7 +7,7 @@ import { ApiRouteError, createBadRequestError } from "@/server/api/errors";
 import { handleRoute } from "@/server/api/handleRoute";
 import { parseJsonBody } from "@/server/api/validation";
 import { getConfiguredAuthMode } from "@/server/authMode";
-import { clearAccountSessionCookies } from "@/server/cookies";
+import { setAccountDeletionReceiptCookies } from "@/server/cookies";
 import { withUserOnlyContext } from "@/server/db";
 import { extractUserEmailFromHeaders, extractUserId } from "@/server/userId";
 
@@ -56,7 +56,7 @@ export const POST = async (request: Request): Promise<Response> =>
       }
 
       const headers = new Headers({ "Cache-Control": "no-store" });
-      clearAccountSessionCookies(headers);
+      setAccountDeletionReceiptCookies(headers);
       return Response.json({ accepted: true }, { status: 202, headers });
     },
   );

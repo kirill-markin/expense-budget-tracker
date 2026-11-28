@@ -6,7 +6,7 @@
  */
 import { cookies } from "next/headers";
 import { revokeRefreshToken } from "@/server/cognitoAuth";
-import { clearAuthCookies } from "@/server/cookies";
+import { ACCOUNT_DELETION_RECEIPT_COOKIE, clearAccountDeletionReceiptCookie, clearAuthCookies } from "@/server/cookies";
 import { getConfiguredAuthMode } from "@/server/authMode";
 
 export const POST = async (): Promise<Response> => {
@@ -26,6 +26,9 @@ export const POST = async (): Promise<Response> => {
   headers.set("Content-Type", "application/json");
 
   clearAuthCookies(headers);
+  if (jar.has(ACCOUNT_DELETION_RECEIPT_COOKIE)) {
+    clearAccountDeletionReceiptCookie(headers);
+  }
 
   // Clear legacy ALB session cookies
   for (let i = 0; i <= 2; i++) {

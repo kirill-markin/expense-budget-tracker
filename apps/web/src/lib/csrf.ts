@@ -1,6 +1,4 @@
-"use client";
-
-const CSRF_COOKIE_NAME = "__Host-csrf";
+export const CSRF_COOKIE_NAME = "__Host-csrf";
 const CSRF_HEADER_NAME = "X-CSRF-Token";
 
 const getCookieValue = (name: string): string | null => {
@@ -12,6 +10,9 @@ const getCookieValue = (name: string): string | null => {
   }
   return null;
 };
+
+export const hasCsrfToken = (): boolean =>
+  typeof document !== "undefined" && Boolean(getCookieValue(CSRF_COOKIE_NAME));
 
 export const getCsrfToken = (): string => {
   if (typeof document === "undefined") {

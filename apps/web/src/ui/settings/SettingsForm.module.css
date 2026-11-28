@@ -125,14 +125,21 @@
   cursor: default;
 }
 
-.saveDanger {
+.save.saveDanger {
   color: var(--danger);
   border-color: var(--danger);
 }
 
-.saveDanger:hover {
-  color: var(--danger-hover);
+.save.saveDanger:not(:disabled) {
+  color: var(--on-danger);
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
+.save.saveDanger:not(:disabled):hover {
+  background: var(--danger-hover);
   border-color: var(--danger-hover);
+  opacity: 1;
 }
 
 .error {
@@ -165,6 +172,17 @@
 
 .dangerTitle {
   color: var(--danger-strong);
+}
+
+.accountDeletionSummary {
+  color: var(--danger-strong);
+  cursor: var(--cursor-pointer);
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.accountDeletionEmail {
+  overflow-wrap: anywhere;
 }
 
 .codeblock {
@@ -351,6 +369,9 @@ button.inlineLink:disabled {
   .input {
     min-inline-size: 0;
     max-inline-size: 100%;
+  }
+
+  .control > .input {
     flex: 1 1 160px;
   }
 

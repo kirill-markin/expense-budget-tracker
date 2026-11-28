@@ -5,6 +5,7 @@
 
 const AUTH_COOKIE_NAMES: ReadonlyArray<string> = ["session", "refresh"];
 const APP_CSRF_COOKIE_NAME = "__Host-csrf";
+export const ACCOUNT_DELETION_RECEIPT_COOKIE = "__Host-account-deletion-receipt";
 
 export const clearAuthCookies = (headers: Headers): void => {
   const cookieDomain = process.env.COOKIE_DOMAIN ?? "";
@@ -26,7 +27,18 @@ export const clearAuthCookies = (headers: Headers): void => {
   );
 };
 
-export const clearAccountSessionCookies = (headers: Headers): void => {
+export const clearAccountDeletionReceiptCookie = (headers: Headers): void => {
+  headers.append(
+    "Set-Cookie",
+    `${ACCOUNT_DELETION_RECEIPT_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`,
+  );
+};
+
+export const setAccountDeletionReceiptCookies = (headers: Headers): void => {
   clearAuthCookies(headers);
   headers.append("Set-Cookie", "workspace=; Path=/; Max-Age=0; Secure; SameSite=Lax");
+  headers.append(
+    "Set-Cookie",
+    `${ACCOUNT_DELETION_RECEIPT_COOKIE}=1; Path=/; Max-Age=300; HttpOnly; Secure; SameSite=Lax`,
+  );
 };
