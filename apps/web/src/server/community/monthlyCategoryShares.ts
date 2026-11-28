@@ -192,20 +192,6 @@ const getShareByWorkspace = async (queryFn: QueryFn, workspaceId: string): Promi
   return result.rows[0] as ShareRow;
 };
 
-const getLockedShareByWorkspace = async (queryFn: QueryFn, workspaceId: string): Promise<ShareRow | null> => {
-  const result = await queryFn(
-    `
-      SELECT share_id
-      FROM community.monthly_category_shares
-      WHERE workspace_id = $1
-      FOR UPDATE
-    `,
-    [workspaceId],
-  );
-  if (result.rows.length === 0) return null;
-  return getShareByWorkspace(queryFn, workspaceId);
-};
-
 const ensureShareByWorkspace = async (
   queryFn: QueryFn,
   userId: string,
@@ -482,21 +468,25 @@ export const enableMonthlyCategoryShare = async (
   appOrigin: string,
 ): Promise<MonthlyCategoryShareSettingsResponse> =>
   withUserContext(userId, workspaceId, async (queryFn) => {
-    const share = await getLockedShareByWorkspace(queryFn, workspaceId);
-    if (share === null || share.month_from === null) {
+    // Write first so the deletion guard runs before the share row is locked.
+    const result = await queryFn(
+      `
+        UPDATE community.monthly_category_shares
+        SET enabled = true, updated_at = now()
+        WHERE workspace_id = $1 AND month_from IS NOT NULL
+      `,
+      [workspaceId],
+    );
+    if (result.rowCount === 0) {
       throw new MonthlyCategoryShareRequestError("monthFrom is required before enabling public sharing");
     }
 
-    await ensureActiveToken(queryFn, share, generateMonthlyCategoryShareToken);
-    await queryFn(
-      "UPDATE community.monthly_category_shares SET enabled = true, updated_at = now() WHERE share_id = $1",
-      [share.share_id],
-    );
-    const updated = await getShareByWorkspace(queryFn, workspaceId);
-    if (updated === null) {
-      throw new Error(`Monthly category share missing after enable: shareId=${share.share_id}`);
+    const share = await getShareByWorkspace(queryFn, workspaceId);
+    if (share === null) {
+      throw new Error(`Monthly category share missing after enable: workspaceId=${workspaceId}`);
     }
-    return readResponse(queryFn, updated, appOrigin);
+    const publicToken = await ensureActiveToken(queryFn, share, generateMonthlyCategoryShareToken);
+    return readResponse(queryFn, { ...share, public_token: publicToken }, appOrigin);
   });
 
 export const disableMonthlyCategoryShare = async (
@@ -568,11 +558,7 @@ export const rotateMonthlyCategoryShareToken = async (
   appOrigin: string,
 ): Promise<MonthlyCategoryShareSettingsResponse> =>
   withUserContext(userId, workspaceId, async (queryFn) => {
-    await ensureShareByWorkspace(queryFn, userId, workspaceId);
-    const share = await getLockedShareByWorkspace(queryFn, workspaceId);
-    if (share === null) {
-      throw new Error(`Failed to lock monthly category share for token rotation: workspaceId=${workspaceId}`);
-    }
+    const share = await ensureShareByWorkspace(queryFn, userId, workspaceId);
     await queryFn(
       `
         UPDATE community.monthly_category_share_keys

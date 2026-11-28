@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 
 const databaseUrl = process.env.MIGRATION_DATABASE_URL;
@@ -31,6 +32,83 @@ const assertDeletionBlocked = async (client: pg.Client, userId: string): Promise
   await client.query("ROLLBACK TO SAVEPOINT former_member");
   await client.query("RELEASE SAVEPOINT former_member");
 };
+
+const readBackendPid = async (client: pg.Client): Promise<number> => {
+  const { rows: [row] } = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+  assert.ok(row);
+  return row.pid;
+};
+
+const waitForBlockedQueries = async (
+  observer: pg.Client,
+  waiters: ReadonlyArray<number>,
+  blocker: number,
+): Promise<void> => {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const { rows: [row] } = await observer.query<{ blocked: boolean }>(
+      "SELECT bool_and($2 = ANY(pg_blocking_pids(pid))) AS blocked FROM unnest($1::int[]) AS waiter(pid)",
+      [waiters, blocker],
+    );
+    if (row?.blocked) return;
+    await delay(10);
+  }
+  assert.fail(`Expected database sessions ${waiters.join(", ")} to wait for session ${blocker}`);
+};
+
+const beginShareTransaction = async (client: pg.Client, userId: string, workspaceId: string): Promise<void> => {
+  await client.query("BEGIN");
+  await client.query("SET LOCAL ROLE app");
+  await client.query("SELECT set_config('app.user_id', $1, true), set_config('app.workspace_id', $2, true)", [userId, workspaceId]);
+};
+
+test("terminal workspace resolution completes while OAuth consent waits for the same identity", { skip }, async (): Promise<void> => {
+  assert.ok(databaseUrl, "MIGRATION_DATABASE_URL is required");
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  const terminal = new pg.Client({ connectionString: databaseUrl, statement_timeout: 10000 });
+  const oauth = new pg.Client({ connectionString: databaseUrl, statement_timeout: 10000 });
+  await Promise.all([observer.connect(), terminal.connect(), oauth.connect()]);
+  const userId = randomUUID();
+  const email = `${userId}@example.invalid`;
+  const syncIdentity = "SELECT auth.sync_authenticated_user($1, $2)";
+  let workspaceId: string | undefined;
+  try {
+    for (const client of [terminal, oauth]) {
+      await client.query("BEGIN");
+      await client.query("SET LOCAL ROLE auth_service");
+    }
+    const [terminalPid, oauthPid] = await Promise.all([readBackendPid(terminal), readBackendPid(oauth)]);
+    await terminal.query(syncIdentity, [userId, email]);
+
+    const resolveTerminalWorkspace = async (): Promise<void> => {
+      await waitForBlockedQueries(observer, [oauthPid], terminalPid);
+      const { rows: [row] } = await terminal.query<{ workspace_id: string }>(
+        "SELECT auth.resolve_login_workspace_id($1, 'My Workspace', 'UTC') AS workspace_id",
+        [userId],
+      );
+      assert.ok(row?.workspace_id);
+      workspaceId = row.workspace_id;
+      await terminal.query("COMMIT");
+    };
+
+    await Promise.all([oauth.query(syncIdentity, [userId, email]), resolveTerminalWorkspace()]);
+    await oauth.query("COMMIT");
+    assert.deepEqual((await observer.query("SELECT workspace_id FROM public.workspace_members WHERE user_id = $1", [userId])).rows,
+      [{ workspace_id: workspaceId }]);
+  } finally {
+    await Promise.all([terminal.end(), oauth.end()]);
+    try {
+      await observer.query("DELETE FROM public.workspace_members WHERE user_id = $1", [userId]);
+      if (workspaceId !== undefined) {
+        await observer.query("DELETE FROM public.workspace_settings WHERE workspace_id = $1", [workspaceId]);
+        await observer.query("DELETE FROM public.workspaces WHERE workspace_id = $1", [workspaceId]);
+      }
+      await observer.query("DELETE FROM public.users WHERE user_id = $1", [userId]);
+    } finally {
+      await observer.end();
+    }
+  }
+});
 
 test("account deletion preserves shared records, fences old identities and leases external cleanup", { skip }, async (): Promise<void> => {
   assert.ok(databaseUrl, "MIGRATION_DATABASE_URL is required");
@@ -187,5 +265,103 @@ test("account deletion preserves shared records, fences old identities and lease
   } finally {
     await client.query("ROLLBACK");
     await client.end();
+  }
+});
+
+test("queued public share writes follow the outcome of the acting member's purge", { skip }, async (): Promise<void> => {
+  assert.ok(databaseUrl, "MIGRATION_DATABASE_URL is required");
+  const observer = new pg.Client({ connectionString: databaseUrl });
+  const purge = new pg.Client({ connectionString: databaseUrl, statement_timeout: 10000 });
+  const shareWriter = new pg.Client({ connectionString: databaseUrl, statement_timeout: 10000 });
+  const itemWriter = new pg.Client({ connectionString: databaseUrl, statement_timeout: 10000 });
+  const keyWriter = new pg.Client({ connectionString: databaseUrl, statement_timeout: 10000 });
+  const writers = [shareWriter, itemWriter, keyWriter];
+  await Promise.all([observer, purge, ...writers].map((client) => client.connect()));
+  const departing = randomUUID();
+  const remaining = randomUUID();
+  const workspaceId = randomUUID();
+  const shareId = randomUUID();
+  const publicToken = randomUUID().replaceAll("-", "");
+  const updateShare = `UPDATE community.monthly_category_shares
+    SET enabled = true, indexing_enabled = true, display_label = $2 WHERE share_id = $1`;
+  const requestPurge = async (): Promise<void> => {
+    await beginShareTransaction(purge, departing, workspaceId);
+    assert.deepEqual((await purge.query("SELECT auth.request_current_account_deletion() AS status")).rows, [{ status: "accepted" }]);
+  };
+  try {
+    await observer.query(
+      `INSERT INTO public.users (user_id, email, email_verified, cognito_status, cognito_enabled)
+       SELECT user_id, user_id || '@example.invalid', true, 'CONFIRMED', true FROM unnest($1::text[]) AS subjects(user_id)`,
+      [[departing, remaining]],
+    );
+    await observer.query("INSERT INTO public.workspaces (workspace_id, name) VALUES ($1, 'Shared')", [workspaceId]);
+    await observer.query("INSERT INTO public.workspace_members VALUES ($1, $2), ($1, $3)", [workspaceId, departing, remaining]);
+    await observer.query(
+      `INSERT INTO community.monthly_category_shares (share_id, workspace_id, created_by_user_id, month_from)
+       VALUES ($1, $2, $3, DATE '2026-01-01')`,
+      [shareId, workspaceId, remaining],
+    );
+    await observer.query(
+      `INSERT INTO community.monthly_category_share_items (share_id, direction, category, access_level)
+       VALUES ($1, 'spend', 'Groceries', 'monthly_values')`,
+      [shareId],
+    );
+    await observer.query("INSERT INTO community.monthly_category_share_keys (share_id, public_token) VALUES ($1, $2)", [shareId, publicToken]);
+    const purgePid = await readBackendPid(purge);
+    const shareWriterPid = await readBackendPid(shareWriter);
+    const writerPids = [shareWriterPid, await readBackendPid(itemWriter), await readBackendPid(keyWriter)];
+
+    await requestPurge();
+    await beginShareTransaction(shareWriter, departing, workspaceId);
+    const rollbackPurge = async (): Promise<void> => {
+      await waitForBlockedQueries(observer, [shareWriterPid], purgePid);
+      await purge.query("ROLLBACK");
+    };
+    const [allowedEdit] = await Promise.all([shareWriter.query(updateShare, [shareId, "Before purge"]), rollbackPurge()]);
+    assert.equal(allowedEdit.rowCount, 1);
+    await shareWriter.query("COMMIT");
+
+    await requestPurge();
+    for (const writer of writers) {
+      await beginShareTransaction(writer, departing, workspaceId);
+      assert.equal((await writer.query("SELECT 1 FROM community.monthly_category_shares WHERE share_id = $1", [shareId])).rowCount, 1);
+    }
+    const commitPurge = async (): Promise<void> => {
+      await waitForBlockedQueries(observer, writerPids, purgePid);
+      await purge.query("COMMIT");
+    };
+    await Promise.all([
+      assert.rejects(shareWriter.query(updateShare, [shareId, "After purge"]), { code: "55000" }),
+      assert.rejects(itemWriter.query("DELETE FROM community.monthly_category_share_items WHERE share_id = $1", [shareId]), { code: "55000" }),
+      assert.rejects(keyWriter.query("UPDATE community.monthly_category_share_keys SET revoked_at = now() WHERE share_id = $1", [shareId]), { code: "55000" }),
+      commitPurge(),
+    ]);
+    for (const writer of writers) await writer.query("ROLLBACK");
+
+    await beginShareTransaction(shareWriter, "", "");
+    assert.deepEqual((await shareWriter.query("SELECT * FROM community.read_public_monthly_category_share_metadata($1)", [publicToken])).rows,
+      [{ indexing_enabled: true }]);
+    await shareWriter.query("COMMIT");
+    await beginShareTransaction(shareWriter, remaining, workspaceId);
+    assert.deepEqual((await shareWriter.query(
+      `SELECT s.display_label, s.created_by_user_id, i.category, k.public_token
+       FROM community.monthly_category_shares AS s
+       JOIN community.monthly_category_share_items AS i USING (share_id)
+       JOIN community.monthly_category_share_keys AS k USING (share_id)
+       WHERE s.share_id = $1 AND k.revoked_at IS NULL`,
+      [shareId],
+    )).rows, [{ display_label: "Before purge", created_by_user_id: remaining, category: "Groceries", public_token: publicToken }]);
+    assert.equal((await shareWriter.query(updateShare, [shareId, "Remaining member edit"])).rowCount, 1);
+    await shareWriter.query("COMMIT");
+  } finally {
+    await Promise.all([purge, ...writers].map((client) => client.end()));
+    try {
+      await observer.query("DELETE FROM public.workspace_members WHERE workspace_id = $1", [workspaceId]);
+      await observer.query("DELETE FROM public.workspaces WHERE workspace_id = $1", [workspaceId]);
+      await observer.query("DELETE FROM public.users WHERE user_id = ANY($1)", [[departing, remaining]]);
+      await observer.query("DELETE FROM auth.account_deletions WHERE subject_hash = sha256(convert_to($1, 'UTF8'))", [departing]);
+    } finally {
+      await observer.end();
+    }
   }
 });

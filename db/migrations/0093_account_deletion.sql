@@ -122,6 +122,37 @@ CREATE TRIGGER account_deletion_guard BEFORE INSERT OR UPDATE OR DELETE ON publi
 CREATE TRIGGER account_deletion_guard BEFORE INSERT OR UPDATE OR DELETE ON public.workspace_settings
   FOR EACH STATEMENT EXECUTE FUNCTION auth.guard_workspace_write();
 
+-- Shared rows can outlive their creator. Fence mutations by the acting member.
+CREATE TRIGGER account_deletion_guard BEFORE INSERT OR UPDATE OR DELETE ON community.monthly_category_shares
+  FOR EACH STATEMENT EXECUTE FUNCTION auth.guard_workspace_write();
+CREATE TRIGGER account_deletion_guard BEFORE INSERT OR UPDATE OR DELETE ON community.monthly_category_share_items
+  FOR EACH STATEMENT EXECUTE FUNCTION auth.guard_workspace_write();
+CREATE TRIGGER account_deletion_guard BEFORE INSERT OR UPDATE OR DELETE ON community.monthly_category_share_keys
+  FOR EACH STATEMENT EXECUTE FUNCTION auth.guard_workspace_write();
+
+CREATE OR REPLACE FUNCTION auth.sync_authenticated_user(p_user_id TEXT, p_email TEXT)
+RETURNS VOID
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, public, auth, pg_temp
+AS $$
+BEGIN
+  IF p_user_id IS NULL OR p_user_id = '' THEN
+    RAISE EXCEPTION 'auth.sync_authenticated_user: p_user_id must be non-empty';
+  END IF;
+
+  IF p_email IS NULL OR p_email = '' THEN
+    RAISE EXCEPTION 'auth.sync_authenticated_user: p_email must be non-empty';
+  END IF;
+
+  -- Terminal sign-in resolves a workspace under this exclusive lock. Acquire
+  -- it before the upsert takes the shared guard lock and locks the user row.
+  PERFORM pg_advisory_xact_lock((('x' || substr(md5(p_user_id), 1, 16))::bit(64))::bigint);
+  PERFORM auth.mirror_authenticated_user(p_user_id, p_email, 'CONFIRMED');
+END;
+$$;
+
 -- These owner policies let the purge reach personal rows across workspaces,
 -- including private rows left after a membership was removed.
 DO $$
