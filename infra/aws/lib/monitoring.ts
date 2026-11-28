@@ -11,11 +11,13 @@ import * as logs from "aws-cdk-lib/aws-logs";
 import * as sns from "aws-cdk-lib/aws-sns";
 import { Construct } from "constructs";
 import { CHAT_SANDBOX_RESERVED_CONCURRENCY } from "./chat-sandbox";
+import type { NentafTargetGroup } from "./ingress";
 
 export interface MonitoringProps {
   alertEmail: string;
   alb: elbv2.ApplicationLoadBalancer;
   webTargetGroup: elbv2.ApplicationTargetGroup;
+  nentafTargetGroups?: ReadonlyArray<NentafTargetGroup>;
   webLogGroup: logs.LogGroup;
   authLogGroup: logs.LogGroup;
   webAclName: string;
@@ -68,37 +70,41 @@ export function monitoring(scope: Construct, props: MonitoringProps): Monitoring
     }),
   );
 
-  // Web target 5xx errors
-  notifyOnAlarmAndRecovery(
-    new cloudwatch.Alarm(scope, "WebTarget5xxAlarm", {
-      metric: props.webTargetGroup.metrics.httpCodeTarget(
-        elbv2.HttpCodeTarget.TARGET_5XX_COUNT,
-        {
+  const monitoredTargets = [
+    { id: "Web", label: "Web", group: props.webTargetGroup },
+    ...(props.nentafTargetGroups ?? []).map(({ id, group }) => ({
+      id: `Nentaf${id}`,
+      label: `Nentaf ${id.toLowerCase()}`,
+      group,
+    })),
+  ];
+  for (const { id, label, group } of monitoredTargets) {
+    notifyOnAlarmAndRecovery(
+      new cloudwatch.Alarm(scope, `${id}Target5xxAlarm`, {
+        metric: group.metrics.httpCodeTarget(elbv2.HttpCodeTarget.TARGET_5XX_COUNT, {
           period: cdk.Duration.minutes(5),
           statistic: "Sum",
-        },
-      ),
-      threshold: 1,
-      evaluationPeriods: 1,
-      alarmDescription: "Web target returned server errors",
-      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-    }),
-  );
-
-  // Web target health
-  notifyOnAlarmAndRecovery(
-    new cloudwatch.Alarm(scope, "WebTargetHealthAlarm", {
-      metric: props.webTargetGroup.metrics.healthyHostCount({
-        period: cdk.Duration.minutes(1),
-        statistic: "Minimum",
+        }),
+        threshold: 1,
+        evaluationPeriods: 1,
+        alarmDescription: `${label} target returned server errors`,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
       }),
-      threshold: 1,
-      comparisonOperator: cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
-      evaluationPeriods: 2,
-      alarmDescription: "Web target group had no healthy hosts for 2 minutes",
-      treatMissingData: cloudwatch.TreatMissingData.BREACHING,
-    }),
-  );
+    );
+    notifyOnAlarmAndRecovery(
+      new cloudwatch.Alarm(scope, `${id}TargetHealthAlarm`, {
+        metric: group.metrics.healthyHostCount({
+          period: cdk.Duration.minutes(1),
+          statistic: "Minimum",
+        }),
+        threshold: 1,
+        comparisonOperator: cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
+        evaluationPeriods: 2,
+        alarmDescription: `${label} target group had no healthy hosts for 2 minutes`,
+        treatMissingData: cloudwatch.TreatMissingData.BREACHING,
+      }),
+    );
+  }
 
   // WAF blocks by the request body size re-block rule
   new cloudwatch.Alarm(scope, "WafSizeBodyBlockedAlarm", {

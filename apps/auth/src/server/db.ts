@@ -5,6 +5,7 @@
  * schema and narrow helper functions. It must not reuse the main app role.
  */
 import pg from "pg";
+import { parseDatabasePoolLimit } from "@expense-budget-tracker/agent-shared";
 import { log } from "./logger.js";
 
 const getConnectionString = (): string => {
@@ -36,6 +37,7 @@ export const getPool = (): pg.Pool => {
   pool = new pg.Pool({
     connectionString: getConnectionString(),
     ssl: useSsl ? true : false,
+    max: parseDatabasePoolLimit(process.env.DB_POOL_MAX_CONNECTIONS),
   });
   // The server can close a pooled connection while it is idle (RDS maintenance,
   // restart, failover). Without this listener the pool emits an unhandled

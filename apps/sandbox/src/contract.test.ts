@@ -103,8 +103,6 @@ test("the SQL bridge is optional, kept when sent, and must be an http(s) URL", (
   });
 });
 
-// The bridge URL is sent from the Lambda like a pre-signed URL, so it gets the
-// same gate: one deployment-configured origin, matched exactly.
 test("a SQL bridge outside the configured web app origin is refused", (): void => {
   withBridgeOrigin(BRIDGE_ORIGIN, () => {
     for (const url of [
@@ -116,8 +114,28 @@ test("a SQL bridge outside the configured web app origin is refused", (): void =
     ]) {
       assert.throws(
         () => parseChatSandboxBashRequest(request({ sqlBridge: bridge(url) })),
-        /is not the web app origin in CHAT_SANDBOX_SQL_BRIDGE_ORIGIN/,
+        /is not an allowed web app origin in CHAT_SANDBOX_SQL_BRIDGE_ORIGIN/,
         url,
+      );
+    }
+  });
+});
+
+test("a SQL bridge accepts either configured app origin", (): void => {
+  const nentafOrigin = "https://app.nentaf.example";
+  withBridgeOrigin(`${BRIDGE_ORIGIN}, ${nentafOrigin}`, () => {
+    for (const origin of [BRIDGE_ORIGIN, nentafOrigin]) {
+      const sqlBridge = bridge(`${origin}/api/chat/sandbox/sql`);
+      assert.deepEqual(parseChatSandboxBashRequest(request({ sqlBridge })).sqlBridge, sqlBridge);
+    }
+    for (const url of [
+      "https://auth.nentaf.example/api/chat/sandbox/sql",
+      "https://app.nentaf.example.other.example/api/chat/sandbox/sql",
+      "https://app.nentaf.example:8443/api/chat/sandbox/sql",
+    ]) {
+      assert.throws(
+        () => parseChatSandboxBashRequest(request({ sqlBridge: bridge(url) })),
+        /is not an allowed web app origin/,
       );
     }
   });
@@ -129,7 +147,7 @@ test("a local http origin admits a SQL bridge on exactly that origin", (): void 
     assert.deepEqual(parseChatSandboxBashRequest(request({ sqlBridge: bridge(url) })).sqlBridge, bridge(url));
     assert.throws(
       () => parseChatSandboxBashRequest(request({ sqlBridge: bridge("http://127.0.0.1:9001/x") })),
-      /is not the web app origin/,
+      /is not an allowed web app origin/,
     );
   });
 });
@@ -144,11 +162,14 @@ test("a SQL bridge without a configured origin is refused, a request without one
       );
     });
   }
-  for (const origin of ["app.example", "https://app.example/api", "ftp://app.example"]) {
+  for (const origin of [
+    "app.example", "https://app.example/api", "ftp://app.example",
+    `${BRIDGE_ORIGIN},https://*.example`, `${BRIDGE_ORIGIN},`,
+  ]) {
     withBridgeOrigin(origin, () => {
       assert.throws(
         () => parseChatSandboxBashRequest(request({ sqlBridge: bridge(`${BRIDGE_ORIGIN}/api/chat/sandbox/sql`) })),
-        new RegExp(`${SANDBOX_SQL_BRIDGE_ORIGIN_ENV_VAR} is '`),
+        new RegExp(`${SANDBOX_SQL_BRIDGE_ORIGIN_ENV_VAR} lists '`),
         origin,
       );
     });

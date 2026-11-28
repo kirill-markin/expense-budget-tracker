@@ -35,11 +35,12 @@ export const handler = async (_event, context) => {
       break;
     }
     case "mcp": {
+      const domainName = new URL(process.env.OAUTH_RESOURCE).host;
       const result = await entry.handler({
         version: "2.0", rawPath: "/.well-known/oauth-protected-resource/mcp", rawQueryString: "",
         routeKey: "GET /.well-known/oauth-protected-resource/mcp",
-        headers: { host: new URL(process.env.OAUTH_RESOURCE).host }, isBase64Encoded: false,
-        requestContext: { http: { method: "GET", path: "/.well-known/oauth-protected-resource/mcp" } },
+        headers: { host: domainName }, isBase64Encoded: false,
+        requestContext: { domainName, http: { method: "GET", path: "/.well-known/oauth-protected-resource/mcp" } },
       });
       assert.equal(result.statusCode, 200);
       assert.equal(JSON.parse(result.body).resource, process.env.OAUTH_RESOURCE);

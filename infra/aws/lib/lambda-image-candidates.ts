@@ -11,6 +11,7 @@ import { Platform } from "aws-cdk-lib/aws-ecr-assets";
 import { Construct } from "constructs";
 import { CHAT_SANDBOX_RESERVED_CONCURRENCY } from "./chat-sandbox";
 import { MCP_CAPACITY_BUDGET, MCP_TIMEOUT_BUDGET } from "./mcp-gateway";
+import type { NentafDomains } from "./nentaf-domains";
 
 const LAMBDA_NODE_IMAGE_BASES: Readonly<Record<"amd64" | "arm64", string>> = JSON.parse(
   readFileSync(path.join(__dirname, "../lambda-images/bases.json"), "utf8"),
@@ -55,6 +56,7 @@ export interface LambdaImageCandidatesProps {
   resendApiKeySecretArn: string;
   resendSenderEmail: string;
   baseDomain: string;
+  nentaf?: NentafDomains;
 }
 
 export const lambdaImageCandidates = (
@@ -119,6 +121,10 @@ export const lambdaImageCandidates = (
       DB_SECRET_ARN: props.appDbSecret.secretArn,
       OAUTH_ISSUER: `https://auth.${props.baseDomain}`,
       OAUTH_RESOURCE: `https://mcp.${props.baseDomain}/mcp`,
+      ...(props.nentaf === undefined ? {} : {
+        NENTAF_OAUTH_ISSUER: `https://${props.nentaf.authDomain}`,
+        NENTAF_OAUTH_RESOURCE: `https://${props.nentaf.mcpDomain}/mcp`,
+      }),
     },
   });
   for (const fn of [authorizer, api, mcp]) props.appDbSecret.grantRead(fn);
@@ -139,8 +145,10 @@ export const lambdaImageCandidates = (
     environment: {
       NODE_OPTIONS: "--max-old-space-size=6144",
       CHAT_SANDBOX_OBJECT_HOSTS: props.chatFilesBucket.bucketRegionalDomainName,
-      // The web app's origin, the one place a command's SQL may be sent.
-      CHAT_SANDBOX_SQL_BRIDGE_ORIGIN: `https://app.${props.baseDomain}`,
+      CHAT_SANDBOX_SQL_BRIDGE_ORIGIN: [
+        `app.${props.baseDomain}`,
+        ...(props.nentaf === undefined ? [] : [props.nentaf.appDomain]),
+      ].map((host) => `https://${host}`).join(","),
     },
   });
   const signup = create("signup", {

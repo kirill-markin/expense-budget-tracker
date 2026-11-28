@@ -21,21 +21,21 @@ const parseAbsoluteUrl = (value: string, variableName: string): URL => {
   }
 };
 
-export const getMcpRuntimeConfig = (): McpRuntimeConfig => {
-  const issuer = process.env.OAUTH_ISSUER ?? "";
-  const resource = process.env.OAUTH_RESOURCE ?? "";
+const readMcpRuntimeConfig = (issuerKey: string, resourceKey: string): McpRuntimeConfig => {
+  const issuer = process.env[issuerKey] ?? "";
+  const resource = process.env[resourceKey] ?? "";
   if (issuer === "" || resource === "") {
-    throw new Error("MCP runtime is not configured: OAUTH_ISSUER and OAUTH_RESOURCE are required");
+    throw new Error(`MCP runtime is not configured: ${issuerKey} and ${resourceKey} are required`);
   }
 
-  const issuerUrl = parseAbsoluteUrl(issuer, "OAUTH_ISSUER");
-  const resourceUrl = parseAbsoluteUrl(resource, "OAUTH_RESOURCE");
+  const issuerUrl = parseAbsoluteUrl(issuer, issuerKey);
+  const resourceUrl = parseAbsoluteUrl(resource, resourceKey);
   if (
     issuer !== issuerUrl.origin
     || issuerUrl.username !== ""
     || issuerUrl.password !== ""
   ) {
-    throw new Error("MCP runtime is misconfigured: OAUTH_ISSUER must be an origin URL");
+    throw new Error(`MCP runtime is misconfigured: ${issuerKey} must be an origin URL`);
   }
   if (
     resource !== `${resourceUrl.origin}/mcp`
@@ -45,7 +45,7 @@ export const getMcpRuntimeConfig = (): McpRuntimeConfig => {
     || resourceUrl.username !== ""
     || resourceUrl.password !== ""
   ) {
-    throw new Error("MCP runtime is misconfigured: OAUTH_RESOURCE must be an absolute /mcp URL");
+    throw new Error(`MCP runtime is misconfigured: ${resourceKey} must be an absolute /mcp URL`);
   }
 
   return {
@@ -56,3 +56,11 @@ export const getMcpRuntimeConfig = (): McpRuntimeConfig => {
     protectedResourceMetadataUrl: `${resourceUrl.origin}/.well-known/oauth-protected-resource/mcp`,
   };
 };
+
+export const getMcpRuntimeConfig = (): McpRuntimeConfig =>
+  readMcpRuntimeConfig("OAUTH_ISSUER", "OAUTH_RESOURCE");
+
+export const getNentafMcpRuntimeConfig = (): McpRuntimeConfig | undefined =>
+  process.env.NENTAF_OAUTH_ISSUER === undefined && process.env.NENTAF_OAUTH_RESOURCE === undefined
+    ? undefined
+    : readMcpRuntimeConfig("NENTAF_OAUTH_ISSUER", "NENTAF_OAUTH_RESOURCE");

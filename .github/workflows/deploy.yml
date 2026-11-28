@@ -30,6 +30,11 @@ on:
       - '.github/workflows/deploy.yml'
       - '.github/workflows/lambda-images.yml'
   workflow_dispatch:
+    inputs:
+      smoke_nentaf:
+        description: Also smoke-test Nentaf after its authenticated Cloudflare routes are live
+        type: boolean
+        default: false
 
 concurrency:
   group: deploy-aws
@@ -54,7 +59,7 @@ jobs:
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 90
     outputs:
-      domain_name: ${{ vars.CDK_DOMAIN_NAME }}
+      smoke_sites: ${{ steps.smoke_sites.outputs.sites }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -66,6 +71,26 @@ jobs:
             echo "::error::Required secret CDK_MCP_CERTIFICATE_ARN is not configured. MCP deployment is stopped to preserve the existing custom domain."
             exit 1
           fi
+
+      - name: Select smoke test hosts
+        id: smoke_sites
+        env:
+          LEGACY_DOMAIN: ${{ vars.CDK_DOMAIN_NAME }}
+          NENTAF_DOMAIN: ${{ vars.CDK_NENTAF_DOMAIN_NAME }}
+          SMOKE_NENTAF: ${{ inputs.smoke_nentaf == true }}
+        run: |
+          nentaf=""
+          if [[ "$SMOKE_NENTAF" == "true" ]]; then
+            nentaf="${NENTAF_DOMAIN//[[:space:]]/}"
+            if [[ -z "$nentaf" ]]; then
+              echo "::error::CDK_NENTAF_DOMAIN_NAME is required when smoke_nentaf is selected."
+              exit 1
+            fi
+          fi
+          sites=$(jq -cn --arg legacy "$LEGACY_DOMAIN" --arg nentaf "$nentaf" '
+            [{name: "legacy", domain: $legacy}] +
+              (if $nentaf == "" then [] else [{name: "nentaf", domain: $nentaf}] end)')
+          echo "sites=$sites" >> "$GITHUB_OUTPUT"
 
       - name: Detect changed paths
         id: changes
@@ -125,6 +150,11 @@ jobs:
       # and updates all infrastructure in one pass.
       - name: CDK deploy
         working-directory: infra/aws
+        env:
+          CDK_NENTAF_DOMAIN_NAME: ${{ vars.CDK_NENTAF_DOMAIN_NAME }}
+          CDK_NENTAF_CERTIFICATE_ARN: ${{ secrets.CDK_NENTAF_CERTIFICATE_ARN }}
+          CDK_NENTAF_API_CERTIFICATE_ARN: ${{ secrets.CDK_NENTAF_API_CERTIFICATE_ARN }}
+          CDK_NENTAF_MCP_CERTIFICATE_ARN: ${{ secrets.CDK_NENTAF_MCP_CERTIFICATE_ARN }}
         run: |
           # Quoted delimiter: GitHub expands the expressions before the shell runs,
           # so an unquoted heredoc would let the shell mangle secrets containing
@@ -146,6 +176,14 @@ jobs:
             "originSharedSecret": "${{ secrets.CDK_ORIGIN_SHARED_SECRET }}"
           }
           CTXEOF
+          jq --arg domain "$CDK_NENTAF_DOMAIN_NAME" \
+            --arg browser "$CDK_NENTAF_CERTIFICATE_ARN" \
+            --arg api "$CDK_NENTAF_API_CERTIFICATE_ARN" \
+            --arg mcp "$CDK_NENTAF_MCP_CERTIFICATE_ARN" \
+            '. + {nentafDomainName: $domain, nentafCertificateArn: $browser,
+              nentafApiCertificateArn: $api, nentafMcpCertificateArn: $mcp}' \
+            cdk.context.local.json > cdk.context.local.json.tmp
+          mv cdk.context.local.json.tmp cdk.context.local.json
           npx cdk deploy --all --require-approval never
 
       - name: Read stack outputs
@@ -201,12 +239,70 @@ jobs:
         env:
           FX_FUNCTION: ${{ steps.outputs.outputs.fx_function }}
 
+  nentaf_guard_smoke:
+    needs: deploy
+    if: inputs.smoke_nentaf == true
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Verify Nentaf admin, OAuth, and private cache bypass
+        env:
+          SMOKE_DOMAIN: ${{ vars.CDK_NENTAF_DOMAIN_NAME }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          const domain = process.env.SMOKE_DOMAIN.trim();
+          const app = `https://app.${domain}`;
+          const admin = `https://admin.${domain}`;
+          const auth = `https://auth.${domain}`;
+          const mcp = `https://mcp.${domain}`;
+          const metadataPath = '/.well-known/oauth-protected-resource/mcp';
+          async function request(url, status, bypass) {
+            const response = await fetch(url, {redirect: 'manual', signal: AbortSignal.timeout(10_000)});
+            assert.equal(response.status, status, url);
+            if (bypass) {
+              assert.ok(['BYPASS', 'DYNAMIC'].includes(response.headers.get('cf-cache-status')), `Expected cache bypass for ${url}`);
+            }
+            return response;
+          }
+          await request(`${app}/api/health`, 200, true);
+          for (const origin of [app, admin]) {
+            const response = await request(origin, 307, true);
+            const login = new URL(response.headers.get('location'));
+            assert.equal(login.origin, auth);
+            assert.equal(login.pathname, '/login');
+            assert.equal(new URL(login.searchParams.get('redirect_uri')).origin, origin);
+          }
+          const issuer = await request(`${auth}/.well-known/oauth-authorization-server`, 200, false);
+          assert.equal((await issuer.json()).issuer, auth);
+          const metadata = await request(`${mcp}${metadataPath}`, 200, false);
+          const resource = await metadata.json();
+          assert.equal(resource.resource, `${mcp}/mcp`);
+          assert.deepEqual(resource.authorization_servers, [auth]);
+          const challenge = await request(`${mcp}/mcp`, 401, true);
+          assert.equal(challenge.headers.get('www-authenticate'), `Bearer resource_metadata="${mcp}${metadataPath}"`);
+          await request(`https://api.${domain}/v1/me`, 401, true);
+          JS
+
   # Post-deploy smoke test: Playwright happy-path against the live app.
   # Fix-forward: a failed smoke does not rollback the deployment.
   web_smoke:
     needs: deploy
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include: ${{ fromJSON(needs.deploy.outputs.smoke_sites) }}
+    env:
+      SMOKE_DOMAIN: ${{ matrix.domain }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -228,7 +324,7 @@ jobs:
 
       - name: Wait for services to be healthy
         run: |
-          for endpoint in "https://auth.${{ vars.CDK_DOMAIN_NAME }}/health" "https://app.${{ vars.CDK_DOMAIN_NAME }}/api/health"; do
+          for endpoint in "https://auth.$SMOKE_DOMAIN/health" "https://app.$SMOKE_DOMAIN/api/health"; do
             echo "Waiting for $endpoint ..."
             for i in $(seq 1 30); do
               if curl -sf --max-time 5 "$endpoint" > /dev/null 2>&1; then
@@ -247,15 +343,15 @@ jobs:
         working-directory: apps/web
         run: npx playwright test
         env:
-          EXPENSE_E2E_APP_BASE_URL: https://app.${{ vars.CDK_DOMAIN_NAME }}
-          EXPENSE_E2E_AUTH_BASE_URL: https://auth.${{ vars.CDK_DOMAIN_NAME }}
+          EXPENSE_E2E_APP_BASE_URL: https://app.${{ matrix.domain }}
+          EXPENSE_E2E_AUTH_BASE_URL: https://auth.${{ matrix.domain }}
           EXPENSE_E2E_REVIEW_EMAIL: e2e-test@example.com
 
       - name: Upload Playwright report
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.name }}
           path: apps/web/playwright-report/
           retention-days: 14
 
@@ -263,7 +359,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: test-results
+          name: test-results-${{ matrix.name }}
           path: apps/web/test-results/
           retention-days: 14
 
@@ -271,6 +367,13 @@ jobs:
     needs: deploy
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include: ${{ fromJSON(needs.deploy.outputs.smoke_sites) }}
+    env:
+      SMOKE_DOMAIN: ${{ matrix.domain }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -280,7 +383,7 @@ jobs:
 
       - name: Wait for auth and API to be healthy
         run: |
-          for endpoint in "https://auth.${{ vars.CDK_DOMAIN_NAME }}/health" "https://api.${{ vars.CDK_DOMAIN_NAME }}/v1/"; do
+          for endpoint in "https://auth.$SMOKE_DOMAIN/health" "https://api.$SMOKE_DOMAIN/v1/"; do
             echo "Waiting for $endpoint ..."
             for i in $(seq 1 30); do
               if curl -sf --max-time 5 "$endpoint" > /dev/null 2>&1; then
@@ -302,15 +405,18 @@ jobs:
           mkdir -p artifacts
           node scripts/live-agent-api-smoke.mjs 2>&1 | tee artifacts/agent-api-smoke.log
         env:
-          EXPENSE_AGENT_SMOKE_APP_BASE_URL: https://app.${{ vars.CDK_DOMAIN_NAME }}
-          EXPENSE_AGENT_SMOKE_AUTH_BASE_URL: https://auth.${{ vars.CDK_DOMAIN_NAME }}
-          EXPENSE_AGENT_SMOKE_API_BASE_URL: https://api.${{ vars.CDK_DOMAIN_NAME }}/v1
+          EXPENSE_AGENT_SMOKE_APP_BASE_URL: https://app.${{ matrix.domain }}
+          EXPENSE_AGENT_SMOKE_AUTH_BASE_URL: https://auth.${{ matrix.domain }}
+          EXPENSE_AGENT_SMOKE_API_BASE_URL: https://api.${{ matrix.domain }}/v1
+          EXPENSE_AGENT_SMOKE_DISCOVERY_AUTH_BASE_URL: https://auth.${{ vars.CDK_DOMAIN_NAME }}
+          EXPENSE_AGENT_SMOKE_DISCOVERY_API_BASE_URL: https://api.${{ vars.CDK_DOMAIN_NAME }}/v1
+          EXPENSE_AGENT_SMOKE_REQUIRE_PRIVATE_CACHE_BYPASS: ${{ matrix.name == 'nentaf' && 'true' || 'false' }}
           EXPENSE_AGENT_SMOKE_REVIEW_EMAIL: e2e-test@example.com
 
       - name: Upload agent API smoke log
         if: failure()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: agent-api-smoke-log
+          name: agent-api-smoke-log-${{ matrix.name }}
           path: artifacts/agent-api-smoke.log
           retention-days: 14

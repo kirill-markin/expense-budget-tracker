@@ -43,6 +43,16 @@ export const CHAT_SANDBOX_SQL_ROUTE_PATH = "/api/chat/sandbox/sql";
 export const CHAT_SANDBOX_SQL_AUTHORIZATION_SCHEME = "ChatSandbox ";
 export const AGENT_OAUTH_SCOPES = ["expenses:read", "expenses:write"] as const;
 export const SQL_API_DB_POOL_MAX_CONNECTIONS = 1;
+
+export const parseDatabasePoolLimit = (rawValue: string | undefined): number | undefined => {
+  if (rawValue === undefined) return undefined;
+  const limit = Number(rawValue);
+  if (!/^\d+$/.test(rawValue) || !Number.isSafeInteger(limit) || limit < 1) {
+    throw new Error("DB_POOL_MAX_CONNECTIONS must be a positive integer");
+  }
+  return limit;
+};
+
 // Keep raw OAuth query strings below the ALB 16 KiB request-line ceiling,
 // including the authorization URL after it is nested inside /login.
 export const MAX_OAUTH_AUTHORIZE_QUERY_BYTES = 4_000;

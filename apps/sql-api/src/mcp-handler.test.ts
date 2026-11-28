@@ -61,6 +61,7 @@ const createDependencies = (
   authenticateMcpAccessToken: authenticator,
   createMcpServer,
   getMcpRuntimeConfig: () => CONFIG,
+  getNentafMcpRuntimeConfig: () => undefined,
   log: (event) => {
     logEvents.push(event);
   },
@@ -234,7 +235,67 @@ test("MCP Lambda preserves OAuth challenge headers in an HTTP API v2 response", 
 
   assert.equal(response.statusCode, 401);
   assert.equal(response.headers?.["www-authenticate"], `Bearer resource_metadata="${METADATA_URL}"`);
+  assert.equal(response.headers?.["cache-control"], "no-store");
   assert.equal(response.isBase64Encoded, false);
+});
+
+test("MCP Lambda selects the issuer and token resource by the exact Gateway domain", async (): Promise<void> => {
+  const nentaf: McpRuntimeConfig = {
+    issuer: "https://auth.nentaf.example",
+    resource: "https://mcp.nentaf.example/mcp",
+    resourceOrigin: "https://mcp.nentaf.example",
+    canonicalHost: "mcp.nentaf.example",
+    protectedResourceMetadataUrl: "https://mcp.nentaf.example/.well-known/oauth-protected-resource/mcp",
+  };
+  const authenticatedResources: Array<string> = [];
+  const dependencies = createDependencies(async (_token, resource) => {
+    authenticatedResources.push(resource);
+    if (resource !== CONNECTION.resource) throw new McpAuthenticationError();
+    return CONNECTION;
+  }, []);
+  const handler = createMcpHandler({ ...dependencies, getNentafMcpRuntimeConfig: () => nentaf });
+  const gatewayEvent = (
+    domainName: string,
+    path: string,
+    headers: Readonly<Record<string, string>>,
+  ): APIGatewayProxyEventV2 => {
+    const event = createHttpApiV2Event("GET", path, headers, "", undefined, false, undefined);
+    return { ...event, requestContext: { ...event.requestContext, domainName } };
+  };
+
+  for (const config of [CONFIG, nentaf]) {
+    const metadata = await handler(gatewayEvent(
+      config.canonicalHost, "/.well-known/oauth-protected-resource/mcp", { host: config.canonicalHost },
+    ));
+    assert.equal(metadata.statusCode, 200);
+    const payload = JSON.parse(metadata.body ?? "");
+    assert.equal(payload.resource, config.resource);
+    assert.deepEqual(payload.authorization_servers, [config.issuer]);
+  }
+
+  for (const event of [
+    gatewayEvent(nentaf.canonicalHost, "/mcp", authenticatedHeaders()),
+    gatewayEvent(nentaf.canonicalHost, "/mcp", { host: nentaf.canonicalHost, origin: CONFIG.resourceOrigin }),
+    gatewayEvent("execute-api.example", "/mcp", { host: nentaf.canonicalHost, "x-forwarded-host": nentaf.canonicalHost }),
+    gatewayEvent(nentaf.canonicalHost, "/.well-known/oauth-protected-resource/mcp", { host: CONFIG.canonicalHost }),
+  ]) {
+    assert.equal((await handler(event)).statusCode, 403);
+  }
+  assert.deepEqual(authenticatedResources, []);
+
+  const legacyAccess = await handler(gatewayEvent(CONFIG.canonicalHost, "/mcp", authenticatedHeaders()));
+  assert.equal(legacyAccess.statusCode, 405);
+  assert.equal(legacyAccess.headers?.["cache-control"], "no-store");
+  assert.equal(legacyAccess.cookies, undefined);
+  const nentafAccess = await handler(gatewayEvent(
+    nentaf.canonicalHost, "/mcp", { ...authenticatedHeaders(), host: nentaf.canonicalHost },
+  ));
+  assert.equal(nentafAccess.statusCode, 401);
+  assert.equal(nentafAccess.headers?.["www-authenticate"], `Bearer resource_metadata="${nentaf.protectedResourceMetadataUrl}"`);
+  assert.deepEqual(authenticatedResources, [CONFIG.resource, nentaf.resource]);
+
+  const localApp = createMcpApp({ ...dependencies, getNentafMcpRuntimeConfig: () => nentaf });
+  assert.equal((await localApp.request(nentaf.resource, { headers: { host: nentaf.canonicalHost } })).status, 403);
 });
 
 test("MCP Lambda starts one absolute deadline at HTTP API request entry before OAuth", async (): Promise<void> => {
@@ -650,6 +711,8 @@ test("MCP Lambda bounds JSON bodies without relying on Content-Length", async ()
     "POST", "/mcp", headers, "", body, false, undefined,
   ));
   assert.equal(accepted.statusCode, 200);
+  assert.equal(accepted.headers?.["cache-control"], "no-store");
+  assert.equal(accepted.cookies, undefined);
 
   const oversized = `${body}${" ".repeat(MCP_MAX_REQUEST_BODY_BYTES + 1 - Buffer.byteLength(body))}`;
   for (const isBase64Encoded of [false, true]) {

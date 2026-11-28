@@ -587,6 +587,39 @@ test("WAF omits the origin-secret rule when no shared secret is configured", ():
   );
 });
 
+test("Nentaf WAF exceptions match exact host and origin pairs and share the existing rule priorities", (): void => {
+  const appDomain = "app.example.com";
+  const authDomain = "auth.example.com";
+  const nentaf = { appDomain: "app.nentaf.example", authDomain: "auth.nentaf.example" };
+  const secret = "fixture-origin-auth";
+  const legacy = buildIngressWafRules(appDomain, authDomain, secret);
+  const rules = buildIngressWafRules(appDomain, authDomain, secret, nentaf);
+  const namesAndPriorities = (entries: typeof rules): Array<ReadonlyArray<string | number>> =>
+    entries.map((rule) => [rule.name, rule.priority]);
+  assert.deepEqual(namesAndPriorities(rules), namesAndPriorities(legacy));
+  assert.deepEqual(
+    getRule(rules, "BlockRequestsWithoutOriginSharedSecret"),
+    getRule(legacy, "BlockRequestsWithoutOriginSharedSecret"),
+  );
+  const exception = requireLabeledReblockException(
+    getRule(rules, "BlockUnexpectedBodySizeMatches"),
+    "awswaf:managed:aws:core-rule-set:SizeRestrictions_Body",
+  );
+  const branches = requireStatements(requireOrStatement(exception.orStatement).statements);
+  assert.equal(branches.length, 8);
+  const search = (branch: wafv2.CfnWebACL.StatementProperty): Array<string | undefined> =>
+    requireStatements(requireAndStatement(branch.andStatement).statements)
+      .map((statement) => requireByteMatchStatement(statement.byteMatchStatement).searchString);
+  for (const [index, host] of [appDomain, nentaf.appDomain].entries()) {
+    const sources = branches.slice(index * 4, (index + 1) * 4).map(search);
+    assert.deepEqual(sources.map((fields) => fields[2]), [host, host, host, host]);
+    assert.deepEqual(sources.slice(0, 3).map((fields) => fields[3]), Array(3).fill(`https://${host}`));
+    assert.deepEqual(sources[3], [
+      "POST", CHAT_SANDBOX_SQL_ROUTE_PATH, host, "application/json", CHAT_SANDBOX_SQL_AUTHORIZATION_SCHEME.toLowerCase(),
+    ]);
+  }
+});
+
 test("WAF stays byte-for-byte unchanged for a blank or whitespace-only origin secret", (): void => {
   const unset = buildIngressWafRules("app.example.com", "auth.example.com", "");
   for (const blank of ["   ", "\n", "\t "]) {

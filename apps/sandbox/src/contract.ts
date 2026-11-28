@@ -89,11 +89,8 @@ export const SANDBOX_WORK_FILE_MEDIA_TYPE = "application/octet-stream";
 export const SANDBOX_OBJECT_HOSTS_ENV_VAR = "CHAT_SANDBOX_OBJECT_HOSTS";
 
 /**
- * The one origin a command's SQL may be sent to, `https://<appDomain>` as set
- * by infra/aws/lib/lambda-image-candidates.ts, or a local `http://` origin.
- *
- * The bridge URL is the other host this sandbox calls on a payload's word, so
- * it gets the same kind of gate as the object hosts.
+ * Comma-separated web app origins the sandbox can call for SQL, including a
+ * local HTTP origin when configured for development.
  */
 export const SANDBOX_SQL_BRIDGE_ORIGIN_ENV_VAR = "CHAT_SANDBOX_SQL_BRIDGE_ORIGIN";
 
@@ -500,9 +497,8 @@ export const SANDBOX_SQL_MUTATION_OUTCOME_UNKNOWN_CODE = "sql_mutation_outcome_u
  * Where a command's code sends SQL: the web app's bridge route and the
  * capability minted for this one call. Both stay in the host process, out of
  * the shell's environment, its files and the command's output. The schema
- * admits http, but the URL must also carry the origin in
- * SANDBOX_SQL_BRIDGE_ORIGIN_ENV_VAR, so http passes only where that origin is
- * a local web app's.
+ * admits HTTP for local development. The URL origin must also match an
+ * entry in SANDBOX_SQL_BRIDGE_ORIGIN_ENV_VAR.
  */
 export const chatSandboxSqlBridgeSchema = z.object({
   url: z.url({ protocol: /^https?$/ }),
@@ -911,42 +907,42 @@ const requireAllowedObjectUrls = (
   }
 };
 
-const readSqlBridgeOrigin = (): string => {
-  const raw = (process.env[SANDBOX_SQL_BRIDGE_ORIGIN_ENV_VAR] ?? "").trim();
-  if (raw === "") {
-    throw new Error(
-      `${SANDBOX_SQL_BRIDGE_ORIGIN_ENV_VAR} is not set, so no sqlBridge can be accepted: it must hold the web app's origin, such as https://app.example.com`,
-    );
-  }
+const parseSqlBridgeOrigin = (entry: string): string => {
   let url: URL;
   try {
-    url = new URL(raw);
+    url = new URL(entry);
   } catch {
-    throw new Error(`${SANDBOX_SQL_BRIDGE_ORIGIN_ENV_VAR} is '${raw}', which is not an absolute origin`);
+    throw new Error(`${SANDBOX_SQL_BRIDGE_ORIGIN_ENV_VAR} lists '${entry}', which is not an absolute origin`);
   }
   if (
     (url.protocol !== "https:" && url.protocol !== "http:")
     || url.pathname !== "/" || url.search !== "" || url.hash !== ""
-    || url.username !== "" || url.password !== ""
+    || url.username !== "" || url.password !== "" || url.hostname.includes("*")
   ) {
     throw new Error(
-      `${SANDBOX_SQL_BRIDGE_ORIGIN_ENV_VAR} is '${raw}', which is not a bare http(s) origin such as https://app.example.com`,
+      `${SANDBOX_SQL_BRIDGE_ORIGIN_ENV_VAR} lists '${entry}', which is not a bare http(s) origin such as https://app.example.com`,
     );
   }
 
   return url.origin;
 };
 
-/** Check the bridge URL against the deployment's one origin, when a request sends one. */
 const requireAllowedSqlBridge = (sqlBridge: ChatSandboxSqlBridge | undefined): void => {
   if (sqlBridge === undefined) {
     return;
   }
-  const allowedOrigin = readSqlBridgeOrigin();
-  const origin = new URL(sqlBridge.url).origin;
-  if (origin !== allowedOrigin) {
+  const raw = (process.env[SANDBOX_SQL_BRIDGE_ORIGIN_ENV_VAR] ?? "").trim();
+  if (raw === "") {
     throw new Error(
-      `sqlBridge.url points at origin '${origin}', which is not the web app origin in ${SANDBOX_SQL_BRIDGE_ORIGIN_ENV_VAR} (${allowedOrigin})`,
+      `${SANDBOX_SQL_BRIDGE_ORIGIN_ENV_VAR} is not set, so no sqlBridge can be accepted: set the comma-separated web app origins`,
+    );
+  }
+
+  const allowedOrigins = raw.split(",").map((entry) => parseSqlBridgeOrigin(entry.trim()));
+  const origin = new URL(sqlBridge.url).origin;
+  if (!allowedOrigins.includes(origin)) {
+    throw new Error(
+      `sqlBridge.url points at origin '${origin}', which is not an allowed web app origin in ${SANDBOX_SQL_BRIDGE_ORIGIN_ENV_VAR} (${allowedOrigins.join(", ")})`,
     );
   }
 };

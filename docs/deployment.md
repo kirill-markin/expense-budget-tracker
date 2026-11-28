@@ -74,3 +74,10 @@ Triggered on a push to `main` that touches the `paths:` list in `.github/workflo
 Schema changes in this pipeline must remain backward-compatible for at least one deploy. If a change requires “migrate before new web code serves traffic”, use a separate two-phase rollout instead of the default pipeline.
 
 The chat runtime now keeps all conversation state in Postgres and the app process. OpenAI Conversations, hosted code interpreter containers, and provider-managed recovery are not part of the deployed architecture anymore. Existing environments must run migration `0032_chat_runtime_local_loop.sql` before relying on the new chat stack.
+
+### Parallel Nentaf hosts
+
+1. Set `CDK_NENTAF_DOMAIN_NAME` and the three `CDK_NENTAF_*CERTIFICATE_ARN` secrets. Use an ALB certificate covering the exact app, auth and admin names, and Regional ACM certificates for the exact REST and MCP names. The existing `CDK_ORIGIN_SHARED_SECRET` is required.
+2. Run Deploy with `smoke_nentaf` off. Wait for the stack, migrations and legacy smoke tests to pass. Use the existing ALB DNS output for app, auth and admin, and the `NentafApiCustomDomain` and `NentafMcpCustomDomain` outputs for REST and MCP.
+3. Before exposing Nentaf DNS, configure Cloudflare Full (Strict) TLS, the existing `x-origin-auth` value on the three exact ALB hosts, and cache bypass on all five exact product hosts. Apply bypass regardless of cookies or authorization. Machine API keys and MCP bearer tokens can return private data without cookies. Keep the original Host header on origin requests. Install the [per-IP MCP rate limit](../scripts/cloudflare/mcp-rate-limit-rule.json) for the Nentaf MCP hostname in the Nentaf zone before publishing its DNS record.
+4. Dispatch Deploy with `smoke_nentaf` on to check both domains after migration readiness. The agent smoke checks Nentaf's private responses without cookies. The read-only probes check the Nentaf login redirects and MCP issuer, resource metadata and challenge. Check RDS connections, pool errors, and memory during the overlap before enabling redirects.
