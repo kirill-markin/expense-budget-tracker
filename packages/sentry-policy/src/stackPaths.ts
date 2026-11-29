@@ -1,13 +1,15 @@
 export type SentryArtifact = Readonly<{
   codeFile: string;
   aliases?: readonly string[];
+  // A synthetic codeFile can identify an output frame without being a trusted runtime path.
+  aliasesOnly?: true;
   debugId?: string;
 }>;
 
 // Return an immutable snapshot derived from the deployed build or loaded code, independent of the event.
 export type SentryArtifactInventory = () => readonly SentryArtifact[];
 
-type StackArtifact = Pick<SentryArtifact, "codeFile" | "debugId">;
+type StackArtifact = Pick<SentryArtifact, "codeFile" | "debugId" | "aliasesOnly">;
 export type StackArtifactLookup = ReadonlyMap<string, StackArtifact>;
 
 const CODE_PATH_PATTERN = /^(?:[a-z0-9_.@~()[\]$-]+\/)*[a-z0-9_.@~()[\]$-]+\.(?:[cm]?js|jsx|tsx?)$/iu;
@@ -34,7 +36,7 @@ function compileStackArtifacts(inventory: readonly SentryArtifact[]): StackArtif
     if (!artifact || typeof artifact.codeFile !== "string" || !isCanonicalCodeFile(artifact.codeFile)) {
       throw new Error(`Invalid Sentry artifact codeFile at index ${index}: use a canonical code path without a URL origin or suffix.`);
     }
-    const { codeFile, debugId, aliases } = artifact;
+    const { codeFile, debugId, aliases, aliasesOnly } = artifact;
     if (debugId !== undefined && (typeof debugId !== "string" || !DEBUG_ID_PATTERN.test(debugId))) {
       throw new Error(`Invalid Sentry artifact debugId at index ${index}: use the Debug ID UUID from the build.`);
     }
@@ -42,7 +44,7 @@ function compileStackArtifacts(inventory: readonly SentryArtifact[]): StackArtif
       throw new Error(`Invalid Sentry artifact aliases at index ${index}: use an array of exact runtime paths.`);
     }
 
-    const entry: StackArtifact = { codeFile, debugId };
+    const entry: StackArtifact = { codeFile, debugId, aliasesOnly };
     for (const alias of [codeFile, ...(aliases ?? [])]) {
       const key: string | undefined = stackPathKey(alias);
       if (!key || /[?#]/u.test(alias)) {
@@ -76,5 +78,6 @@ export function createStackArtifactLookup(readInventory: SentryArtifactInventory
 
 export function findStackArtifact(lookup: StackArtifactLookup, filename: string | undefined): StackArtifact | undefined {
   const key: string | undefined = stackPathKey(filename);
-  return key ? lookup.get(key) : undefined;
+  const artifact: StackArtifact | undefined = key ? lookup.get(key) : undefined;
+  return artifact?.aliasesOnly && key === artifact.codeFile ? undefined : artifact;
 }

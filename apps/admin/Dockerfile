@@ -19,6 +19,8 @@ COPY --from=deps /workspace/node_modules ./node_modules
 # standalone server lands under apps/admin like the web image.
 COPY package.json package-lock.json ./
 COPY apps/admin apps/admin
+COPY apps/web/configureSentry.ts apps/web/configureSentry.ts
+COPY apps/web/src/server/sentry.ts apps/web/src/server/sentry.ts
 COPY packages/agent-shared packages/agent-shared
 COPY packages/sentry-policy packages/sentry-policy
 # globals.css imports these two web stylesheets by relative path.

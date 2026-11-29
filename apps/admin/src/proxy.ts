@@ -278,7 +278,19 @@ export const createAdminProxy = (
   return handleCognitoRequest(config, config.auth, request, nonce, csp, readDeletionStatus);
 };
 
-export const proxy = createAdminProxy(readAccountDeletionStatus);
+const handleProxy = createAdminProxy(readAccountDeletionStatus);
+
+export async function proxy(request: NextRequest): Promise<NextResponse> {
+  try {
+    return await handleProxy(request);
+  } catch (error) {
+    if (process.env.SENTRY_DSN?.trim()) {
+      const { captureNextProxyError } = await import("../../web/src/server/sentry");
+      captureNextProxyError(error);
+    }
+    throw error;
+  }
+}
 
 export const config = {
   matcher: ["/((?!_next/static|_next/image|health$).*)"],

@@ -12,6 +12,7 @@ const MANAGED_ENV_KEYS = [
   "AUTH_DOMAIN",
   "CORS_ORIGIN",
   "NODE_ENV",
+  "NEXT_PUBLIC_SENTRY_DSN",
   "AUTH_PROXY_JWT_HEADER",
   "AUTH_PROXY_JWKS_URL",
   "AUTH_PROXY_JWT_ISSUER",
@@ -259,6 +260,21 @@ test("production CSP allows only same-origin and blob workers", async (): Promis
 
     assert.match(csp, /(?:^|; )worker-src 'self' blob:(?:;|$)/u);
     assert.doesNotMatch(csp, /script-src[^;]*'unsafe-eval'/u);
+  });
+});
+
+test("CSP permits only the configured browser Sentry ingest origin", async (): Promise<void> => {
+  await withCognitoEnv(async (): Promise<void> => {
+    Reflect.deleteProperty(process.env, "NEXT_PUBLIC_SENTRY_DSN");
+    const withoutSentry = await proxy(createRequest("/api/health"));
+    assert.match(withoutSentry.headers.get("Content-Security-Policy") ?? "", /(?:^|; )connect-src 'self'(?:;|$)/u);
+
+    const key = "00000000000000000000000000000000";
+    Reflect.set(process.env, "NEXT_PUBLIC_SENTRY_DSN", `https://${key}@127.0.0.1:1/1`);
+    const response = await proxy(createRequest("/api/health"));
+    const csp = response.headers.get("Content-Security-Policy") ?? "";
+    assert.match(csp, /(?:^|; )connect-src 'self' https:\/\/127\.0\.0\.1:1(?:;|$)/u);
+    assert.ok(!csp.includes(key));
   });
 });
 

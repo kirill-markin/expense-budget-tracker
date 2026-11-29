@@ -14,6 +14,7 @@
  *
  * Throws with all collected errors on misconfiguration. Skipped in dev.
  */
+import type { Instrumentation } from "next";
 import { getNumberFromEnv } from "@opentelemetry/core";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { NodeSDK } from "@opentelemetry/sdk-node";
@@ -84,7 +85,12 @@ const startTelemetry = (): void => {
   telemetryStarted = true;
 };
 
-export const register = (): void => {
+export const register = async (): Promise<void> => {
+  if (process.env.NEXT_RUNTIME === "nodejs" && process.env.SENTRY_DSN?.trim()) {
+    const { registerNextServerSentry } = await import("./server/sentry");
+    registerNextServerSentry("web");
+  }
+
   if (process.env.NODE_ENV !== "production") return;
 
   const errors = Array.from(getAuthModeValidationErrors(process.env));
@@ -137,4 +143,11 @@ export const register = (): void => {
 
   startTelemetry();
   if (authMode === "cognito") startAccountDeletionWorker();
+};
+
+export const onRequestError: Instrumentation.onRequestError = async (...args) => {
+  if (process.env.NEXT_RUNTIME === "nodejs" && process.env.SENTRY_DSN?.trim()) {
+    const { captureNextRequestError } = await import("./server/sentry");
+    captureNextRequestError(...args);
+  }
 };

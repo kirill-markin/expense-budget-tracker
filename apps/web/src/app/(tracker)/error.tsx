@@ -19,6 +19,12 @@ export default function GlobalError(props: Props): ReactElement {
     useState<boolean>(false);
 
   useEffect((): void => {
+    if (process.env.NEXT_PUBLIC_SENTRY_DSN) {
+      void import("@/lib/sentryBrowser").then(({ captureNextBrowserError }) => captureNextBrowserError(error));
+    }
+  }, [error]);
+
+  useEffect((): void => {
     const cookiePrefix = `${DEMO_BUDGET_ADJUSTMENTS_COOKIE}=`;
     setCanResetDemoAdjustments(document.cookie.split(";").some((part): boolean =>
       part.trim().startsWith(cookiePrefix)));
