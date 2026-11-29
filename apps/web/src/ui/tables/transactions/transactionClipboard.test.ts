@@ -109,5 +109,13 @@ test("isTransactionCopyAvailable follows filtered visibility and pending-save st
   assert.equal(isTransactionCopyAvailable(entry, new Set(["Groceries"]), new Set()), true);
   assert.equal(isTransactionCopyAvailable(entry, new Set(["Rent"]), new Set()), false);
   assert.equal(isTransactionCopyAvailable({ ...entry, category: null }, new Set(["Groceries"]), new Set()), false);
+  const uncategorized = new Set([""]);
+  assert.equal(isTransactionCopyAvailable({ ...entry, category: null }, uncategorized, new Set()), true);
+  assert.equal(isTransactionCopyAvailable({ ...entry, category: "" }, uncategorized, new Set()), true);
+  assert.equal(isTransactionCopyAvailable({ ...entry, category: null }, uncategorized, new Set(), true), false);
+  assert.equal(isTransactionCopyAvailable({ ...entry, category: "" }, uncategorized, new Set(), true), true);
+  assert.equal(isTransactionCopyAvailable({ ...entry, category: " " }, uncategorized, new Set()), false);
+  assert.equal(isTransactionCopyAvailable(entry, uncategorized, new Set()), false);
+  assert.equal(isTransactionCopyAvailable({ ...entry, category: null }, uncategorized, new Set([entry.entryId])), false);
   assert.equal(isTransactionCopyAvailable(entry, null, new Set([entry.entryId])), false);
 });

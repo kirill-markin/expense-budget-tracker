@@ -166,6 +166,9 @@ export const buildDrillDownPageUrl = (
   if (filter.category !== null) {
     params.set("category", filter.category);
   }
+  if (filter.exactCategory) {
+    params.set("exactCategory", "true");
+  }
   if (filter.categories !== null) {
     for (const category of filter.categories) {
       params.append("categories", category);
@@ -203,7 +206,7 @@ export const buildDrillDownCreateEntryRequest = (
   amount: 0,
   currency: "",
   kind: filter.businessPersonalTransfers ? "transfer" : (filter.direction ?? "spend"),
-  category: filter.category === null ? null : (filter.category === "" ? null : filter.category),
+  category: filter.exactCategory ? filter.category : (filter.category || null),
   counterparty: null,
   note: null,
 });

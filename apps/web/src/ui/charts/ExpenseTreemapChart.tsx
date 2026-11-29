@@ -21,7 +21,7 @@ type Props = Readonly<{
   entries: ReadonlyArray<LedgerEntry>;
   allowlist: ReadonlySet<string> | null;
   reportingCurrency: string;
-  onCellClick: (category: string) => void;
+  onCellClick: (category: string | null) => void;
 }>;
 
 type TreemapDatum = {
@@ -243,7 +243,7 @@ export const ExpenseTreemapChart = (props: Props): ReactElement => {
                       <g
                         key={`${categoryKey}-${li}`}
                         style={{ cursor: "var(--cursor-pointer)" }}
-                        onClick={(e) => { e.stopPropagation(); onCellClick(category ?? ""); }}
+                        onClick={(e) => { e.stopPropagation(); onCellClick(category); }}
                         onMouseEnter={leaf.data.entry !== undefined ? (e) => handleLeafEnter(e, leaf.data.entry as LedgerEntry) : undefined}
                         onMouseLeave={handleLeafLeave}
                       >
@@ -274,7 +274,7 @@ export const ExpenseTreemapChart = (props: Props): ReactElement => {
                   {showHeader && (
                     <g
                       style={{ cursor: "var(--cursor-pointer)" }}
-                      onClick={() => onCellClick(category ?? "")}
+                      onClick={() => onCellClick(category)}
                     >
                       <rect
                         x={catNode.x0}

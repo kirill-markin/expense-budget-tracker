@@ -37,12 +37,13 @@ export const transactionCopyColumn = (
   pendingEntryIds: ReadonlySet<string>,
   onCopy: (entry: LedgerEntry) => Promise<void>,
   label: string,
+  exactCategory?: boolean,
 ): ColumnDef<LedgerEntry> => ({
   key: "copy",
   header: "",
   renderCell: (row: LedgerEntry): ReactElement => (
     <td key="copy" className={cn(tableStyles.cell, transactionStyles.cellCopy)}>
-      {isTransactionCopyAvailable(row, effectiveAllowlist, pendingEntryIds) && (
+      {isTransactionCopyAvailable(row, effectiveAllowlist, pendingEntryIds, exactCategory) && (
         <button
           type="button"
           className={transactionStyles.copyButton}
@@ -341,11 +342,15 @@ export const buildTransactionColumns = (maskClass: string, fmt: FormatParams): R
   },
 });
 
-export const reportAmountColumn = (numberFormat: NumberFormat, reportingCurrency: string): ColumnDef<LedgerEntry> => ({
+export const reportAmountColumn = (
+  getMaskClass: MaskClassGetter,
+  numberFormat: NumberFormat,
+  reportingCurrency: string,
+): ColumnDef<LedgerEntry> => ({
   key: "amountReport",
   header: reportingCurrency,
   renderCell: (row: LedgerEntry): ReactElement => (
-    <td key="amountReport" className={cn(tableStyles.cell, tableStyles.cellRight)}>
+    <td key="amountReport" className={cn(tableStyles.cell, tableStyles.cellRight, getMaskClass(row))}>
       <NumericText>{row.amountReport !== null ? formatAmount(row.amountReport, numberFormat) : "\u2014"}</NumericText>
     </td>
   ),

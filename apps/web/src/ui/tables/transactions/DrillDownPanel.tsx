@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { cn } from "@/lib/cn";
-import { getCellVisibility } from "@/lib/dataMask";
+import { getTransactionVisibility } from "@/lib/dataMask";
 import { fetchLiveData } from "@/lib/liveDataFetch";
 import { transactionKindLabel } from "@/i18n/transactionKindLabel";
 import type { FieldHints, LedgerEntry, TransactionsPage } from "@/server/transactions/getTransactions";
@@ -41,6 +41,7 @@ import {
   reportAmountColumn,
   transactionCopyColumn,
 } from "./editing/transactionColumns";
+import { serializeFilterValues } from "./filters/transactionsFiltersState";
 import transactionStyles from "./TransactionsTable.module.css";
 import { TransactionCopyFeedback } from "./TransactionCopyFeedback";
 import { useTransactionClipboard } from "./useTransactionClipboard";
@@ -64,8 +65,8 @@ const buildTitle = (
   t: (key: string, options?: Record<string, string>) => string,
   categoryLabel: (category: string) => string,
 ): string => {
-  if (filter.category !== null) {
-    const category = filter.category === "" ? t("txn.filterUncategorized") : categoryLabel(filter.category);
+  if (filter.category !== null || filter.exactCategory) {
+    const category = filter.category ? categoryLabel(filter.category) : t("txn.filterUncategorized");
     if (filter.direction === null) return category;
     return t("txn.drillDownTitle", { direction: transactionKindLabel(filter.direction, t), category });
   }
@@ -91,8 +92,8 @@ export const DrillDownPanel = (props: Props): ReactElement => {
   );
   const title = filter.businessPersonalTransfers ? t("budget.businessPersonalTransfer") : buildTitle(filter, t, categoryLabel);
   const getMaskClass = useCallback(
-    (row: LedgerEntry): string => getCellVisibility(effectiveAllowlist, row.category).maskClass,
-    [effectiveAllowlist],
+    (row: LedgerEntry): string => getTransactionVisibility(effectiveAllowlist, row.category, filter.exactCategory).maskClass,
+    [effectiveAllowlist, filter.exactCategory],
   );
 
   const [panelWidth, setPanelWidth] = useState<number | null>(null);
@@ -102,7 +103,7 @@ export const DrillDownPanel = (props: Props): ReactElement => {
 
   const panelRef = useRef<HTMLDivElement | null>(null);
   const dirtyRef = useRef<boolean>(false);
-  const categoriesKey = filter.categories?.join("\u0001") ?? "";
+  const categoriesKey = serializeFilterValues(filter.categories);
 
   useEffect(() => {
     if (!isDragging) return;
@@ -156,7 +157,7 @@ export const DrillDownPanel = (props: Props): ReactElement => {
   } = useEditableTransactionsTable({
     fetchPage,
     createEntryRequest: () => buildDrillDownCreateEntryRequest(filter),
-    resetDeps: [filter.dateFrom, filter.dateTo, filter.direction, filter.category, categoriesKey, filter.businessPersonalTransfers, sort[0].key, sort[0].dir, refreshToken],
+    resetDeps: [filter.dateFrom, filter.dateTo, filter.direction, filter.category, filter.exactCategory, categoriesKey, filter.businessPersonalTransfers, sort[0].key, sort[0].dir, refreshToken],
     onDirty: () => {
       dirtyRef.current = true;
     },
@@ -222,12 +223,12 @@ export const DrillDownPanel = (props: Props): ReactElement => {
   };
 
   const columns: ReadonlyArray<ColumnDef<LedgerEntry>> = useTransactionColumnOrder<LedgerEntry>([
-    transactionCopyColumn(effectiveAllowlist, pendingEntryIds, copyTransaction, t("txn.copyAction")),
+    transactionCopyColumn(effectiveAllowlist, pendingEntryIds, copyTransaction, t("txn.copyAction"), filter.exactCategory),
     editableDateColumn(getMaskClass, handleDateTimeCommit),
     editableAccountColumn(getMaskClass, handleAccountCommit, hints.accounts),
     editableAmountColumn(getMaskClass, handleAmountCommit),
     editableCurrencyColumn(getMaskClass, handleCurrencyCommit, hints.currencies),
-    { ...reportAmountColumn(numberFormat, reportingCurrency), sortKey: "amountReportAbs" },
+    { ...reportAmountColumn(getMaskClass, numberFormat, reportingCurrency), sortKey: "amountReportAbs" },
     editableKindColumn(getMaskClass, handleKindChange),
     editableCategoryColumn(getMaskClass, categories, handleCategoryChange),
     editableCounterpartyColumn(getMaskClass, handleCounterpartyCommit, hints.counterparties),

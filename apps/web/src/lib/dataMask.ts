@@ -19,6 +19,12 @@ export const getCellVisibility = (
   return { showData: false, maskClass: " data-masked" };
 };
 
+export const getTransactionVisibility = (
+  allowlist: ReadonlySet<string> | null,
+  category: string | null,
+  exactCategory = false,
+): CellVisibility => getCellVisibility(allowlist, exactCategory ? category : (category ?? ""));
+
 /** Whether a category is visible given the current allowlist. */
 export const isCategoryVisible = (
   allowlist: ReadonlySet<string> | null,

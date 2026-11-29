@@ -19,6 +19,7 @@ type Props = Readonly<{
 export const EditableCategory = (props: Props): ReactElement => {
   const { entry, categories, maskClass, onCategoryChange } = props;
   const categoryLabel = useCategoryLabel();
+  const category = entry.category === "" ? null : entry.category;
 
   const [open, setOpen] = useState<boolean>(false);
   const [rect, setRect] = useState<Rect | null>(null);
@@ -36,7 +37,7 @@ export const EditableCategory = (props: Props): ReactElement => {
   const handleSelect = (value: string | null): void => {
     setOpen(false);
     setRect(null);
-    if (value === entry.category) return;
+    if (value === category) return;
     onCategoryChange(entry.entryId, value, entry.category);
   };
 
@@ -51,11 +52,13 @@ export const EditableCategory = (props: Props): ReactElement => {
       className={cn(styles.cell, !isMasked ? styles.editable : "", !isMasked ? styles.editableSelect : "", maskClass)}
       onClick={isMasked ? undefined : handleClick}
     >
-      {entry.category === null ? "\u2014" : categoryLabel(entry.category)}
+      {category === null ? "\u2014" : categoryLabel(category)}
       {open && rect !== null && (
         <CellSelectOverlay
-          options={categories.map((category) => ({ value: category, label: categoryLabel(category) }))}
-          currentValue={entry.category}
+          options={categories
+            .filter((name) => name !== "")
+            .map((name) => ({ value: name, label: categoryLabel(name) }))}
+          currentValue={category}
           allowEmpty={true}
           rect={rect}
           onSelect={handleSelect}

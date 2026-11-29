@@ -1,4 +1,4 @@
-import { getCellVisibility } from "@/lib/dataMask";
+import { getTransactionVisibility } from "@/lib/dataMask";
 import type { LedgerEntry } from "@/server/transactions/getTransactions";
 
 export type TransactionClipboardPayload = Readonly<{
@@ -38,6 +38,7 @@ export const isTransactionCopyAvailable = (
   entry: LedgerEntry,
   effectiveAllowlist: ReadonlySet<string> | null,
   pendingEntryIds: ReadonlySet<string>,
+  exactCategory?: boolean,
 ): boolean =>
-  getCellVisibility(effectiveAllowlist, entry.category).showData
+  getTransactionVisibility(effectiveAllowlist, entry.category, exactCategory).showData
   && !pendingEntryIds.has(entry.entryId);

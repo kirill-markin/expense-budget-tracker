@@ -73,6 +73,7 @@ export type TransactionsFilter = Readonly<{
   kinds: ReadonlyArray<string> | null;
   currencies: ReadonlyArray<string> | null;
   category: string | null;
+  exactCategory?: boolean;
   categories: ReadonlyArray<string> | null;
   counterparties: ReadonlyArray<string> | null;
   businessPersonalTransfers: boolean;
@@ -188,16 +189,24 @@ const buildWhereClause = (
   if (filter.currencies !== null) {
     appendAnyTextCondition("le.currency", filter.currencies, params, conditions);
   }
-  if (filter.category !== null) {
-    if (filter.category === "") {
+  if (filter.category !== null || filter.exactCategory) {
+    if (filter.category === null) {
       conditions.push("le.category IS NULL");
+    } else if (filter.category === "" && !filter.exactCategory) {
+      conditions.push("(le.category = '' OR le.category IS NULL)");
     } else {
       params.push(filter.category);
       conditions.push(`le.category = $${params.length}`);
     }
   }
   if (filter.categories !== null) {
-    appendNullableAnyTextCondition("le.category", filter.categories, params, conditions);
+    if (filter.categories.length === 0) {
+      conditions.push("FALSE");
+    } else {
+      params.push(filter.categories);
+      const categoryMatch = `le.category = ANY($${params.length})`;
+      conditions.push(filter.categories.includes("") ? `(${categoryMatch} OR le.category IS NULL)` : categoryMatch);
+    }
   }
   if (filter.counterparties !== null) {
     appendNullableAnyTextCondition("le.counterparty", filter.counterparties, params, conditions);
