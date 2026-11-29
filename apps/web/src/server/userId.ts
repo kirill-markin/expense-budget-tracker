@@ -7,7 +7,7 @@
  *   extractUserIdFromHeaders(headers)  — for page components (Headers from await headers())
  */
 
-const USER_ID_HEADER = "x-user-id";
+export const USER_ID_HEADER = "x-user-id";
 const WORKSPACE_ID_HEADER = "x-workspace-id";
 const USER_EMAIL_HEADER = "x-user-email";
 const USER_EMAIL_VERIFIED_HEADER = "x-user-email-verified";

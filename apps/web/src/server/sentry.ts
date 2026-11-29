@@ -3,6 +3,8 @@ import { join, relative, resolve, sep } from "node:path";
 import {
   createSentryBeforeSend,
   createSentryErrorTransport,
+  getSentryRouteTemplate,
+  isSentryHttpMethod,
   parseSentryConfig,
   type SentryArtifact,
   type SentryEventPolicyOptions,
@@ -90,9 +92,36 @@ export function registerNextServerSentry(service: "web" | "admin"): void {
 }
 
 export function captureNextProxyError(error: unknown): void {
-  Sentry.captureException(error, { mechanism: { handled: false, type: "auto.function.nextjs.proxy" } });
+  Sentry.captureException(error, {
+    captureContext: (scope) => scope.setUser(null),
+    mechanism: { handled: false, type: "auto.function.nextjs.proxy" },
+  });
+}
+
+type RequestErrorArgs = Parameters<Instrumentation.onRequestError>;
+
+export function captureRequestError(
+  error: RequestErrorArgs[0],
+  requestMethod: string,
+  context: RequestErrorArgs[2],
+  routePath: ReturnType<typeof getSentryRouteTemplate>,
+  userId: string | undefined,
+): void {
+  const method = isSentryHttpMethod(requestMethod) ? requestMethod : "";
+  Sentry.withScope((scope) => {
+    scope.setUser(userId === undefined ? null : { id: userId });
+    // The SDK always prefixes the route with the method when naming the transaction.
+    if (routePath !== undefined && method === "") {
+      scope.addEventProcessor((event) => ({ ...event, transaction: routePath }));
+    }
+    Sentry.captureRequestError(error, { path: routePath ?? "", method, headers: {} }, {
+      routerKind: context.routerKind,
+      routePath: routePath ?? "",
+      routeType: context.routeType,
+    });
+  });
 }
 
 export const captureNextRequestError: Instrumentation.onRequestError = (error, request, context) => {
-  Sentry.captureRequestError(error, { path: context.routePath, method: request.method, headers: {} }, context);
+  captureRequestError(error, request.method, context, getSentryRouteTemplate(context.routePath), undefined);
 };

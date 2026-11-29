@@ -5,6 +5,7 @@ import { setImmediate } from "node:timers/promises";
 import * as Sentry from "@sentry/nextjs";
 
 import { captureNextBrowserError, initNextBrowserSentry } from "../src/lib/sentryBrowser.ts";
+import { SENTRY_SESSION_PATH, SENTRY_SESSION_USER_ID_HEADER } from "../src/lib/sentrySession.ts";
 import { deleteBudgetAdjustment, fetchBudgetRange, postBudgetPlan, readBudgetAdjustmentResponse } from "../src/ui/tables/budget/budgetTableApi.ts";
 import { createBudgetAdjustmentRowsController } from "../src/ui/tables/budget/controller/budgetAdjustmentRowsController.ts";
 import {
@@ -22,6 +23,9 @@ const UNLOADED_CHUNK = `${ORIGIN}/_next/static/chunks/unloaded.js`;
 const ENTRY_ID = "11111111-1111-1111-1111-111111111111";
 const LAZY_ID = "22222222-2222-2222-2222-222222222222";
 const OTHER_ID = "33333333-3333-3333-3333-333333333333";
+const USER_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const SWITCHED_USER_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const SIGN_IN_MARKER = "ab".repeat(16);
 const PRIVATE = "synthetic-private-value";
 
 function registerChunk(filename, id, lineOffset) {
@@ -31,19 +35,31 @@ function registerChunk(filename, id, lineOffset) {
   );
 }
 
-function browserError(filename) {
-  return runInThisContext(`new TypeError("${PRIVATE}")\n//# sourceURL=${filename}`);
+function browserError(filename, lineOffset) {
+  return runInThisContext(`new TypeError("${PRIVATE}")\n//# sourceURL=${filename}`, { lineOffset });
 }
 
 const DSN = "https://00000000000000000000000000000000@127.0.0.1:1/1";
 
-function startBrowserSentry(sent) {
+function browserAt(path, userId, fetch) {
+  return {
+    document: { documentElement: { dataset: { sentryUserId: userId }, inert: false } },
+    location: new URL(path, ORIGIN),
+    fetch,
+  };
+}
+
+function verifiedSession(userId) {
+  return new Response(null, { status: 204, headers: { [SENTRY_SESSION_USER_ID_HEADER]: userId } });
+}
+
+function startBrowserSentry(sent, browser) {
   assert.match(import.meta.resolve("@sentry/nextjs"), /index\.client\.js$/u);
   initNextBrowserSentry({
     dsn: DSN,
     environment: "local",
     release: "synthetic-build",
-  }, ORIGIN, () => ({
+  }, browser, () => ({
     send: async (envelope) => {
       sent.push(envelope);
       return { statusCode: 200 };
@@ -58,14 +74,26 @@ function startBrowserSentry(sent) {
 
 test("Next browser transport trusts only registered same-origin URLs", async () => {
   const sent = [];
-  const client = startBrowserSentry(sent);
+  const client = startBrowserSentry(sent, browserAt("/", undefined, undefined));
   try {
     assert.equal(client.getIntegrationByName("NextjsClientStackFrameNormalization"), undefined);
     registerChunk(CHUNK, ENTRY_ID, 0);
     registerChunk(FOREIGN_CHUNK, OTHER_ID, 0);
 
-    captureNextBrowserError(browserError(CHUNK));
+    let codeReads = 0;
+    const unknownCode = Object.assign(browserError(CHUNK), { code: PRIVATE });
+    const codeAccessor = Object.defineProperty(browserError(CHUNK), "code", {
+      get() {
+        codeReads += 1;
+        throw new Error("Original error code accessor was invoked");
+      },
+    });
+    const databaseError = Object.assign(browserError(CHUNK), { code: "23505" });
+    const group = new AggregateError([unknownCode, databaseError, codeAccessor], PRIVATE);
+    const error = Object.assign(browserError(CHUNK), { cause: group, code: "ETIMEDOUT" });
+    captureNextBrowserError(error);
     assert.equal(await Sentry.flush(1000), true);
+    assert.equal(codeReads, 0);
 
     registerChunk(CHUNK, OTHER_ID, 2);
     registerChunk(LAZY_CHUNK, LAZY_ID, 0);
@@ -85,6 +113,17 @@ test("Next browser transport trusts only registered same-origin URLs", async () 
     assert.equal(await Sentry.flush(1000), true);
 
     assert.equal(sent.length, 7);
+    const linked = sent[0][1][0][1].exception.values;
+    assert.deepEqual(linked.map(({ mechanism }) => [mechanism.source, mechanism.data?.code]), [
+      ["errors[2]", undefined],
+      ["errors[1]", "23505"],
+      ["errors[0]", undefined],
+      ["cause", undefined],
+      [undefined, "ETIMEDOUT"],
+    ]);
+    const databaseException = linked[1];
+    assert.equal(databaseException.value, "A database uniqueness constraint was violated.");
+    assert.equal(databaseException.stacktrace.frames.at(-1).filename, CANONICAL_CHUNK);
     for (const [index, codeFile, debugId] of [
       [0, CANONICAL_CHUNK, ENTRY_ID],
       [1, "app:///_next/static/chunks/lazy.js", LAZY_ID],
@@ -100,6 +139,24 @@ test("Next browser transport trusts only registered same-origin URLs", async () 
       assert.equal(event.debug_meta, undefined);
       assert.equal(event.exception.values[0].stacktrace, undefined);
     }
+
+    const embedded = Object.assign(browserError(CHUNK), { code: "ETIMEDOUT" });
+    Sentry.captureException({ error: embedded, code: "ECONNRESET" });
+    assert.equal(await Sentry.flush(1000), true);
+    assert.equal(sent.length, 8);
+    const synthetic = sent[7][1][0][1].exception.values[0];
+    assert.equal(synthetic.mechanism.synthetic, true);
+    assert.equal(synthetic.mechanism.data?.code, undefined);
+    assert.equal(synthetic.stacktrace.frames.at(-1).filename, CANONICAL_CHUNK);
+
+    const wrapped = Object.assign(browserError(CHUNK), { code: "ETIMEDOUT" });
+    Sentry.captureException(Object.assign(new ErrorEvent("error", { error: wrapped }), { code: "ECONNRESET" }));
+    assert.equal(await Sentry.flush(1000), true);
+    assert.equal(sent.length, 9);
+    const errorEvent = sent[8][1][0][1].exception.values[0];
+    assert.equal(errorEvent.mechanism.synthetic, undefined);
+    assert.equal(errorEvent.mechanism.data?.code, undefined);
+    assert.equal(errorEvent.stacktrace.frames.at(-1).filename, CANONICAL_CHUNK);
     assert.ok(!JSON.stringify(sent).includes(PRIVATE));
   } finally {
     await client.close(1000);
@@ -107,9 +164,170 @@ test("Next browser transport trusts only registered same-origin URLs", async () 
   }
 });
 
+test("browser envelopes match the verified session and use allowlisted pathnames", async (t) => {
+  const sent = [];
+  let authenticatedUserId = SWITCHED_USER_ID;
+  const verify = t.mock.fn(async () => verifiedSession(authenticatedUserId));
+  const browser = browserAt(`/budget?filter=${PRIVATE}#${PRIVATE}`, SWITCHED_USER_ID, verify);
+  const marker = { dataset: { signInMarker: SIGN_IN_MARKER } };
+  const readMarker = t.mock.fn(() => marker);
+  const readCookies = t.mock.fn(() => `logged_in=${SIGN_IN_MARKER}`);
+  browser.document.querySelector = readMarker;
+  Object.defineProperty(browser.document, "cookie", { get: readCookies });
+  const client = startBrowserSentry(sent, browser);
+  t.after(async () => {
+    await client.close(1000);
+    delete globalThis._debugIds;
+  });
+  registerChunk(CHUNK, ENTRY_ID, 0);
+  let lineOffset = 0;
+  const distinctError = () => browserError(CHUNK, lineOffset++);
+  const capture = async (callback) => {
+    const previousCount = sent.length;
+    callback(distinctError());
+    assert.equal(await Sentry.flush(1000), true);
+    assert.equal(sent.length, previousCount + 1);
+    return sent.at(-1)[1][0][1];
+  };
+
+  const globalError = await capture((error) => {
+    Object.assign(error, { code: "ETIMEDOUT" });
+    globalThis.onerror(error.message, CHUNK, 1, 1, error);
+  });
+  assert.deepEqual(globalError.user, { id: SWITCHED_USER_ID });
+  assert.equal(globalError.transaction, "/budget");
+  assert.equal(globalError.exception.values[0].mechanism.type, "auto.browser.global_handlers.onerror");
+  assert.deepEqual(globalError.exception.values[0].mechanism.data, { code: "ETIMEDOUT" });
+
+  browser.location = new URL(`/chat?conversation=${PRIVATE}`, ORIGIN);
+  const rejection = await capture((error) => globalThis.onunhandledrejection({ reason: error }));
+  assert.deepEqual(rejection.user, { id: SWITCHED_USER_ID });
+  assert.equal(rejection.transaction, "/chat");
+  assert.equal(rejection.exception.values[0].mechanism.type, "auto.browser.global_handlers.onunhandledrejection");
+
+  // A late refresh for the old account changes the credential behind the HEAD request.
+  authenticatedUserId = USER_ID;
+  browser.location = new URL("/settings", ORIGIN);
+  const mismatched = await capture(captureNextBrowserError);
+  assert.equal(mismatched.user, undefined);
+  assert.equal(mismatched.transaction, "/settings");
+  assert.equal(browser.document.documentElement.dataset.sentryUserId, SWITCHED_USER_ID);
+  assert.equal(marker.dataset.signInMarker, SIGN_IN_MARKER);
+  assert.equal(browser.document.documentElement.inert, false);
+  assert.equal(readMarker.mock.callCount(), 0);
+  assert.equal(readCookies.mock.callCount(), 0);
+
+  Object.assign(browser, browserAt("/transactions", USER_ID, verify));
+  const reloaded = await capture(captureNextBrowserError);
+  assert.deepEqual(reloaded.user, { id: USER_ID });
+  assert.equal(reloaded.transaction, "/transactions");
+
+  browser.location = new URL(`/settings/${PRIVATE}`, ORIGIN);
+  const unknownPage = await capture(captureNextBrowserError);
+  assert.deepEqual(unknownPage.user, { id: USER_ID });
+  assert.equal(unknownPage.transaction, undefined);
+
+  Object.assign(browser, browserAt("/account-deleted", undefined, verify));
+  const publicPage = await capture((error) => Sentry.withScope((scope) => {
+    scope.setUser({ id: SWITCHED_USER_ID, email: PRIVATE });
+    scope.setTransactionName("/chat");
+    captureNextBrowserError(error);
+  }));
+  assert.equal(publicPage.user, undefined);
+  assert.equal(publicPage.transaction, "/account-deleted");
+
+  browser.location = new URL(`/share/monthly/${PRIVATE}?item=${PRIVATE}`, ORIGIN);
+  const sharedPage = await capture(captureNextBrowserError);
+  assert.equal(sharedPage.user, undefined);
+  assert.equal(sharedPage.transaction, "/share/monthly/[token]");
+
+  Object.assign(browser, browserAt("/budget", "local", verify));
+  const localPage = await capture(captureNextBrowserError);
+  assert.equal(localPage.user, undefined);
+  assert.equal(localPage.transaction, "/budget");
+
+  browser.document.documentElement.dataset.sentryUserId = USER_ID;
+  browser.document.documentElement.inert = true;
+  const inertPage = await capture(captureNextBrowserError);
+  assert.equal(inertPage.user, undefined);
+  assert.equal(inertPage.transaction, undefined);
+
+  assert.equal(verify.mock.callCount(), 5);
+  for (const { arguments: [url, { signal, ...options }] } of verify.mock.calls) {
+    assert.equal(url.href, ORIGIN + SENTRY_SESSION_PATH);
+    assert.ok(signal instanceof AbortSignal);
+    assert.deepEqual(options, {
+      method: "HEAD",
+      mode: "same-origin",
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+    });
+  }
+  assert.ok(sent.every((envelope) => envelope[1][0][1].debug_meta.images[0].debug_id === ENTRY_ID));
+  const serializedEnvelopes = JSON.stringify(sent);
+  for (const value of [PRIVATE, SIGN_IN_MARKER, "logged_in", SENTRY_SESSION_PATH]) {
+    assert.ok(!serializedEnvelopes.includes(value));
+  }
+});
+
+test("browser sends anonymous envelopes when session confirmation fails or the document becomes stale", async (t) => {
+  const sent = [];
+  const verify = t.mock.fn();
+  const browser = browserAt("/budget", USER_ID, verify);
+  const client = startBrowserSentry(sent, browser);
+  t.after(async () => {
+    await client.close(1000);
+    delete globalThis._debugIds;
+  });
+  registerChunk(CHUNK, ENTRY_ID, 0);
+  let lineOffset = 0;
+  const capture = async (respond) => {
+    const previousCount = sent.length;
+    verify.mock.mockImplementationOnce(respond);
+    const error = browserError(CHUNK, lineOffset++);
+    error.message = `${PRIVATE}-${lineOffset}`;
+    captureNextBrowserError(error);
+    assert.equal(await Sentry.flush(1000), true);
+    assert.equal(sent.length, previousCount + 1);
+    return sent.at(-1)[1][0][1];
+  };
+
+  const redirected = Object.defineProperty(verifiedSession(USER_ID), "redirected", { value: true });
+  let requestExpired = false;
+  for (const respond of [
+    async () => new Response(null, { status: 401, headers: { [SENTRY_SESSION_USER_ID_HEADER]: USER_ID } }),
+    async () => new Response(null, { status: 204 }),
+    async () => redirected,
+    async () => { throw new TypeError(PRIVATE); },
+    async (_input, { signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => {
+        requestExpired = true;
+        reject(signal.reason);
+      }, { once: true });
+    }),
+  ]) {
+    const event = await capture(respond);
+    assert.equal(event.user, undefined);
+    assert.equal(event.transaction, "/budget");
+  }
+  assert.equal(requestExpired, true);
+
+  const stale = await capture(async () => {
+    browser.document.documentElement.inert = true;
+    return verifiedSession(USER_ID);
+  });
+  assert.equal(stale.user, undefined);
+  assert.equal(stale.transaction, undefined);
+  assert.equal(verify.mock.callCount(), 6);
+  assert.ok(!JSON.stringify(sent).includes(PRIVATE));
+});
+
 test("budget reporting captures handled browser failures and keeps routine diagnostics local", async (t) => {
   const sent = [];
-  const client = startBrowserSentry(sent);
+  const browser = browserAt(`/budget?filter=${PRIVATE}`, USER_ID, async () => verifiedSession(USER_ID));
+  const client = startBrowserSentry(sent, browser);
   t.after(async () => {
     await client.close(1000);
     delete globalThis._debugIds;
@@ -227,7 +445,8 @@ test("budget reporting captures handled browser failures and keeps routine diagn
 
   const saveError = browserError(CHUNK);
   logBudgetTableError({ operation: "save-base", error: saveError, detail: PRIVATE });
-  logBudgetTableWarning({ operation: "recover-adjustment", error: browserError(CHUNK), detail: PRIVATE });
+  const recoveryError = Object.assign(browserError(CHUNK), { code: "ETIMEDOUT" });
+  logBudgetTableWarning({ operation: "recover-adjustment", error: recoveryError, detail: PRIVATE });
   logBudgetTableError({ operation: "flush-adjustment", error: saveError });
 
   // Let the deferred capture import settle before flushing the initialized SDK.
@@ -253,6 +472,16 @@ test("budget reporting captures handled browser failures and keeps routine diagn
       fingerprint: ["web.budget.recovery_degraded"],
     },
   ]);
-  assert.ok(events.every((event) => event.debug_meta.images[0].code_file === CANONICAL_CHUNK));
+  for (const event of events) {
+    assert.deepEqual(event.user, { id: USER_ID });
+    assert.equal(event.transaction, "/budget");
+    assert.equal(event.debug_meta.images[0].code_file, CANONICAL_CHUNK);
+  }
+  const warning = events.find((event) => event.level === "warning");
+  assert.equal(warning.message, "web.budget.recovery_degraded");
+  const warningException = warning.exception.values[0];
+  assert.deepEqual(warningException.mechanism.data, { code: "ETIMEDOUT" });
+  assert.equal(warningException.value, "A network operation timed out.");
+  assert.equal(warningException.stacktrace.frames.at(-1).filename, CANONICAL_CHUNK);
   assert.ok(!JSON.stringify(sent).includes(PRIVATE));
 });

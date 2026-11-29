@@ -22,14 +22,23 @@ async function checkSentryEgress(functionName, context, debugId) {
   await once(sink, "listening");
   try {
     const failure = functionName === "sandbox"
-      ? { event: { operation: "private-probe@example.invalid" }, message: /Chat sandbox request names no operation/u }
-      : { event: null, message: /Cannot read properties of null/u };
+      ? {
+          event: { operation: "private-probe@example.invalid" },
+          message: /Chat sandbox request names no operation/u,
+          description: "An application error occurred.",
+        }
+      : {
+          event: null,
+          message: /Cannot read properties of null/u,
+          description: "An operation accessed a property of null.",
+        };
     await assert.rejects(entry.handler(failure.event, context), failure.message);
     assert.equal(envelopes.length, 1, "The real SDK must send one envelope before Lambda returns");
     const event = readSentryEvent(envelopes[0], debugId);
     assert.doesNotMatch(envelopes[0].body, failure.message);
     assert.doesNotMatch(envelopes[0].body, /private-probe@example.invalid/u);
     assert.deepEqual(event.tags, { service: functionName });
+    assert.equal(event.exception.values[0].value, failure.description);
     assert.equal(event.exception.values[0].mechanism.handled, false);
 
     const start = performance.now();
@@ -53,6 +62,7 @@ async function checkSentryEgress(functionName, context, debugId) {
       assert.doesNotMatch(envelopes[2].body, /DATABASE_URL|private-probe@example.invalid/u);
       assert.deepEqual(event.tags, { service: "api", app_issue: "backend.api.unavailable" });
       assert.deepEqual(event.fingerprint, ["{{ default }}", "backend.api.unavailable"]);
+      assert.equal(event.exception.values[0].value, "An application error occurred.");
       assert.equal(event.exception.values[0].mechanism.handled, true);
     }
   } finally {
@@ -72,7 +82,6 @@ function readSentryEvent({ path, body }, debugId) {
   assert.deepEqual(item, { type: "event" });
   assert.equal(event.environment, process.env.SENTRY_ENVIRONMENT);
   assert.equal(event.release, "image-check-release");
-  assert.equal(event.exception.values[0].value, "Error details withheld");
   assert.ok(event.exception.values[0].stacktrace.frames.some((frame) => frame.filename === "/var/task/index.mjs"));
   assert.deepEqual(event.debug_meta.images, [{
     type: "sourcemap", code_file: "/var/task/index.mjs", debug_id: debugId,

@@ -1,6 +1,8 @@
-import type { DebugImage, ErrorEvent, Event, Exception, SeverityLevel, StackFrame, Stacktrace } from "@sentry/core";
+import type { DebugImage, ErrorEvent, Event, EventHint, Exception, SeverityLevel, StackFrame, Stacktrace } from "@sentry/core";
 
 import { parseSentryReleaseMetadata, type SentryReleaseMetadata } from "./config.js";
+import { describeSentryError, knownSentryErrorCode, originalSentryExceptionCodes, sentryErrorType } from "./errorDiagnostics.js";
+import { isSentryUserId, sanitizeSentryTransaction } from "./eventContext.js";
 import { isLoggedIssue, LOGGED_ISSUE_TAG } from "./loggedIssues/index.js";
 import { createStackArtifactLookup, findStackArtifact, type SentryArtifactInventory, type StackArtifactLookup } from "./stackPaths.js";
 
@@ -16,16 +18,16 @@ export type SentryEventPolicyOptions = Readonly<{
   artifacts: SentryArtifactInventory;
 }>;
 
-export type SentryBeforeSend = (event: Event) => ErrorEvent | null;
+export type SentryBeforeSend = (event: Event, hint?: EventHint) => ErrorEvent | null;
 type Mechanism = NonNullable<Exception["mechanism"]>;
 
-const ERROR_TYPES: ReadonlySet<string> = new Set([
-  "Error", "AggregateError", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError",
-  "AbortError", "DOMException", "TimeoutError",
+const MECHANISM_TYPES: ReadonlySet<string> = new Set([
+  "generic", "onerror", "onunhandledrejection", "chained", "auto.core.linked_errors",
+  "auto.browser.global_handlers.onerror", "auto.browser.global_handlers.onunhandledrejection",
+  "auto.function.aws_serverless.handler", "auto.function.nextjs.on_request_error", "auto.function.nextjs.proxy",
 ]);
 const LEVELS: ReadonlySet<SeverityLevel> = new Set(["fatal", "error", "warning", "log", "info", "debug"]);
 const EVENT_ID_PATTERN = /^[a-f0-9]{32}$/iu;
-const PRIVATE_ERROR_VALUE = "Error details withheld";
 
 function stackPosition(value: number | undefined): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
@@ -55,28 +57,51 @@ function sanitizeStacktrace(stacktrace: Stacktrace | undefined, artifacts: Stack
   return frames.length > 0 ? { frames } : undefined;
 }
 
-function sanitizeMechanism(mechanism: Mechanism | undefined): Mechanism | undefined {
-  if (!mechanism || typeof mechanism !== "object") return undefined;
-  const { handled, synthetic, is_exception_group, exception_id, parent_id, source } = mechanism;
+function sanitizeMechanism(mechanism: Mechanism | undefined, code: string | undefined): Mechanism | undefined {
+  const incoming = mechanism && typeof mechanism === "object" ? mechanism : undefined;
+  if (!incoming && !code) return undefined;
+  const { type, handled, synthetic, is_exception_group, exception_id, parent_id, source } = incoming ?? {};
 
   return {
-    type: "generic",
+    type: typeof type === "string" && MECHANISM_TYPES.has(type) ? type : "generic",
     handled: typeof handled === "boolean" ? handled : undefined,
     synthetic: typeof synthetic === "boolean" ? synthetic : undefined,
     is_exception_group: typeof is_exception_group === "boolean" ? is_exception_group : undefined,
     exception_id: stackPosition(exception_id),
     parent_id: stackPosition(parent_id),
-    source: typeof source === "string" && /^(?:cause|errors\[\d{1,6}\])$/u.test(source) ? source : undefined,
+    source: typeof source === "string" && /^(?:cause|error|suppressed|errors\[\d{1,6}\])$/u.test(source) ? source : undefined,
+    data: code ? { code } : undefined,
   };
 }
 
-function sanitizeException(exception: Exception, artifacts: StackArtifactLookup): Exception {
-  const type = exception?.type;
+export function annotateSentryExceptionCodes<T extends Event>(event: T, original: unknown): T {
+  const exceptions = event.exception?.values;
+  if (!Array.isArray(exceptions)) return event;
+  const codes = originalSentryExceptionCodes(exceptions, original);
+  if (codes.size === 0) return event;
+
   return {
-    type: typeof type === "string" && ERROR_TYPES.has(type) ? type : "Error",
-    value: PRIVATE_ERROR_VALUE,
+    ...event,
+    exception: {
+      values: exceptions.map((exception, index) => {
+        const code = codes.get(index);
+        return code ? { ...exception, mechanism: sanitizeMechanism(exception.mechanism, code) } : exception;
+      }),
+    },
+  };
+}
+
+function sanitizeException(exception: Exception, artifacts: StackArtifactLookup, originalCode: string | undefined): Exception {
+  const type = sentryErrorType(exception?.type);
+  const mechanism = exception?.mechanism;
+  const { value, code } = describeSentryError(
+    exception?.value, type, originalCode ?? knownSentryErrorCode(mechanism?.data?.code),
+  );
+  return {
+    type,
+    value,
     stacktrace: sanitizeStacktrace(exception?.stacktrace, artifacts),
-    mechanism: sanitizeMechanism(exception?.mechanism),
+    mechanism: sanitizeMechanism(mechanism, code),
   };
 }
 
@@ -85,14 +110,17 @@ export function createSentryBeforeSend({ service, metadata, artifacts }: SentryE
   const { environment, release } = parseSentryReleaseMetadata(metadata);
   const getArtifacts = createStackArtifactLookup(artifacts);
 
-  return (event: Event): ErrorEvent | null => {
+  return (event: Event, hint?: EventHint): ErrorEvent | null => {
     if (!event || typeof event !== "object" || event.type !== undefined) return null;
 
     const lookup: StackArtifactLookup = getArtifacts();
     const sourceExceptions = event.exception?.values;
     const exceptions: Exception[] = [];
     if (Array.isArray(sourceExceptions)) {
-      for (const exception of sourceExceptions) exceptions.push(sanitizeException(exception, lookup));
+      const codes = hint && originalSentryExceptionCodes(sourceExceptions, hint.originalException);
+      for (let index = 0; index < sourceExceptions.length; index += 1) {
+        exceptions.push(sanitizeException(sourceExceptions[index], lookup, codes?.get(index)));
+      }
     }
     const images: Map<string, DebugImage> = new Map();
     for (const exception of exceptions) {
@@ -103,7 +131,9 @@ export function createSentryBeforeSend({ service, metadata, artifacts }: SentryE
       }
     }
 
-    const { event_id, timestamp, platform, level } = event;
+    const { event_id, timestamp, platform, level, user, transaction, message } = event;
+    const userId = user?.id;
+    const safeTransaction = service === "web" ? sanitizeSentryTransaction(transaction) : undefined;
     const issueTag = event.tags?.[LOGGED_ISSUE_TAG];
     const issue = (level === "warning" || level === "error") && isLoggedIssue(issueTag) ? issueTag : undefined;
     const useDefaultGrouping: boolean = level === "error" && exceptions.some(({ stacktrace }) => stacktrace !== undefined);
@@ -116,7 +146,11 @@ export function createSentryBeforeSend({ service, metadata, artifacts }: SentryE
       environment,
       release,
       tags: issue ? { service, [LOGGED_ISSUE_TAG]: issue } : { service },
-      ...(exceptions.length > 0 ? { exception: { values: exceptions } } : { message: PRIVATE_ERROR_VALUE }),
+      ...(isSentryUserId(userId) && { user: { id: userId } }),
+      ...(safeTransaction && { transaction: safeTransaction }),
+      ...(exceptions.length > 0
+        ? { exception: { values: exceptions } }
+        : { message: describeSentryError(message, "Error", undefined).value }),
       ...(issue && { fingerprint: useDefaultGrouping ? ["{{ default }}", issue] : [issue] }),
       ...(issue && level === "warning" && { message: issue }),
       ...(images.size > 0 && { debug_meta: { images: [...images.values()] } }),

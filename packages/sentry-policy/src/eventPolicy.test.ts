@@ -2,15 +2,25 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { compileFunction } from "node:vm";
 
-import { createStackParser, getDebugImagesForResources, GLOBAL_OBJ, type Envelope, type Event, type Transport } from "@sentry/core";
+import { createStackParser, getDebugImagesForResources, GLOBAL_OBJ, linkedErrorsIntegration, Scope, type Envelope, type Event, type Transport } from "@sentry/core";
 import { nodeStackLineParser, ServerRuntimeClient } from "@sentry/core/server";
 
-import { createSentryBeforeSend, createSentryErrorTransport, parseSentryConfig, type SentryArtifact } from "./index.js";
+import {
+  createSentryBeforeSend,
+  createSentryErrorTransport,
+  getSentryPageRoute,
+  getSentryRouteTemplate,
+  isSentryHttpMethod,
+  isSentryUserId,
+  parseSentryConfig,
+  type SentryArtifact,
+} from "./index.js";
 
 const DSN = "https://0123456789abcdef0123456789abcdef@example.invalid/123";
 const RELEASE = "0123456789abcdef0123456789abcdef01234567";
 const EVENT_ID = "1234567890abcdef1234567890abcdef";
 const DEBUG_ID = "12345678-abcd-1234-abcd-123456789abc";
+const USER_ID = "a2345678-abcd-4321-abcd-123456789abc";
 const SECRET = "private-chat-message-and-account-amount";
 const METADATA = { environment: "production", release: RELEASE } as const;
 const BROWSER_PATH = "/_next/static/chunks/0fzwge_p95a-r.js";
@@ -84,7 +94,7 @@ test("retains only linked exception frames and Debug IDs from the artifact inven
     logger: SECRET,
     server_name: SECRET,
     request: { url: `https://example.invalid/chat?${SECRET}`, headers: { authorization: SECRET }, data: SECRET },
-    user: { email: `${SECRET}@example.invalid` },
+    user: { id: SECRET, email: `${SECRET}@example.invalid` },
     transaction: SECRET,
     breadcrumbs: [{ message: SECRET, data: { body: SECRET } }],
     fingerprint: [SECRET],
@@ -159,7 +169,7 @@ test("retains only linked exception frames and Debug IDs from the artifact inven
     exception: { values: [
       {
         type: "Error",
-        value: "Error details withheld",
+        value: "An application error occurred.",
         mechanism: { type: "generic", source: "cause", exception_id: 1, parent_id: 0 },
         stacktrace: { frames: [{
           filename: BROWSER_FILE,
@@ -171,8 +181,8 @@ test("retains only linked exception frames and Debug IDs from the artifact inven
       },
       {
         type: "AggregateError",
-        value: "Error details withheld",
-        mechanism: { type: "generic", handled: false, is_exception_group: true, exception_id: 0 },
+        value: "Multiple errors occurred.",
+        mechanism: { type: "onunhandledrejection", handled: false, is_exception_group: true, exception_id: 0 },
         stacktrace: { frames: [
           { filename: LAMBDA_FILE, lineno: 8, colno: 1 },
           { filename: AUTH_FILE, lineno: 22 },
@@ -198,8 +208,109 @@ test("exception copying ignores input array methods and reads public scalars onc
   const filtered = beforeSend(event);
   assert.equal(filtered?.event_id, EVENT_ID);
   assert.equal(reads, 1);
-  assert.equal(filtered?.exception?.values?.[0].value, "Error details withheld");
+  assert.equal(filtered?.exception?.values?.[0].value, "An operation received an incompatible value.");
   assert.doesNotMatch(JSON.stringify(filtered), new RegExp(SECRET, "u"));
+});
+
+test("safe descriptions and known codes survive for each exception in a chain", () => {
+  const beforeSend = createSentryBeforeSend({ service: "web", metadata: METADATA, artifacts: () => [] });
+  const approved = "Failed to load business account state: query returned no row";
+  const filtered = beforeSend({
+    exception: { values: [
+      { type: "Error", value: approved, mechanism: { type: "chained", source: "errors[0]" } },
+      { type: "Error", value: `${approved} ${SECRET}` },
+      { type: "TypeError", value: `Cannot read properties of undefined (reading '${SECRET}')` },
+      { type: "ChunkLoadError", value: `Failed to load chunk https://example.invalid/${SECRET}.js` },
+      { type: "Error", value: `getaddrinfo ENOTFOUND ${SECRET}.invalid`, mechanism: { type: "chained", source: "cause" } },
+      {
+        type: "TypeError",
+        value: SECRET,
+        mechanism: { type: "auto.browser.global_handlers.onerror", data: { code: "TENANT_PRIVATE_CODE", cause: SECRET } },
+      },
+      { type: "AggregateError", value: SECRET },
+    ] },
+  });
+  assert.ok(filtered);
+  assert.deepEqual(beforeSend(filtered), filtered);
+  assert.deepEqual(filtered.exception?.values?.map(({ value }) => value), [
+    approved,
+    "An application error occurred.",
+    "An operation accessed a property of undefined.",
+    "A JavaScript chunk failed to load.",
+    "DNS lookup could not resolve a host.",
+    "An operation received an incompatible value.",
+    "Multiple errors occurred.",
+  ]);
+  assert.deepEqual(filtered.exception?.values?.[4].mechanism?.data, { code: "ENOTFOUND" });
+  assert.equal(filtered.exception?.values?.[5].mechanism?.type, "auto.browser.global_handlers.onerror");
+  assert.doesNotMatch(JSON.stringify(filtered), new RegExp(`${SECRET}|TENANT_PRIVATE_CODE`, "u"));
+});
+
+test("original exception code lookup follows represented own data properties without invoking accessors", () => {
+  const beforeSend = createSentryBeforeSend({ service: "web", metadata: METADATA, artifacts: () => [] });
+  const getUnexpectedProperty = (): never => { throw new Error("Original error accessor was invoked"); };
+  const codeAccessor = Object.defineProperty(new Error(SECRET), "code", { get: getUnexpectedProperty });
+  const errors = [codeAccessor];
+  Object.defineProperty(errors, "1", { get: getUnexpectedProperty });
+  const cause = Object.defineProperty(new AggregateError([], SECRET), "errors", { value: errors });
+  const original = Object.defineProperty(new Error(SECRET, { cause }), "suppressed", { get: getUnexpectedProperty });
+  const event: Event = { exception: { values: [
+    { value: SECRET, mechanism: { type: "chained", source: "suppressed", exception_id: 4, parent_id: 0 } },
+    { value: SECRET, mechanism: { type: "chained", source: "errors[1]", exception_id: 3, parent_id: 1 } },
+    { value: SECRET, mechanism: { type: "chained", source: "errors[0]", exception_id: 2, parent_id: 1 } },
+    { value: SECRET, mechanism: { type: "chained", source: "cause", exception_id: 1, parent_id: 0 } },
+    { value: SECRET, mechanism: { type: "auto.core.linked_errors", exception_id: 0 } },
+  ] } };
+  const filtered = beforeSend(event, { originalException: original });
+  assert.ok(filtered);
+  assert.ok(filtered.exception?.values?.every(({ mechanism }) => mechanism?.data === undefined));
+  assert.doesNotMatch(JSON.stringify(filtered), new RegExp(SECRET, "u"));
+});
+
+test("web error context keeps only an opaque user ID and registered route templates", () => {
+  const beforeSend = createSentryBeforeSend({ service: "web", metadata: METADATA, artifacts: () => [] });
+  const user = { id: USER_ID, username: SECRET, email: SECRET, ip_address: SECRET, extra: SECRET };
+  const request = { url: `https://example.invalid/${SECRET}`, method: "PATCH", headers: { cookie: SECRET } };
+  assert.equal(getSentryPageRoute("/chat"), "/chat");
+  assert.equal(getSentryPageRoute("/api/chat"), undefined);
+  assert.equal(getSentryRouteTemplate("/(tracker)/page"), "/");
+  assert.equal(getSentryRouteTemplate("/(public)/share/monthly/[token]/page"), "/share/monthly/[token]");
+  assert.equal(isSentryHttpMethod("GET"), true);
+  assert.equal(isSentryHttpMethod("get"), false);
+  assert.equal(isSentryUserId(USER_ID), true);
+
+  for (const [transaction, expected] of [
+    ["/chat", "/chat"],
+    ["GET /(tracker)/budget/page", "GET /budget"],
+    ["DELETE /api/workspaces/[workspaceId]/delete/route", "DELETE /api/workspaces/[workspaceId]/delete"],
+    ["GET /share/monthly/[token]", "GET /share/monthly/[token]"],
+    [`/chat?${SECRET}`, undefined],
+    [`GET /chat#${SECRET}`, undefined],
+    [`GET /share/monthly/${USER_ID}`, undefined],
+    [`GET /api/workspaces/${SECRET}/delete`, undefined],
+    ["GET /api/chat/route/route", undefined],
+    ["GET  /api/chat", undefined],
+    ["get /chat", undefined],
+    [`${SECRET} /chat`, undefined],
+  ] as const) {
+    const filtered = beforeSend({ user, transaction, request });
+    assert.ok(filtered);
+    assert.deepEqual(beforeSend(filtered), filtered);
+    assert.deepEqual(filtered.user, { id: USER_ID });
+    assert.equal(filtered.transaction, expected);
+    assert.equal(filtered.request, undefined);
+    assert.doesNotMatch(JSON.stringify(filtered), new RegExp(SECRET, "u"));
+  }
+
+  for (const id of [
+    42, SECRET, USER_ID.toUpperCase(), `${USER_ID}\n`, "00000000-0000-0000-0000-000000000000",
+    "a2345678-abcd-4321-1111-123456789abc",
+  ]) {
+    assert.equal(beforeSend({ user: { id }, request })?.user, undefined);
+  }
+
+  const adminBeforeSend = createSentryBeforeSend({ service: "admin", metadata: METADATA, artifacts: () => [] });
+  assert.equal(adminBeforeSend({ transaction: "GET /", request })?.transaction, undefined);
 });
 
 test("invalid canonical artifacts and ambiguous aliases fail closed", () => {
@@ -219,10 +330,11 @@ test("invalid canonical artifacts and ambiguous aliases fail closed", () => {
 test("preserves the source-map association for a real SDK stack with distinct filename and abs_path", async () => {
   const stackParser = createStackParser(nodeStackLineParser(undefined));
   const makeError = compileFunction("return new Error(message);", ["message"], { filename: `file://${SERVER_RUNTIME_PATH}` });
-  const error: Error = makeError(SECRET);
-  assert.ok(error.stack);
+  const nested: Error = Object.assign(makeError(SECRET), { code: "23505" });
+  const error = new Error(SECRET, { cause: nested });
+  assert.ok(nested.stack);
   const priorDebugIds = GLOBAL_OBJ._debugIds;
-  GLOBAL_OBJ._debugIds = { ...priorDebugIds, [error.stack]: DEBUG_ID };
+  GLOBAL_OBJ._debugIds = { ...priorDebugIds, [nested.stack]: DEBUG_ID };
   const sent: Envelope[] = [];
   const beforeSend = createSentryBeforeSend({ service: "web", metadata: METADATA, artifacts: () => ARTIFACTS });
   let prepared: Event | undefined;
@@ -236,13 +348,15 @@ test("preserves the source-map association for a real SDK stack with distinct fi
       },
       flush: async () => true,
     }), { service: "web", metadata: METADATA, artifacts: () => ARTIFACTS }),
-    beforeSend: (event) => {
+    beforeSend: (event, hint) => {
       prepared = event;
-      return beforeSend(event);
+      return beforeSend(event, hint);
     },
-    integrations: [],
+    integrations: [linkedErrorsIntegration()],
     stackParser,
+    dataCollection: { userInfo: false },
   });
+  client.init();
   client.addEventProcessor((event: Event) => {
     const frame = event.exception?.values?.[0].stacktrace?.frames?.at(-1);
     assert.equal(frame?.filename, SERVER_RUNTIME_PATH);
@@ -256,7 +370,11 @@ test("preserves the source-map association for a real SDK stack with distinct fi
     assert.deepEqual(getDebugImagesForResources(stackParser, [`file://${SERVER_RUNTIME_PATH}`]), [
       { type: "sourcemap", code_file: `file://${SERVER_RUNTIME_PATH}`, debug_id: DEBUG_ID },
     ]);
-    client.captureException(error);
+    const scope = new Scope();
+    scope.setClient(client);
+    scope.setUser({ id: USER_ID, email: SECRET });
+    scope.setTransactionName("DELETE /api/workspaces/[workspaceId]/delete/route");
+    scope.captureException(error);
     assert.equal(await client.close(1000), true);
     assert.ok(prepared);
     const frame = prepared.exception?.values?.[0].stacktrace?.frames?.at(-1);
@@ -265,9 +383,17 @@ test("preserves the source-map association for a real SDK stack with distinct fi
     assert.deepEqual(prepared.debug_meta?.images, [{ type: "sourcemap", code_file: SERVER_RUNTIME_PATH, debug_id: DEBUG_ID }]);
 
     assert.equal(sent.length, 1);
-    const filtered = beforeSend(prepared);
+    const filtered = beforeSend(prepared, { originalException: error });
     assert.ok(filtered);
     assert.deepEqual(sent[0][1][0][1], filtered);
+    assert.deepEqual(beforeSend(filtered), filtered);
+    assert.equal(filtered.exception?.values?.[0].value, "A database uniqueness constraint was violated.");
+    assert.equal(filtered.exception?.values?.[0].mechanism?.source, "cause");
+    assert.deepEqual(filtered.exception?.values?.[0].mechanism?.data, { code: "23505" });
+    assert.equal(filtered.exception?.values?.[1].mechanism?.data, undefined);
+    assert.deepEqual(filtered.user, { id: USER_ID });
+    assert.equal(filtered.transaction, "DELETE /api/workspaces/[workspaceId]/delete");
+    assert.doesNotMatch(JSON.stringify(filtered), new RegExp(SECRET, "u"));
     assert.deepEqual(filtered.exception?.values?.[0].stacktrace?.frames, [
       { filename: SERVER_FILE, abs_path: SERVER_FILE, lineno: 1, colno: 8, in_app: true },
     ]);
@@ -277,13 +403,15 @@ test("preserves the source-map association for a real SDK stack with distinct fi
   }
 });
 
-test("message-only errors use a constant and non-error event types are discarded", () => {
+test("message-only errors retain exact approved text and discard arbitrary text and non-error event types", () => {
   const beforeSend = createSentryBeforeSend({ service: "auth", metadata: METADATA, artifacts: () => [] });
-  assert.deepEqual(JSON.parse(JSON.stringify(beforeSend({ message: SECRET }))), {
+  assert.deepEqual(JSON.parse(JSON.stringify(beforeSend({ message: SECRET, logentry: { message: SECRET, params: [SECRET] } }))), {
     ...METADATA,
     tags: { service: "auth" },
-    message: "Error details withheld",
+    message: "An application error occurred.",
   });
+  assert.equal(beforeSend({ message: "ResizeObserver loop limit exceeded" })?.message, "ResizeObserver loop limit exceeded");
+  assert.equal(beforeSend({ message: `ResizeObserver loop limit exceeded ${SECRET}` })?.message, "An application error occurred.");
   for (const type of ["transaction", "profile", "replay_event", "feedback"] as const) {
     assert.equal(beforeSend({ type, message: SECRET }), null);
   }
@@ -303,7 +431,7 @@ test("the SDK transport only forwards filtered errors, including errors that byp
     () => Reflect.apply(createSentryErrorTransport, undefined, [transportFactory, unsafeBeforeSend]),
     /Unsupported Sentry service/u,
   );
-  const transport = createSentryErrorTransport(transportFactory, { service: "api", metadata: METADATA, artifacts: () => [] });
+  const transport = createSentryErrorTransport(transportFactory, { service: "web", metadata: METADATA, artifacts: () => [] });
   let beforeSendCalls = 0;
   const client = new ServerRuntimeClient({
     dsn: DSN,
@@ -320,8 +448,14 @@ test("the SDK transport only forwards filtered errors, including errors that byp
   });
   client.captureEvent({
     event_id: EVENT_ID,
-    exception: { values: [{ type: "TypeError", value: SECRET }] },
-    request: { data: SECRET },
+    user: { id: USER_ID, username: SECRET },
+    transaction: "POST /api/chat",
+    tags: { code: SECRET },
+    exception: { values: [
+      { type: "Error", value: SECRET, mechanism: { type: "chained", source: "cause", data: { code: SECRET } } },
+      { type: "TypeError", value: "Failed to fetch", mechanism: { type: "auto.browser.global_handlers.onunhandledrejection" } },
+    ] },
+    request: { url: `https://example.invalid/chat?${SECRET}`, data: SECRET },
   }, { data: { __sentry__: true } });
   await client.sendEnvelope([{ trace: { trace_id: SECRET } }, [[
     { type: "client_report" },
@@ -337,4 +471,11 @@ test("the SDK transport only forwards filtered errors, including errors that byp
     assert.equal(items[0][0].type, "event");
     assert.doesNotMatch(JSON.stringify(items[0][1]), new RegExp(SECRET, "u"));
   }
+  const bypassedEvent = sent[1][1][0][1] as Event;
+  assert.deepEqual(bypassedEvent.user, { id: USER_ID });
+  assert.equal(bypassedEvent.transaction, "POST /api/chat");
+  assert.deepEqual(bypassedEvent.exception?.values?.map(({ value }) => value), [
+    "An application error occurred.",
+    "Failed to fetch",
+  ]);
 });
