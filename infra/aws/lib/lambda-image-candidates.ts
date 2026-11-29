@@ -166,7 +166,7 @@ export const lambdaImageCandidates = (
       RESEND_API_KEY_SECRET_ARN: props.resendApiKeySecretArn,
       RESEND_FROM_EMAIL: props.resendSenderEmail,
       // The colon requires RFC 5322 quoting in the Resend From mailbox.
-      RESEND_FROM_NAME: '"Nentaf: expense budget tracker"',
+      RESEND_FROM_NAME: '"Nentaf: Expense budget tracker"',
     },
   });
   props.customEmailSenderKey.grantDecrypt(email);

@@ -172,7 +172,7 @@ export default async function RootLayout(props: Readonly<{ children: React.React
                         <FilteredBanner />
                         <header className="topbar">
                           <a href="https://nentaf.com/" className="topbar-brand" lang="en" dir="ltr">
-                            <span className="brand-full">Nentaf: expense budget tracker</span>
+                            <span className="brand-full">Nentaf: Expense budget tracker</span>
                             <span className="brand-short">Nentaf</span>
                           </a>
                           <div className="topbar-controls">
