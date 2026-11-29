@@ -382,11 +382,18 @@ test("CDK passes the selected Flashcards policy to the collector and rejects inc
   }
 });
 
-test("the local context rejects invalid policy values before dropping falsy settings", () => {
+test("the local context rejects invalid policy and allowlist types before dropping falsy settings", () => {
   const app = new cdk.App();
-  for (const invalid of [false, 0, null]) {
-    const context = JSON.stringify({ websiteAnalyticsVisitorPolicy: invalid });
-    assert.throws(() => applyLocalContext(app, context), /websiteAnalyticsVisitorPolicy must be a string/u);
+  for (const key of [
+    "websiteAnalyticsVisitorPolicy",
+    "websiteAnalyticsConsentExemptCountries",
+    "websiteAnalyticsDailyHashCountries",
+    "websiteAnalyticsAggregateCountries",
+  ]) {
+    for (const invalid of [false, 0, null]) {
+      const context = JSON.stringify({ [key]: invalid });
+      assert.throws(() => applyLocalContext(app, context), { message: `CDK context ${key} must be a string` });
+    }
   }
   applyLocalContext(app, '{"websiteAnalyticsVisitorPolicy":"flashcards"}');
   assert.equal(readWebsiteAnalyticsSettings(app).visitorPolicy, "flashcards");
