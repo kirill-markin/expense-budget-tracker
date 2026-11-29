@@ -12,6 +12,7 @@ import { Construct } from "constructs";
 import { CHAT_SANDBOX_RESERVED_CONCURRENCY } from "./chat-sandbox";
 import { MCP_CAPACITY_BUDGET, MCP_TIMEOUT_BUDGET } from "./mcp-gateway";
 import type { NentafDomains } from "./nentaf-domains";
+import type { SentryDeployment } from "./sentry-deployment";
 
 const LAMBDA_NODE_IMAGE_BASES: Readonly<Record<"amd64" | "arm64", string>> = JSON.parse(
   readFileSync(path.join(__dirname, "../lambda-images/bases.json"), "utf8"),
@@ -37,20 +38,28 @@ export type LambdaImageCandidates = Readonly<Record<LambdaImageCandidateName, la
 // Apply after root .env example negations so CDK can prune output directories.
 export const LAMBDA_IMAGE_ASSET_EXCLUDES: ReadonlyArray<string> = ["**/cdk.out", "**/cdk.out/**"];
 
-export const lambdaImageCode: LambdaImageCodeFactory = (name) => {
-  const arm = name === "sandbox";
-  const target = name === "website-analytics-retention" ? "website-analytics-writer" : name;
-  return lambda.DockerImageCode.fromImageAsset(path.join(__dirname, "../../.."), {
-    file: "infra/aws/lambda-images/Dockerfile",
-    platform: arm ? Platform.LINUX_ARM64 : Platform.LINUX_AMD64,
-    buildArgs: { AWS_NODE_BASE: LAMBDA_NODE_IMAGE_BASES[arm ? "arm64" : "amd64"], FUNCTION: target },
-    cmd: [name === "website-analytics-retention" ? "index.retentionHandler" : "index.handler"],
-    ignoreMode: cdk.IgnoreMode.DOCKER,
-    exclude: [...LAMBDA_IMAGE_ASSET_EXCLUDES],
-  });
-};
+export function lambdaImageCode(sentry: SentryDeployment["backend"]): LambdaImageCodeFactory {
+  return (name) => {
+    const arm = name === "sandbox";
+    const retention = name === "website-analytics-retention";
+    return lambda.DockerImageCode.fromImageAsset(path.join(__dirname, "../../.."), {
+      ...sentry.image,
+      file: "infra/aws/lambda-images/Dockerfile",
+      platform: arm ? Platform.LINUX_ARM64 : Platform.LINUX_AMD64,
+      buildArgs: {
+        ...sentry.image.buildArgs,
+        AWS_NODE_BASE: LAMBDA_NODE_IMAGE_BASES[arm ? "arm64" : "amd64"],
+        FUNCTION: retention ? "website-analytics-writer" : name,
+      },
+      cmd: [retention ? "index.retentionHandler" : "index.handler"],
+      ignoreMode: cdk.IgnoreMode.DOCKER,
+      exclude: [...LAMBDA_IMAGE_ASSET_EXCLUDES],
+    });
+  };
+}
 
 export interface LambdaImageCandidatesProps {
+  sentryEnvironment: Readonly<Record<string, string>>;
   vpc: ec2.Vpc;
   lambdaSg: ec2.SecurityGroup;
   db: rds.DatabaseInstance;
@@ -86,6 +95,7 @@ export const lambdaImageCandidates = (
   ): lambda.DockerImageFunction => {
     const fn = new lambda.DockerImageFunction(scope, `LambdaImageCandidate${name}`, {
       ...options,
+      environment: { ...options.environment, ...props.sentryEnvironment },
       code: createCode(name),
       architecture: name === "sandbox" ? lambda.Architecture.ARM_64 : lambda.Architecture.X86_64,
     });

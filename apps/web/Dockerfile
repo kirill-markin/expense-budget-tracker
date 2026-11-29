@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # --- Stage 1: Install dependencies ---
 FROM node:26.13.1-alpine AS npm
 RUN npm install --global npm@12.2.3
@@ -25,7 +26,17 @@ COPY --from=deps /workspace/node_modules ./node_modules
 COPY . .
 # The direct Next.js build skips the web workspace's prebuild hook.
 RUN npm run build:shared
-RUN cd apps/web && node scripts/copy-pdfjs-assets.mjs && ../../node_modules/.bin/next build
+ARG NEXT_PUBLIC_SENTRY_DSN
+ARG SENTRY_RELEASE
+ARG SENTRY_ENVIRONMENT
+ARG SENTRY_ORG
+ARG SENTRY_PROJECT
+ARG SENTRY_URL
+RUN cd apps/web && node scripts/copy-pdfjs-assets.mjs
+RUN --mount=type=secret,id=SENTRY_AUTH_TOKEN,env=SENTRY_AUTH_TOKEN \
+    if [ -n "$SENTRY_PROJECT" ] && [ -z "$SENTRY_AUTH_TOKEN" ]; then \
+        echo "Web source map upload requires the SENTRY_AUTH_TOKEN build secret." >&2; exit 1; \
+    fi && cd apps/web && SENTRY_CLI_NO_TELEMETRY=1 ../../node_modules/.bin/next build
 
 # --- Stage 3: Production runner ---
 FROM node:26.13.1-alpine AS runner

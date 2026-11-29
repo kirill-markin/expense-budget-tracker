@@ -11,14 +11,17 @@
     "build:shared": "npm run build --workspace @expense-budget-tracker/agent-shared --workspace @expense-budget-tracker/sentry-policy"
   },
   "devDependencies": {
-    "ajv-cli": "5.0.0"
+    "@sentry/cli": "3.8.2",
+    "ajv-cli": "5.0.0",
+    "sentry": "0.50.0"
   },
   "allowScripts": {
     "esbuild@0.28.2": true,
     "fsevents@2.3.3": true,
     "protobufjs": false,
     "@mongodb-js/zstd": false,
-    "node-liblzma": false
+    "node-liblzma": false,
+    "@sentry/cli": false
   },
   "overrides": {
     "fast-json-patch": "3.1.2",

@@ -50,13 +50,16 @@ async function flushWithinDeadline(context: Context): Promise<void> {
   }
 }
 
-export function wrapLambdaHandler<T extends AsyncLambdaHandler>(service: LambdaService, handler: T, debugIdFile: URL): T {
+export function createLambdaSentryWrapper(
+  service: LambdaService,
+  debugIdFile: URL,
+): <T extends AsyncLambdaHandler>(handler: T) => T {
   const config = parseSentryConfig({
     dsn: process.env.SENTRY_DSN,
     environment: process.env.SENTRY_ENVIRONMENT,
-    release: process.env.SENTRY_RELEASE,
+    release: process.env.SENTRY_BUILD_RELEASE,
   });
-  if (!config) return handler;
+  if (!config) return (handler) => handler;
 
   const artifacts: readonly SentryArtifact[] = [{
     codeFile: "/var/task/index.mjs",
@@ -65,6 +68,7 @@ export function wrapLambdaHandler<T extends AsyncLambdaHandler>(service: LambdaS
   const policy: SentryEventPolicyOptions = { service, metadata: config, artifacts: () => artifacts };
   Sentry.init({
     ...config,
+    release: config.release ?? "",
     debug: false,
     defaultIntegrations: false,
     enableRuntimeChannelInjection: false,
@@ -82,7 +86,7 @@ export function wrapLambdaHandler<T extends AsyncLambdaHandler>(service: LambdaS
     transport: createSentryErrorTransport(Sentry.makeNodeTransport, policy),
   });
 
-  return ((event: never, context: Context): Promise<unknown> => {
+  return <T extends AsyncLambdaHandler>(handler: T): T => ((event: never, context: Context): Promise<unknown> => {
     context.callbackWaitsForEmptyEventLoop = false;
     return Sentry.withIsolationScope(async () => {
       try {

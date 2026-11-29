@@ -25,4 +25,6 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Build and invoke real AWS Lambda images
+        env:
+          DOCKER_BUILDKIT: '1'
         run: node scripts/checks/check-lambda-images.mjs ${{ matrix.architecture }}

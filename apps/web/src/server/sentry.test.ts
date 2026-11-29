@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { Envelope, EventItem } from "@sentry/core";
 import * as Sentry from "@sentry/nextjs";
 
-import { configureSentry } from "../../configureSentry";
+import { configureSentry, stageNextSourceMapPairs } from "../../configureSentry";
 import { captureNextProxyError, captureNextRequestError, initNextServerSentry } from "./sentry";
 
 const DEBUG_ID = "11111111-1111-1111-1111-111111111111";
@@ -29,6 +30,44 @@ test("unconfigured Next builds embed an empty release", () => {
     }
   } finally {
     process.env = environment;
+  }
+});
+
+test("Next map staging includes only regular JavaScript and map pairs and excludes manifests", () => {
+  const temporary = mkdtempSync(join(tmpdir(), "next-sentry-map-test-"));
+  const source = join(temporary, "source");
+  const staged = join(temporary, "staged");
+  try {
+    mkdirSync(join(source, "chunks"), { recursive: true });
+    const withMap = (code: string, reference: string): string =>
+      `${code}\n//# debugId=${DEBUG_ID}\n//# sourceMappingURL=${reference}\n`;
+    const map = JSON.stringify({ version: 3, sources: ["fixture.ts"], mappings: "AAAA", debugId: DEBUG_ID });
+
+    for (const manifest of ["server-reference-manifest.js", "chunks/page_client-reference-manifest.js"]) {
+      writeFileSync(join(source, manifest), withMap(PRIVATE, manifest.split("/").at(-1) + ".map"));
+      writeFileSync(join(source, manifest + ".map"), map);
+    }
+    writeFileSync(join(source, "unpaired.js"), PRIVATE);
+    writeFileSync(join(source, "orphan.js.map"), PRIVATE);
+    writeFileSync(join(temporary, "outside.js"), withMap(PRIVATE, "linked.js.map"));
+    symlinkSync(join(temporary, "outside.js"), join(source, "linked.js"));
+    writeFileSync(join(source, "linked.js.map"), map);
+    assert.equal(stageNextSourceMapPairs(source, staged), false);
+
+    const script = withMap("export const fixture = 42;", "named%5Bchunk%5D.mjs.map");
+    writeFileSync(join(source, "chunks", "fixture.mjs"), script);
+    writeFileSync(join(source, "chunks", "named[chunk].mjs.map"), map);
+    assert.equal(stageNextSourceMapPairs(source, staged), true);
+    assert.deepEqual(readdirSync(staged), ["chunks"]);
+    assert.deepEqual(readdirSync(join(staged, "chunks")).sort(), ["fixture.mjs", "named[chunk].mjs.map"]);
+    assert.equal(readFileSync(join(staged, "chunks", "fixture.mjs"), "utf8"), script);
+    assert.equal(readFileSync(join(staged, "chunks", "named[chunk].mjs.map"), "utf8"), map);
+
+    writeFileSync(join(source, "chunks", "fixture.mjs"), withMap("export {};", "%2e%2e%2forphan.js.map"));
+    assert.throws(() => stageNextSourceMapPairs(source, staged), /Invalid Next\.js source map reference/u);
+
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
   }
 });
 

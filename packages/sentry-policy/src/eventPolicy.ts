@@ -5,6 +5,7 @@ import { createStackArtifactLookup, findStackArtifact, type SentryArtifactInvent
 
 const SERVICES = [
   "web", "admin", "auth", "fx", "authorizer", "api", "mcp", "admin-reader", "sandbox", "signup", "email",
+  "website-analytics-collector", "website-analytics-writer", "website-analytics-coverage",
 ] as const;
 export type SentryService = typeof SERVICES[number];
 

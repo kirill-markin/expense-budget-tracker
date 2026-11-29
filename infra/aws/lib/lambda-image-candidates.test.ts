@@ -17,6 +17,7 @@ import { customEmailSenderKey } from "./custom-email-sender";
 import { fxFetcher } from "./fx-fetcher";
 import { mcpGateway } from "./mcp-gateway";
 import { readNentafDomains } from "./nentaf-domains";
+import { readSentryDeployment } from "./sentry-deployment";
 
 test("Lambda image staging prunes CDK output after root Docker ignore negations", (): void => {
   const root = path.join(__dirname, "../../..");
@@ -58,7 +59,12 @@ test("production image functions have isolated roles, preserved budgets and dire
   const repository = ecr.Repository.fromRepositoryArn(
     stack, "TestImageRepository", "arn:aws:ecr:eu-central-1:123456789012:repository/candidate-test",
   );
+  const { lambdaRuntime } = readSentryDeployment({
+    SENTRY_BACKEND_DSN: "https://0123456789abcdef0123456789abcdef@example.invalid/123",
+    SENTRY_RELEASE: "645a2b9f5bc5becfe2d3bd5b259e5773c933c124",
+  });
   const functions = lambdaImageCandidates(stack, {
+    sentryEnvironment: lambdaRuntime,
     vpc,
     lambdaSg: new ec2.SecurityGroup(stack, "LambdaSg", { vpc }),
     db: new rds.DatabaseInstance(stack, "Db", {
@@ -204,6 +210,13 @@ test("production image functions have isolated roles, preserved budgets and dire
   template.allResourcesProperties("AWS::Lambda::Function", {
     PackageType: "Image",
     FunctionName: Match.absent(),
+    Environment: {
+      Variables: Match.objectLike({
+        ...lambdaRuntime,
+        SENTRY_RELEASE: Match.absent(),
+        SENTRY_BUILD_RELEASE: Match.absent(),
+      }),
+    },
   });
   template.hasResourceProperties("AWS::Lambda::Function", {
     Architectures: ["arm64"],

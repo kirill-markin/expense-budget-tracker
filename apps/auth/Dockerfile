@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM node:26.13.1-alpine AS npm
 RUN npm install --global npm@12.2.3
 
@@ -25,7 +26,21 @@ WORKDIR /workspace
 
 COPY --from=deps /workspace/node_modules ./node_modules
 COPY . .
-RUN npm run build --workspace expense-tracker-auth
+RUN SENTRY_CLI_NO_TELEMETRY=1 npm run build --workspace expense-tracker-auth
+ARG SENTRY_RELEASE
+ARG SENTRY_ENVIRONMENT
+ARG SENTRY_ORG
+ARG SENTRY_PROJECT
+ARG SENTRY_URL
+RUN --mount=type=secret,id=SENTRY_AUTH_TOKEN,env=SENTRY_AUTH_TOKEN \
+    if [ -n "$SENTRY_PROJECT" ]; then \
+        if [ -z "$SENTRY_AUTH_TOKEN" ]; then \
+            echo "Auth source map upload requires the SENTRY_AUTH_TOKEN build secret." >&2; exit 1; \
+        fi; \
+        node_modules/.bin/sentry-cli sourcemaps upload apps/auth/dist \
+            --release "$SENTRY_RELEASE" --url-prefix '~/apps/auth/dist' \
+            --ext js --ext map --ignore '*.d.ts.map' --no-rewrite --strict --wait-for 120 || exit 1; \
+    fi && find apps/auth/dist -type f -name '*.map' -delete
 
 FROM npm AS prod-deps
 

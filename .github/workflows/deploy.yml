@@ -59,6 +59,13 @@ jobs:
     needs: lambda_images
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 90
+    env:
+      SENTRY_ORG: samo-danni-eood
+      SENTRY_URL: https://de.sentry.io
+      SENTRY_WEB_PROJECT: nentaf-web
+      SENTRY_BACKEND_PROJECT: nentaf-backend
+      SENTRY_ENVIRONMENT: production
+      SENTRY_CLI_NO_TELEMETRY: '1'
     outputs:
       smoke_sites: ${{ steps.smoke_sites.outputs.sites }}
       web_smoke_sites: ${{ steps.smoke_sites.outputs.web_sites }}
@@ -143,7 +150,7 @@ jobs:
         run: npm ci
 
       - name: Build shared package
-        run: npm --workspace @expense-budget-tracker/agent-shared run build
+        run: npm run build:shared
 
       - name: Enable x86 Lambda image builds on the ARM deploy runner
         uses: docker/setup-qemu-action@v4.4.0
@@ -164,8 +171,15 @@ jobs:
       # CDK builds Docker images (fromAsset), pushes to bootstrap ECR,
       # and updates all infrastructure in one pass.
       - name: CDK deploy
+        shell: bash
+        id: cdk
         working-directory: infra/aws
         env:
+          DOCKER_BUILDKIT: '1'
+          SENTRY_WEB_DSN: ${{ github.repository == 'kirill-markin/expense-budget-tracker' && github.ref == 'refs/heads/main' && vars.SENTRY_WEB_DSN || '' }}
+          SENTRY_BACKEND_DSN: ${{ github.repository == 'kirill-markin/expense-budget-tracker' && github.ref == 'refs/heads/main' && secrets.SENTRY_BACKEND_DSN || '' }}
+          SENTRY_AUTH_TOKEN: ${{ github.repository == 'kirill-markin/expense-budget-tracker' && github.ref == 'refs/heads/main' && secrets.SENTRY_AUTH_TOKEN || '' }}
+          SENTRY_RELEASE: ${{ github.sha }}
           CDK_NENTAF_DOMAIN_NAME: ${{ vars.CDK_NENTAF_DOMAIN_NAME }}
           CDK_NENTAF_CERTIFICATE_ARN: ${{ secrets.CDK_NENTAF_CERTIFICATE_ARN }}
           CDK_NENTAF_API_CERTIFICATE_ARN: ${{ secrets.CDK_NENTAF_API_CERTIFICATE_ARN }}
@@ -177,6 +191,32 @@ jobs:
           CDK_WEBSITE_ANALYTICS_DAILY_HASH_COUNTRIES: ${{ vars.CDK_WEBSITE_ANALYTICS_DAILY_HASH_COUNTRIES }}
           CDK_WEBSITE_ANALYTICS_AGGREGATE_COUNTRIES: ${{ vars.CDK_WEBSITE_ANALYTICS_AGGREGATE_COUNTRIES }}
         run: |
+          projects=()
+          [[ -z "${SENTRY_WEB_DSN//[[:space:]]/}" ]] || projects+=("$SENTRY_WEB_PROJECT")
+          [[ -z "${SENTRY_BACKEND_DSN//[[:space:]]/}" ]] || projects+=("$SENTRY_BACKEND_PROJECT")
+          if (( ${#projects[@]} )); then
+            if [[ -z "${SENTRY_AUTH_TOKEN//[[:space:]]/}" ]]; then
+              echo "::error::Hosted Sentry is enabled. Configure the SENTRY_AUTH_TOKEN secret to upload source maps."
+              exit 1
+            fi
+            if [[ "$(git rev-parse HEAD)" != "$SENTRY_RELEASE" ]]; then
+              echo "::error::The checked-out commit does not match the Sentry release SHA."
+              exit 1
+            fi
+            release="$SENTRY_ORG/$SENTRY_RELEASE"
+            project_list=$(IFS=,; echo "${projects[*]}")
+            ../../node_modules/.bin/sentry release create "$release" --project "$project_list" \
+              --ref "$SENTRY_RELEASE" --url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$SENTRY_RELEASE"
+            ../../node_modules/.bin/sentry release view "$release" --json --fields version,projects | \
+              node --import tsx --input-type=module -e '
+                import { readFileSync } from "node:fs";
+                import { verifySentryReleaseProjects } from "./lib/sentry-deployment.ts";
+                verifySentryReleaseProjects(process.env, JSON.parse(readFileSync(0, "utf8")));
+              '
+            ../../node_modules/.bin/sentry release set-commits "$release" --commit "$GITHUB_REPOSITORY@$SENTRY_RELEASE"
+            echo "sentry_enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
           # Quoted delimiter: GitHub expands the expressions before the shell runs,
           # so an unquoted heredoc would let the shell mangle secrets containing
           # $, backticks or backslashes and deploy a secret nobody can reproduce.
@@ -260,6 +300,13 @@ jobs:
         run: bash scripts/check-web-readiness.sh
         env:
           READINESS_URL: https://app.${{ vars.CDK_DOMAIN_NAME }}/api/health
+
+      - name: Finalize deployed Sentry release
+        if: github.repository == 'kirill-markin/expense-budget-tracker' && github.ref == 'refs/heads/main' && steps.cdk.outputs.sentry_enabled == 'true'
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_RELEASE: ${{ github.sha }}
+        run: node_modules/.bin/sentry release finalize "$SENTRY_ORG/$SENTRY_RELEASE"
 
       # Ensure exchange rates are up to date (idempotent — ON CONFLICT DO NOTHING)
       - name: Seed exchange rates

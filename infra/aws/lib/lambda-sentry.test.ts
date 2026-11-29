@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import type { Context } from "aws-lambda";
 import * as Sentry from "@sentry/aws-serverless";
 
-import { wrapLambdaHandler } from "../lambda/sentry";
+import { createLambdaSentryWrapper } from "../lambda/sentry";
 
 function sentryDebugIdFile(t: TestContext): URL {
   const directory: string = mkdtempSync(join(__dirname, ".sentry-test-"));
@@ -24,7 +24,8 @@ function sentryDebugIdFile(t: TestContext): URL {
   const settings = {
     SENTRY_DSN: "https://0123456789abcdef0123456789abcdef@example.invalid/123",
     SENTRY_ENVIRONMENT: "test",
-    SENTRY_RELEASE: "",
+    SENTRY_BUILD_RELEASE: "image-check-release",
+    SENTRY_RELEASE: "runtime-release-must-not-win",
   };
   for (const [key, value] of Object.entries(settings)) {
     const previous: string | undefined = process.env[key];
@@ -46,12 +47,12 @@ test("checks the response reserve before and after exception conversion", async 
   let remainingAfterFailure: number = 50;
   const fault = new Error("synthetic invocation fault");
   const response = { statusCode: 200 };
-  const handler = wrapLambdaHandler("api", async (shouldThrow: boolean, context: Context) => {
+  const handler = createLambdaSentryWrapper("api", sentryDebugIdFile(t))(async (shouldThrow: boolean, context: Context) => {
     assert.equal(context.callbackWaitsForEmptyEventLoop, false);
     remainingMs = shouldThrow ? remainingAfterFailure : 101;
     if (shouldThrow) throw fault;
     return response;
-  }, sentryDebugIdFile(t));
+  });
   const client = Sentry.getClient();
   const transport = client?.getTransport();
   assert.ok(client && transport);
@@ -79,7 +80,7 @@ for (const [remainingMs, totalMs, phaseMs] of [[141, 41, 20], [2_000, 500, 250]]
   test(`caps Sentry flush with ${remainingMs} ms left in the invocation`, { timeout: 1_000 }, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const response = { statusCode: 200 };
-    const handler = wrapLambdaHandler("api", async (_event: undefined, _context: Context) => response, sentryDebugIdFile(t));
+    const handler = createLambdaSentryWrapper("api", sentryDebugIdFile(t))(async (_event: undefined, _context: Context) => response);
     const client = Sentry.getClient();
     assert.ok(client);
     let sdkTimeoutMs: number | undefined;
@@ -102,7 +103,7 @@ for (const [remainingMs, totalMs, phaseMs] of [[141, 41, 20], [2_000, 500, 250]]
 test("reports uncaught failures once per invocation without annotating the error", async (t) => {
   const fault = new Error("synthetic invocation fault");
   const propertyKeys = Reflect.ownKeys(fault);
-  const handler = wrapLambdaHandler("api", async (_event: undefined, _context: Context) => { throw fault; }, sentryDebugIdFile(t));
+  const handler = createLambdaSentryWrapper("api", sentryDebugIdFile(t))(async (_event: undefined, _context: Context) => { throw fault; });
   const transport = Sentry.getClient()?.getTransport();
   assert.ok(transport);
   const send = t.mock.method(transport, "send", async (_envelope: Parameters<typeof transport.send>[0]) => ({}));
@@ -115,6 +116,7 @@ test("reports uncaught failures once per invocation without annotating the error
     assert.equal(item[0].type, "event");
     const event = item[1] as Awaited<ReturnType<Sentry.NodeClient["eventFromException"]>>;
     assert.equal(event.exception?.values?.[0]?.mechanism?.handled, false);
+    assert.equal(event.release, "image-check-release");
     assert.deepEqual(Reflect.ownKeys(fault), propertyKeys);
   }
 });

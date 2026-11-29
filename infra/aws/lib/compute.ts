@@ -11,10 +11,12 @@ import { Construct } from "constructs";
 import * as path from "path";
 import { CHAT_FILES_EXPIRATION_DAYS, CHAT_FILES_OBJECT_PREFIX } from "./chat-files-bucket";
 import type { BrowserDomains, NentafDomains } from "./nentaf-domains";
+import type { SentryDeployment } from "./sentry-deployment";
 import type { WebsiteAnalyticsDbSecrets } from "./website-analytics";
 import { WEBSITE_ANALYTICS_API_DOMAIN } from "./website-analytics-gateway";
 
 export interface ComputeProps extends BrowserDomains {
+  sentry: SentryDeployment;
   vpc: ec2.Vpc;
   ecsSg: ec2.SecurityGroup;
   db: rds.DatabaseInstance;
@@ -169,6 +171,8 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
     // excluded: the walker still descends to these exact files.
     "!apps/web",
     "apps/web/**",
+    "!apps/web/configureSentry.ts",
+    "!apps/web/src/server/sentry.ts",
     "!apps/web/src/app/styles/tokens.css",
     "!apps/web/src/app/styles/reset.css",
     "!packages",
@@ -197,6 +201,7 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
   const cluster = new ecs.Cluster(scope, "Cluster", { vpc: props.vpc });
 
   const webDockerImageAsset = new DockerImageAsset(scope, "WebDockerImageAsset", {
+    ...props.sentry.web.image,
     directory: path.join(__dirname, "../../.."),
     file: "apps/web/Dockerfile",
     exclude: webDockerAssetExclude,
@@ -205,12 +210,14 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
   });
 
   const authImage = ecs.ContainerImage.fromAsset(path.join(__dirname, "../../.."), {
+    ...props.sentry.backend.image,
     file: "apps/auth/Dockerfile",
     exclude: authDockerAssetExclude,
     ignoreMode: cdk.IgnoreMode.DOCKER,
     platform: Platform.LINUX_ARM64,
   });
   const adminImage = ecs.ContainerImage.fromAsset(path.join(__dirname, "../../.."), {
+    ...props.sentry.backend.image,
     file: "apps/admin/Dockerfile",
     exclude: adminDockerAssetExclude,
     ignoreMode: cdk.IgnoreMode.DOCKER,
@@ -373,6 +380,7 @@ function createBrowserServices(
     portMappings: [{ containerPort: 8080 }],
     // Full list of ECS env vars is also documented in .env.example
     environment: {
+      ...props.sentry.web.runtime,
       AUTH_MODE: "cognito",
       HOSTNAME: "0.0.0.0",
       CORS_ORIGIN: `https://${domains.appDomain}`,
@@ -482,6 +490,7 @@ function createBrowserServices(
     image: authImage,
     portMappings: [{ containerPort: 8081 }],
     environment: {
+      ...props.sentry.backend.runtime,
       PORT: "8081",
       COGNITO_CLIENT_ID: props.userPoolClientId,
       COGNITO_LOCALIZED_CLIENT_IDS: props.localizedClientIdsJson,
@@ -556,6 +565,7 @@ function createBrowserServices(
     image: adminImage,
     portMappings: [{ containerPort: 8080 }],
     environment: {
+      ...props.sentry.backend.runtime,
       ADMIN_AUTH_MODE: "cognito",
       ADMIN_ORIGIN: `https://${domains.adminDomain}`,
       AUTH_DOMAIN: domains.authDomain,

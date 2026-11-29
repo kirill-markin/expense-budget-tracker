@@ -70,6 +70,7 @@ export function websiteAnalyticsDbSecrets(scope: Construct): WebsiteAnalyticsDbS
 }
 
 type WebsiteAnalyticsProps = Readonly<{
+  sentryEnvironment: Readonly<Record<string, string>>;
   vpc: ec2.Vpc;
   dbSecurityGroup: ec2.SecurityGroup;
   dbHost: string;
@@ -138,6 +139,7 @@ export function websiteAnalytics(
     reservedConcurrentExecutions: COLLECTOR_CONCURRENCY,
     timeout: cdk.Duration.seconds(8),
     environment: {
+      ...props.sentryEnvironment,
       ANALYTICS_ENABLED: String(settings.enabled),
       ANALYTICS_EDGE_CIDRS: props.edgeCidrs.join(","),
       ANALYTICS_EDGE_SECRET_ARN: stack.formatArn({ service: "secretsmanager", resource: "secret", resourceName: EDGE_SECRET_NAME, arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME }),

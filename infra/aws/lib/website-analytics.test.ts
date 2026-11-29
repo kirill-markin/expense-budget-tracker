@@ -12,6 +12,7 @@ import { readCloudflareCidrs } from "./cloudflare-cidrs";
 import { readNentafDomains } from "./nentaf-domains";
 import { readWebsiteAnalyticsSettings, websiteAnalytics, websiteAnalyticsDbSecrets } from "./website-analytics";
 import { websiteAnalyticsMonitoring } from "./website-analytics-monitoring";
+import { readSentryDeployment } from "./sentry-deployment";
 
 const edgeCidrs = readCloudflareCidrs();
 const certificateArn = "arn:aws:acm:eu-central-1:123456789012:certificate/00000000-0000-0000-0000-000000000000";
@@ -33,7 +34,12 @@ function fixture(context: Readonly<Record<string, string>>) {
   const dbSecurityGroup = new ec2.SecurityGroup(stack, "DbSg", { vpc });
   const dbSecrets = websiteAnalyticsDbSecrets(scope);
   const repository = ecr.Repository.fromRepositoryName(stack, "ImageRepository", "fixture");
+  const { lambdaRuntime } = readSentryDeployment({
+    SENTRY_BACKEND_DSN: "https://0123456789abcdef0123456789abcdef@example.invalid/123",
+    SENTRY_RELEASE: "645a2b9f5bc5becfe2d3bd5b259e5773c933c124",
+  });
   const functions = websiteAnalytics(scope, {
+    sentryEnvironment: lambdaRuntime,
     vpc, dbSecurityGroup, dbSecrets, settings, dbHost: "database.example.local",
     edgeCidrs: [...edgeCidrs.v4, ...edgeCidrs.v6],
   }, (name) => lambda.DockerImageCode.fromEcr(repository, { tagOrDigest: name }));
@@ -51,7 +57,7 @@ function fixture(context: Readonly<Record<string, string>>) {
   });
   assert.ok(analyticsAccessLog);
   websiteAnalyticsMonitoring(scope, functions, analyticsAccessLog, settings.retentionEnabled, new sns.Topic(stack, "Alerts"));
-  return { template: Template.fromStack(stack), stack, functions, restApi, dbSecurityGroup, dbSecrets };
+  return { template: Template.fromStack(stack), stack, functions, restApi, dbSecurityGroup, dbSecrets, sentry: lambdaRuntime };
 }
 
 test("only the dedicated Regional analytics stage invokes the collector", () => {
@@ -158,7 +164,7 @@ test("only the dedicated Regional analytics stage invokes the collector", () => 
 });
 
 test("collector can publish but has no VPC or database access, private functions have separate scoped roles", () => {
-  const { template, stack, functions, dbSecurityGroup, dbSecrets } = fixture({});
+  const { template, stack, functions, dbSecurityGroup, dbSecrets, sentry } = fixture({});
   const { collector, writer, retention, coverage, queue, deadLetters } = functions;
   const fnProperties = (fn: lambda.DockerImageFunction) => {
     const resource = fn.node.defaultChild;
@@ -167,6 +173,10 @@ test("collector can publish but has no VPC or database access, private functions
     assert.ok(properties);
     return properties;
   };
+  for (const fn of [collector, writer, retention, coverage]) {
+    const { Environment: { Variables: env } } = fnProperties(fn);
+    assert.deepEqual(Object.fromEntries(Object.entries(env).filter(([key]) => key.startsWith("SENTRY_"))), fn === collector ? sentry : {});
+  }
   const collectorEnv = fnProperties(collector).Environment.Variables;
   assert.equal(collectorEnv.ANALYTICS_ENABLED, "false");
   assert.equal(collectorEnv.ANALYTICS_CONSENT_EXEMPT_COUNTRIES, "");

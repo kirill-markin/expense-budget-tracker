@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const architecture = process.argv[2];
 assert.ok(architecture === "amd64" || architecture === "arm64", "Specify amd64 or arm64");
@@ -15,45 +17,75 @@ const timeouts = {
 };
 const docker = (args, options) => execFileSync("docker", args, { timeout: 1_200_000, ...options });
 
+const invoke = async (container, event) => {
+  const invokeCode = `
+    const response = await fetch("http://127.0.0.1:8080/2015-03-31/functions/function/invocations", {
+      method: "POST", body: process.argv[1], signal: AbortSignal.timeout(120_000),
+    });
+    if (!response.ok) throw new Error(\`Lambda emulator returned HTTP \${response.status}\`);
+    process.stdout.write(await response.text());
+  `;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return JSON.parse(docker([
+        "exec", container, "node", "--input-type=module", "-e", invokeCode, JSON.stringify(event),
+      ], { encoding: "utf8", timeout: 125_000 }));
+    } catch (error) {
+      if (attempt === 20 || !error.stderr?.includes("ECONNREFUSED")) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+  }
+};
+
 for (const name of functions) {
   const tag = `lambda-image-check:${name}`;
+  const checkSentry = name === "api" || name === "sandbox";
   docker([
     "build", "--platform", `linux/${architecture}`, "--file", "infra/aws/lambda-images/Dockerfile",
-    "--build-arg", `AWS_NODE_BASE=${bases[architecture]}`, "--build-arg", `FUNCTION=${name}`, "--tag", tag, ".",
+    "--build-arg", `AWS_NODE_BASE=${bases[architecture]}`, "--build-arg", `FUNCTION=${name}`,
+    ...(checkSentry ? ["--build-arg", "SENTRY_RELEASE=image-check-release"] : []),
+    "--tag", tag, ".",
   ], { stdio: "inherit" });
-  const container = docker([
-    "run", "--detach", "--read-only", "--tmpfs", "/tmp:rw,exec,size=512m", "--user", "10001:10001",
-    "--publish", "127.0.0.1::8080",
-    "--env", "AWS_REGION=eu-central-1", "--env", "AWS_DEFAULT_REGION=eu-central-1",
-    "--env", `AWS_LAMBDA_FUNCTION_TIMEOUT=${timeouts[name]}`,
-    "--env", "AWS_ACCESS_KEY_ID=image-probe", "--env", "AWS_SECRET_ACCESS_KEY=image-probe",
-    "--env", "AWS_EC2_METADATA_DISABLED=true",
-    "--env", "NODE_EXTRA_CA_CERTS=/var/task/rds-global-bundle.pem",
-    "--env", "NODE_OPTIONS=--max-old-space-size=6144",
-    "--env", "CHAT_SANDBOX_OBJECT_HOSTS=image-probe.invalid",
-    "--env", "PUBLIC_API_BASE_URL=https://api.example.com/v1",
-    "--env", "PUBLIC_AUTH_BASE_URL=https://auth.example.com",
-    "--env", "OAUTH_ISSUER=https://auth.example.com",
-    "--env", "OAUTH_RESOURCE=https://mcp.example.com/mcp",
-    tag, "probe.handler",
-  ], { encoding: "utf8" }).trim();
+  const temp = await mkdtemp(join(tmpdir(), "lambda-image-probe-"));
+  let container;
   try {
-    const endpoint = docker(["port", container, "8080/tcp"], { encoding: "utf8" }).trim();
-    let response;
-    for (let attempt = 1; attempt <= 20; attempt++) {
-      try {
-        response = await fetch(`http://${endpoint}/2015-03-31/functions/function/invocations`, {
-          method: "POST", body: "{}", signal: AbortSignal.timeout(120_000),
-        });
-        break;
-      } catch (error) {
-        if (attempt === 20) throw error;
-        process.stderr.write(`Lambda image ${name} emulator connection attempt ${attempt}/20 failed: ${String(error)}\n`);
-        await new Promise((resolve) => setTimeout(resolve, 1_000));
-      }
+    const sentryOptions = [];
+    if (checkSentry) {
+      const cert = join(temp, "cert.pem");
+      const key = join(temp, "key.pem");
+      execFileSync("openssl", [
+        "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=Lambda image probe",
+        "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert,
+      ], { timeout: 10_000, stdio: ["ignore", "ignore", "pipe"] });
+      await chmod(key, 0o644);
+      sentryOptions.push(
+        "--mount", `type=bind,src=${key},dst=/sentry-probe.key,readonly`,
+        "--mount", `type=bind,src=${cert},dst=/sentry-probe.crt,readonly`,
+        "--env", "SENTRY_DSN=https://0123456789abcdef0123456789abcdef@127.0.0.1:18443/123",
+        "--env", "SENTRY_ENVIRONMENT=image-check",
+        "--env", "SENTRY_RELEASE=runtime-release-must-not-win",
+      );
     }
-    assert.ok(response?.ok, `Lambda image ${name} emulator returned HTTP ${response?.status}`);
-    const body = await response.json();
+    container = docker([
+      "run", "--detach", "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,exec,size=512m", "--user", "10001:10001",
+      "--env", "AWS_REGION=eu-central-1", "--env", "AWS_DEFAULT_REGION=eu-central-1",
+      "--env", `AWS_LAMBDA_FUNCTION_TIMEOUT=${timeouts[name]}`,
+      "--env", "AWS_ACCESS_KEY_ID=image-probe", "--env", "AWS_SECRET_ACCESS_KEY=image-probe",
+      "--env", "AWS_EC2_METADATA_DISABLED=true",
+      "--env", `NODE_EXTRA_CA_CERTS=${checkSentry ? "/sentry-probe.crt" : "/var/task/rds-global-bundle.pem"}`,
+      "--env", "NODE_OPTIONS=--max-old-space-size=6144",
+      "--env", "CHAT_SANDBOX_OBJECT_HOSTS=image-probe.invalid",
+      "--env", "PUBLIC_API_BASE_URL=https://api.example.com/v1",
+      "--env", "PUBLIC_AUTH_BASE_URL=https://auth.example.com",
+      "--env", "OAUTH_ISSUER=https://auth.example.com",
+      "--env", "OAUTH_RESOURCE=https://mcp.example.com/mcp",
+      ...sentryOptions, tag, "probe.handler",
+    ], { encoding: "utf8" }).trim();
+    if (checkSentry) {
+      const result = await invoke(container, { checkSentry: true });
+      assert.deepEqual(result, { sentryEgress: "ok" });
+    }
+    const body = await invoke(container, {});
     assert.equal(body.packagedHandler, "ok", JSON.stringify(body));
     assert.equal(body.function, name);
     assert.equal(body.supervisor.architecture, architecture === "arm64" ? "arm64" : "x64");
@@ -65,7 +97,16 @@ for (const name of functions) {
     }
     process.stdout.write(`${JSON.stringify(body)}\n`);
   } finally {
-    docker(["logs", container], { stdio: "inherit" });
-    docker(["rm", "--force", container], { stdio: "inherit" });
+    try {
+      if (container) {
+        try {
+          docker(["logs", container], { stdio: "inherit" });
+        } finally {
+          docker(["rm", "--force", container], { stdio: "inherit" });
+        }
+      }
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
   }
 }

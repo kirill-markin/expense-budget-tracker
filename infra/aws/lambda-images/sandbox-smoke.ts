@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { Context } from "aws-lambda";
-import { handler } from "../../../apps/sandbox/src/handler.js";
+import type { handler } from "../../../apps/sandbox/src/handler.js";
 import { hashObjectContent, type SandboxObjectTransfer } from "../../../apps/sandbox/src/objects.js";
 import { prepareSource } from "../../../apps/sandbox/src/prepareOperation.js";
 
@@ -30,10 +30,10 @@ const createFixtures = async (): Promise<ReadonlyArray<Fixture>> => {
   ];
 };
 
-export const runSandboxSmoke = async (context: Context): Promise<void> => {
+export const runSandboxSmoke = async (handle: typeof handler, context: Context): Promise<void> => {
   // The real supervisor forks the same packaged index.mjs as production.
   // js-exec's QuickJS runtime is an optional install the image could lose.
-  const answer = await handler({
+  const answer = await handle({
     operation: "bash",
     sessionId: randomUUID(),
     command: `python3 -c 'import csv,io; print(sum(int(r["amount"]) for r in csv.DictReader(io.StringIO("amount\\n19\\n23\\n"))))' && sqlite3 :memory: 'SELECT 42;' && js-exec -c 'console.log(6 * 7)'`,
