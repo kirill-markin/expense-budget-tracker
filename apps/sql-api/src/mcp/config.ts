@@ -1,8 +1,8 @@
 export const MCP_SCOPES = ["expenses:read", "expenses:write"] as const;
-export const MCP_WEBSITE_URL = "https://expense-budget-tracker.com/";
-export const MCP_ICON_URL = "https://expense-budget-tracker.com/icon.svg";
-export const MCP_DOCUMENTATION_URL = "https://expense-budget-tracker.com/docs/mcp-connector/";
-export const MCP_DEFAULT_API_DISCOVERY_URL = "https://api.expense-budget-tracker.com/v1/";
+export const MCP_WEBSITE_URL = "https://nentaf.com/";
+export const MCP_ICON_URL = "https://nentaf.com/icon.svg";
+export const MCP_DOCUMENTATION_URL = "https://nentaf.com/docs/mcp-connector/";
+export const MCP_DEFAULT_API_DISCOVERY_URL = "https://api.nentaf.com/v1/";
 
 export type McpScope = typeof MCP_SCOPES[number];
 

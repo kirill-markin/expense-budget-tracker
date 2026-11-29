@@ -11,7 +11,7 @@ import { getConfiguredAuthMode } from "@/server/authMode";
 const getConfiguredApiBaseUrl = (): string | undefined => process.env.PUBLIC_API_BASE_URL;
 
 export const getSettingsAgentDiscoveryUrl = (): string =>
-  `${getConfiguredApiBaseUrl() ?? "https://api.expense-budget-tracker.com/v1"}/`;
+  `${getConfiguredApiBaseUrl() ?? "https://api.nentaf.com/v1"}/`;
 
 const getApiBaseUrl = (request: Request): string => {
   const publicApiBaseUrl = getConfiguredApiBaseUrl();

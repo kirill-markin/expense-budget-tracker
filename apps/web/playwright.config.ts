@@ -7,7 +7,7 @@ import {
 
 import { E2E_TIMEZONE_ID } from "./e2e/live-smoke.actions";
 
-const appBaseUrl = process.env.EXPENSE_E2E_APP_BASE_URL ?? "https://app.expense-budget-tracker.com";
+const appBaseUrl = process.env.EXPENSE_E2E_APP_BASE_URL ?? "https://app.nentaf.com";
 
 const defaultTraceMode: TraceMode = "retain-on-failure";
 const defaultVideoMode: VideoMode = "retain-on-failure";
