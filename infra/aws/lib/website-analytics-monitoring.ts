@@ -8,7 +8,7 @@ import type { WebsiteAnalyticsResources } from "./website-analytics";
 
 export function websiteAnalyticsMonitoring(
   scope: Construct,
-  { collector, writer, retention, queue, deadLetters }: WebsiteAnalyticsResources,
+  { collector, dailyKeyExpiry, writer, retention, queue, deadLetters }: WebsiteAnalyticsResources,
   accessLog: logs.ILogGroup,
   retentionEnabled: boolean,
   topic: sns.ITopic,
@@ -36,6 +36,8 @@ export function websiteAnalyticsMonitoring(
   const writerInvalid = filterMetric(writer.logGroup, "WriterInvalid", logs.FilterPattern.numberValue("$.invalid", ">", 0), "$.invalid");
   const retentionRuns = filterMetric(retention.logGroup, "RetentionRuns", logs.FilterPattern.stringValue("$.action", "=", "retention_succeeded"), "1");
   const retentionSaturated = filterMetric(retention.logGroup, "RetentionSaturated", logs.FilterPattern.numberValue("$.purged", "=", 1000), "1");
+  const dailyKeyExpiryRuns = filterMetric(dailyKeyExpiry.logGroup, "DailyKeyExpiryRuns",
+    logs.FilterPattern.stringValue("$.action", "=", "daily_key_expiry_succeeded"), "1");
 
   const alarm = (id: string, metric: cloudwatch.IMetric, threshold: number, evaluationPeriods: number): void => {
     const instance = new cloudwatch.Alarm(scope, id, {
@@ -54,6 +56,12 @@ export function websiteAnalyticsMonitoring(
   alarm("DeadLettersAlarm", deadLetters.metricApproximateNumberOfMessagesVisible({ period, statistic: "Maximum" }), 1, 1);
   alarm("RetentionErrorsAlarm", retention.metricErrors(count), 1, 1);
   alarm("RetentionSaturatedAlarm", retentionSaturated, 1, 3);
+  alarm("DailyKeyExpiryErrorsAlarm", dailyKeyExpiry.metricErrors(count), 1, 1);
+  new cloudwatch.Alarm(scope, "DailyKeyExpiryMissedAlarm", {
+    metric: dailyKeyExpiryRuns, threshold: 1, evaluationPeriods: 3,
+    comparisonOperator: cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
+    treatMissingData: cloudwatch.TreatMissingData.BREACHING,
+  }).addAlarmAction(new actions.SnsAction(topic));
   if (retentionEnabled) {
     new cloudwatch.Alarm(scope, "RetentionMissedAlarm", {
       metric: retentionRuns, threshold: 1, evaluationPeriods: 3,

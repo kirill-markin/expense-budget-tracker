@@ -1,4 +1,4 @@
-import { isAnalyticsCountry } from "@expense-budget-tracker/agent-shared/website-analytics-policy";
+import { isAnalyticsCountry, requiresFlashcardsConsent, type PolicyRules } from "@expense-budget-tracker/agent-shared/website-analytics-policy";
 import type { APIGatewayProxyEvent } from "aws-lambda";
 import { timingSafeEqual } from "node:crypto";
 import { BlockList, isIP, SocketAddress } from "node:net";
@@ -66,11 +66,6 @@ export const trustedEdgePeer = (cidrs: readonly string[]): ((address: string) =>
 
 type CookielessMode = "daily_hash" | "aggregate" | "off";
 export type VisitorPolicy = Readonly<{ schemaVersion: 1; consentRequired: boolean; cookielessMode: CookielessMode }>;
-export type PolicyRules = Readonly<{
-  consentExempt: ReadonlySet<string>;
-  dailyHash: ReadonlySet<string>;
-  aggregate: ReadonlySet<string>;
-}>;
 export type DailyHashInput = Readonly<{ address: string; userAgent: string }>;
 
 export const dailyHashInput = (headers: HeaderReader): DailyHashInput | undefined => {
@@ -85,6 +80,15 @@ export const dailyHashInput = (headers: HeaderReader): DailyHashInput | undefine
 
 export const resolveVisitorPolicy = (headers: HeaderReader, rules: PolicyRules): VisitorPolicy => {
   const country = singleHeader(headers, "cf-ipcountry");
+  if (rules.mode === "flashcards") {
+    const input = dailyHashInput(headers);
+    return {
+      schemaVersion: 1,
+      consentRequired: requiresFlashcardsConsent(country),
+      cookielessMode: input !== undefined && input.userAgent.trim().length !== 0 ? "daily_hash" : "off",
+    };
+  }
+
   if (country === undefined || !isAnalyticsCountry(country)) {
     return { schemaVersion: 1, consentRequired: true, cookielessMode: "off" };
   }

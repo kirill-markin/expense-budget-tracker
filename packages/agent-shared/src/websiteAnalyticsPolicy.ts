@@ -13,10 +13,48 @@ const countries: ReadonlySet<string> = new Set((
 
 export const isAnalyticsCountry = (code: string): boolean => countries.has(code);
 
-export const parseCountryAllowlist = (value: string | undefined): ReadonlySet<string> => {
+// Keep this list aligned with Flashcards apps/backend/src/analyticsVisitor/consentJurisdiction.ts.
+const flashcardsConsentRequiredCountries: ReadonlySet<string> = new Set([
+  "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "ES", "FI", "FR", "GR", "HR", "HU",
+  "IE", "IS", "IT", "LI", "LT", "LU", "LV", "MT", "NL", "NO", "PL", "PT", "RO", "SE",
+  "SI", "SK", "GB",
+  "AX", "GF", "GP", "MQ", "MF", "RE", "YT",
+]);
+
+export const requiresFlashcardsConsent = (country: string | undefined): boolean =>
+  country === undefined || !isAnalyticsCountry(country) || flashcardsConsentRequiredCountries.has(country);
+
+const parseCountryAllowlist = (value: string | undefined): ReadonlySet<string> => {
   const allowed = new Set(value ? value.split(",").map((code) => code.trim()) : []);
   if (Array.from(allowed).some((code) => !isAnalyticsCountry(code))) {
     throw new Error("Analytics country allowlists must contain uppercase ISO 3166-1 alpha-2 codes");
   }
   return allowed;
+};
+
+type CountryLists = Readonly<{ consentExempt: string | undefined; dailyHash: string | undefined; aggregate: string | undefined }>;
+export type PolicyRules = Readonly<
+  | { mode: "flashcards" }
+  | { mode: "configured"; consentExempt: ReadonlySet<string>; dailyHash: ReadonlySet<string>; aggregate: ReadonlySet<string> }
+>;
+export type VisitorPolicyMode = PolicyRules["mode"];
+
+export const parseVisitorPolicyRules = (mode: string | undefined, lists: CountryLists): PolicyRules => {
+  if (mode !== undefined && mode !== "" && mode !== "configured" && mode !== "flashcards") {
+    throw new Error("Analytics visitor policy must be configured or flashcards");
+  }
+
+  const consentExempt = parseCountryAllowlist(lists.consentExempt);
+  const dailyHash = parseCountryAllowlist(lists.dailyHash);
+  const aggregate = parseCountryAllowlist(lists.aggregate);
+  if (mode === "flashcards") {
+    if (consentExempt.size !== 0 || dailyHash.size !== 0 || aggregate.size !== 0) {
+      throw new Error("Analytics flashcards visitor policy requires empty country allowlists");
+    }
+    return { mode };
+  }
+  if (Array.from(aggregate).some((country) => dailyHash.has(country))) {
+    throw new Error("Analytics daily hash and aggregate country lists must be disjoint");
+  }
+  return { mode: "configured", consentExempt, dailyHash, aggregate };
 };

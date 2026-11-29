@@ -173,6 +173,7 @@ jobs:
           CDK_NENTAF_LEGACY_BROWSER_LOGIN_CUTOVER: ${{ steps.smoke_sites.outputs.browser_cutover }}
           CDK_WEBSITE_ANALYTICS_ENABLED: ${{ vars.CDK_WEBSITE_ANALYTICS_ENABLED }}
           CDK_WEBSITE_ANALYTICS_RETENTION_ENABLED: ${{ vars.CDK_WEBSITE_ANALYTICS_RETENTION_ENABLED }}
+          CDK_WEBSITE_ANALYTICS_VISITOR_POLICY: ${{ vars.CDK_WEBSITE_ANALYTICS_VISITOR_POLICY }}
           CDK_WEBSITE_ANALYTICS_CONSENT_EXEMPT_COUNTRIES: ${{ vars.CDK_WEBSITE_ANALYTICS_CONSENT_EXEMPT_COUNTRIES }}
           CDK_WEBSITE_ANALYTICS_DAILY_HASH_COUNTRIES: ${{ vars.CDK_WEBSITE_ANALYTICS_DAILY_HASH_COUNTRIES }}
           CDK_WEBSITE_ANALYTICS_AGGREGATE_COUNTRIES: ${{ vars.CDK_WEBSITE_ANALYTICS_AGGREGATE_COUNTRIES }}
@@ -204,13 +205,15 @@ jobs:
             --arg cutover "$CDK_NENTAF_LEGACY_BROWSER_LOGIN_CUTOVER" \
             --arg analytics "$CDK_WEBSITE_ANALYTICS_ENABLED" \
             --arg retention "$CDK_WEBSITE_ANALYTICS_RETENTION_ENABLED" \
+            --arg visitorPolicy "$CDK_WEBSITE_ANALYTICS_VISITOR_POLICY" \
             --arg consentExempt "$CDK_WEBSITE_ANALYTICS_CONSENT_EXEMPT_COUNTRIES" \
             --arg dailyHash "$CDK_WEBSITE_ANALYTICS_DAILY_HASH_COUNTRIES" \
             --arg aggregate "$CDK_WEBSITE_ANALYTICS_AGGREGATE_COUNTRIES" \
             '. + {nentafDomainName: $domain, nentafCertificateArn: $browser,
               nentafApiCertificateArn: $api, nentafMcpCertificateArn: $mcp,
               nentafLegacyBrowserLoginCutover: $cutover, websiteAnalyticsEnabled: $analytics,
-              websiteAnalyticsRetentionEnabled: $retention, websiteAnalyticsConsentExemptCountries: $consentExempt,
+              websiteAnalyticsRetentionEnabled: $retention, websiteAnalyticsVisitorPolicy: $visitorPolicy,
+              websiteAnalyticsConsentExemptCountries: $consentExempt,
               websiteAnalyticsDailyHashCountries: $dailyHash, websiteAnalyticsAggregateCountries: $aggregate}' \
             cdk.context.local.json > cdk.context.local.json.tmp
           mv cdk.context.local.json.tmp cdk.context.local.json

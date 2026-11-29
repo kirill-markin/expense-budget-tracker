@@ -2,6 +2,7 @@
 import * as cdk from "aws-cdk-lib";
 import * as fs from "fs";
 import * as path from "path";
+import { applyLocalContext } from "../lib/local-context";
 import { ExpenseBudgetTrackerStack } from "../lib/stack";
 
 const app = new cdk.App();
@@ -10,12 +11,7 @@ const app = new cdk.App();
 // This file is gitignored and contains account-specific values.
 const localContextPath = path.join(__dirname, "..", "cdk.context.local.json");
 if (fs.existsSync(localContextPath)) {
-  const localContext = JSON.parse(fs.readFileSync(localContextPath, "utf-8"));
-  for (const [key, value] of Object.entries(localContext)) {
-    if (value) {
-      app.node.setContext(key, value);
-    }
-  }
+  applyLocalContext(app, fs.readFileSync(localContextPath, "utf-8"));
 }
 
 const region = app.node.tryGetContext("region") as string | undefined;

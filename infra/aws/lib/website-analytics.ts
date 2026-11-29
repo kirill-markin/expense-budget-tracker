@@ -1,4 +1,5 @@
 import * as cdk from "aws-cdk-lib";
+import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
 import * as events from "aws-cdk-lib/aws-events";
 import * as targets from "aws-cdk-lib/aws-events-targets";
@@ -9,16 +10,18 @@ import * as logs from "aws-cdk-lib/aws-logs";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import * as sqs from "aws-cdk-lib/aws-sqs";
 import { Construct } from "constructs";
-import { parseCountryAllowlist } from "@expense-budget-tracker/agent-shared/website-analytics-policy";
+import { parseVisitorPolicyRules, type VisitorPolicyMode } from "@expense-budget-tracker/agent-shared/website-analytics-policy";
 import type { LambdaImageCodeFactory } from "./lambda-image-candidates";
 
 export const EDGE_SECRET_NAME = "expense-tracker/website-analytics-edge-proof";
 const SIGNING_SECRET_NAME = "expense-tracker/website-analytics-signing-keys";
 const COLLECTOR_CONCURRENCY = 12;
+const DAILY_KEY_RECORD_ID = "current";
 
 export type WebsiteAnalyticsSettings = Readonly<{
   enabled: boolean;
   retentionEnabled: boolean;
+  visitorPolicy: VisitorPolicyMode;
   consentExempt: string;
   dailyHash: string;
   aggregate: string;
@@ -29,10 +32,10 @@ export function readWebsiteAnalyticsSettings(scope: Construct): WebsiteAnalytics
     const value: unknown = scope.node.tryGetContext(key);
     if (value === undefined) return "";
     if (typeof value !== "string") throw new Error(`CDK context ${key} must be a string`);
-    return value.trim();
+    return value;
   };
   const toggle = (key: string): boolean => {
-    const value = read(key);
+    const value = read(key).trim();
     if (value === "" || value === "false") return false;
     if (value === "true") return true;
     throw new Error(`CDK context ${key} must be true or false`);
@@ -41,16 +44,12 @@ export function readWebsiteAnalyticsSettings(scope: Construct): WebsiteAnalytics
   const retentionEnabled = toggle("websiteAnalyticsRetentionEnabled");
   if (enabled && !retentionEnabled) throw new Error("Website analytics collection requires retention to be enabled");
 
-  const consentExempt = read("websiteAnalyticsConsentExemptCountries");
-  const dailyHash = read("websiteAnalyticsDailyHashCountries");
-  const aggregate = read("websiteAnalyticsAggregateCountries");
-  parseCountryAllowlist(consentExempt);
-  const daily = parseCountryAllowlist(dailyHash);
-  if (Array.from(parseCountryAllowlist(aggregate)).some((country) => daily.has(country))) {
-    throw new Error("Website analytics daily hash and aggregate country lists must be disjoint");
-  }
+  const consentExempt = read("websiteAnalyticsConsentExemptCountries").trim();
+  const dailyHash = read("websiteAnalyticsDailyHashCountries").trim();
+  const aggregate = read("websiteAnalyticsAggregateCountries").trim();
+  const { mode: visitorPolicy } = parseVisitorPolicyRules(read("websiteAnalyticsVisitorPolicy"), { consentExempt, dailyHash, aggregate });
 
-  return { enabled, retentionEnabled, consentExempt, dailyHash, aggregate };
+  return { enabled, retentionEnabled, visitorPolicy, consentExempt, dailyHash, aggregate };
 }
 
 type DbUse = "writer" | "retention" | "coverage";
@@ -80,6 +79,7 @@ type WebsiteAnalyticsProps = Readonly<{
 
 export type WebsiteAnalyticsResources = Readonly<{
   collector: lambda.DockerImageFunction;
+  dailyKeyExpiry: lambda.DockerImageFunction;
   writer: lambda.DockerImageFunction;
   retention: lambda.DockerImageFunction;
   coverage: lambda.DockerImageFunction;
@@ -114,6 +114,22 @@ export function websiteAnalytics(
     visibilityTimeout: cdk.Duration.minutes(3),
     deadLetterQueue: { queue: deadLetters, maxReceiveCount: 5 },
   });
+  const dailyKeys = new dynamodb.Table(scope, "DailyKeys", {
+    partitionKey: { name: "id", type: dynamodb.AttributeType.STRING },
+    billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+    encryption: dynamodb.TableEncryption.AWS_MANAGED,
+    pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: false },
+    removalPolicy: cdk.RemovalPolicy.DESTROY,
+  });
+  const dailyKeyEnvironment = {
+    ANALYTICS_DAILY_KEY_TABLE: dailyKeys.tableName,
+    ANALYTICS_DAILY_KEY_RECORD_ID: DAILY_KEY_RECORD_ID,
+  };
+  const dailyKeyConditions = {
+    "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": [DAILY_KEY_RECORD_ID] },
+    Null: { "dynamodb:LeadingKeys": "false" },
+    StringEqualsIfExists: { "dynamodb:ReturnValues": "NONE" },
+  };
 
   const create = (
     id: string, image: Parameters<LambdaImageCodeFactory>[0], options: lambda.FunctionOptions,
@@ -138,11 +154,13 @@ export function websiteAnalytics(
     reservedConcurrentExecutions: COLLECTOR_CONCURRENCY,
     timeout: cdk.Duration.seconds(8),
     environment: {
+      ...dailyKeyEnvironment,
       ANALYTICS_ENABLED: String(settings.enabled),
       ANALYTICS_EDGE_CIDRS: props.edgeCidrs.join(","),
       ANALYTICS_EDGE_SECRET_ARN: stack.formatArn({ service: "secretsmanager", resource: "secret", resourceName: EDGE_SECRET_NAME, arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME }),
       ANALYTICS_SIGNING_SECRET_ARN: stack.formatArn({ service: "secretsmanager", resource: "secret", resourceName: SIGNING_SECRET_NAME, arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME }),
       ANALYTICS_QUEUE_URL: queue.queueUrl,
+      ANALYTICS_VISITOR_POLICY: settings.visitorPolicy,
       ANALYTICS_CONSENT_EXEMPT_COUNTRIES: settings.consentExempt,
       ANALYTICS_DAILY_HASH_COUNTRIES: settings.dailyHash,
       ANALYTICS_AGGREGATE_COUNTRIES: settings.aggregate,
@@ -155,6 +173,26 @@ export function websiteAnalytics(
     })),
   }));
   collector.addToRolePolicy(new iam.PolicyStatement({ actions: ["sqs:SendMessage"], resources: [queue.queueArn] }));
+  collector.addToRolePolicy(new iam.PolicyStatement({
+    actions: ["dynamodb:GetItem", "dynamodb:UpdateItem"],
+    resources: [dailyKeys.tableArn],
+    conditions: dailyKeyConditions,
+  }));
+  const dailyKeyExpiry = create("DailyKeyExpiry", "website-analytics-daily-key-expiry", {
+    reservedConcurrentExecutions: 1,
+    retryAttempts: 0,
+    timeout: cdk.Duration.seconds(8),
+    environment: dailyKeyEnvironment,
+  });
+  dailyKeyExpiry.addToRolePolicy(new iam.PolicyStatement({
+    actions: ["dynamodb:UpdateItem"],
+    resources: [dailyKeys.tableArn],
+    conditions: dailyKeyConditions,
+  }));
+  new events.Rule(scope, "DailyKeyExpirySchedule", {
+    schedule: events.Schedule.rate(cdk.Duration.minutes(5)),
+    targets: [new targets.LambdaFunction(dailyKeyExpiry, { retryAttempts: 0, event: events.RuleTargetInput.fromObject({}) })],
+  });
 
   const workers = new ec2.SecurityGroup(scope, "WorkersSg", {
     vpc, allowAllOutbound: false, description: "Website analytics private functions",
@@ -219,10 +257,10 @@ export function websiteAnalytics(
   const coverage = privateFunction("Coverage", "website-analytics-coverage", "coverage", 10, 1);
 
   for (const [id, fn] of [
-    ["Collector", collector], ["Writer", writer], ["Retention", retention], ["Coverage", coverage],
+    ["Collector", collector], ["DailyKeyExpiry", dailyKeyExpiry], ["Writer", writer], ["Retention", retention], ["Coverage", coverage],
   ] as const) new cdk.CfnOutput(stack, `WebsiteAnalytics${id}FunctionArn`, { value: fn.functionArn });
   new cdk.CfnOutput(stack, "WebsiteAnalyticsQueueName", { value: queue.queueName });
   new cdk.CfnOutput(stack, "WebsiteAnalyticsDeadLetterQueueName", { value: deadLetters.queueName });
 
-  return { collector, writer, retention, coverage, queue, deadLetters };
+  return { collector, dailyKeyExpiry, writer, retention, coverage, queue, deadLetters };
 }
