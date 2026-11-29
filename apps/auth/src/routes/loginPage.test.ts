@@ -61,7 +61,8 @@ test("login renders supported locale and picker values without remembering a URL
   });
 
   const app = createLoginPageApp({ resolveBrowserSession: async () => null });
-  const loginPath = "/login?redirect_uri=https%3A%2F%2Fapp.example.com%2Fbudget";
+  const redirectUri = "https://app.example.com/budget?tag=a%2Bb#totals";
+  const loginPath = "/login?redirect_uri=" + encodeURIComponent(redirectUri);
 
   for (const lang of ["zh", "ZH-hans"]) {
     const response = await app.request(`${loginPath}&lang=${lang}`, { headers: { "Accept-Language": "ar" } });
@@ -70,14 +71,19 @@ test("login renders supported locale and picker values without remembering a URL
 
     const html = await response.text();
     assert.match(html, /<html lang="zh-Hans" dir="ltr">/u);
-    assert.match(html, /<select id="lang-select" aria-label="语言">/u);
-    assert.match(html, /<label[^>]+for="lang-search">搜索语言<\/label>/u);
-    assert.match(html, /<input[^>]+id="lang-search"/u);
-    assert.match(html, /<option value="zh" selected[^>]*>简体中文 \(zh-Hans\)<\/option>/u);
-    assert.match(html, /<option value="zh-Hant"[^>]*>繁體中文 \(zh-Hant\)<\/option>/u);
-    const pickerLocales = Array.from(html.matchAll(/<option value="([^"]+)"/gu), (match) => match[1]);
+    const picker = /<details class="login-lang" id="lang-picker">([\s\S]+?)<\/details>/u.exec(html)?.[1];
+    assert.ok(picker);
+    assert.match(picker, /<summary[^>]+aria-label="语言: 简体中文">\s*简体中文\s*<span[^>]+aria-hidden="true"/u);
+    assert.match(picker, /<label[^>]+for="lang-search">搜索语言<\/label>/u);
+    assert.match(picker, /<input[^>]+id="lang-search" type="search"[^>]+aria-controls="lang-list"/u);
+    assert.match(picker, /<ul[^>]+id="lang-list"[^>]+aria-label="语言">/u);
+    assert.match(picker, /<li data-locale="zh" aria-current="true"[^>]*><span[^>]*><bdi lang="zh-Hans" dir="ltr">简体中文 \(zh-Hans\)<\/bdi>/u);
+    assert.match(picker, /<button[^>]+type="button" value="zh-Hant"><bdi lang="zh-Hant" dir="ltr">繁體中文 \(zh-Hant\)<\/bdi><\/button>/u);
+    const pickerLocales = Array.from(picker.matchAll(/<li data-locale="([^"]+)"/gu), (match) => match[1]);
     assert.deepEqual(pickerLocales.slice(0, 3), ["en", "es", "zh"]);
-    assert.deepEqual(pickerLocales.sort(), [...SUPPORTED_LOCALES].sort());
+    assert.deepEqual(pickerLocales.slice(3), SUPPORTED_LOCALES.filter((locale) => !["en", "es", "zh"].includes(locale)));
+    assert.ok(html.includes('var redirectUri = "https://app.example.com/budget?tag=a%2Bb&locale=zh-Hans#totals";'));
+    assert.match(html, /window\.location\.href = "\/login\?redirect_uri=" \+ encodeURIComponent\(redirectUri\) \+ "&lang=" \+ encodeURIComponent\(this\.value\);/u);
   }
 
   const response = await app.request(`${loginPath}&lang=es-MX`, {
