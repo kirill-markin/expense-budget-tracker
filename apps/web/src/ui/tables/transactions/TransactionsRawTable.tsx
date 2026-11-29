@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 
 import { transactionKindLabel } from "@/i18n/transactionKindLabel";
 import { fetchLiveData } from "@/lib/liveDataFetch";
-import { getCellVisibility } from "@/lib/dataMask";
+import { getTransactionVisibility } from "@/lib/dataMask";
 import type { FieldHints, LedgerEntry, TransactionsFilterOptions, TransactionsPage } from "@/server/transactions/getTransactions";
 import { useFilteredMode } from "@/ui/FilteredModeProvider";
 import alertStyles from "@/ui/Alert.module.css";
@@ -74,7 +74,7 @@ export const TransactionsRawTable = (props: Props): ReactElement => {
   );
 
   const getRowMaskClass = useCallback(
-    (row: LedgerEntry): string => getCellVisibility(effectiveAllowlist, row.category).maskClass,
+    (row: LedgerEntry): string => getTransactionVisibility(effectiveAllowlist, row.category).maskClass,
     [effectiveAllowlist],
   );
 
@@ -115,7 +115,9 @@ export const TransactionsRawTable = (props: Props): ReactElement => {
       accountIds: filterOptions.accounts.map((accountId) => ({ value: accountId, label: accountId })),
       categories: [
         { value: "", label: t("txn.filterUncategorized") },
-        ...filterOptions.categories.map((category) => ({ value: category, label: categoryLabel(category) })),
+        ...filterOptions.categories
+          .filter((category) => category !== "")
+          .map((category) => ({ value: category, label: categoryLabel(category) })),
       ],
       kinds: filterOptions.kinds.map((kind) => ({
         value: kind,

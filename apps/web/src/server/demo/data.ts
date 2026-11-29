@@ -492,22 +492,14 @@ const applyFilter = (entries: ReadonlyArray<LedgerEntry>, filter: TransactionsFi
       result = result.filter((e) => currencySet.has(e.currency));
     }
   }
-  if (filter.category !== null) {
-    result = filter.category === ""
-      ? result.filter((e) => e.category === null)
-      : result.filter((e) => e.category === filter.category);
+  if (filter.exactCategory) {
+    result = result.filter((e) => e.category === filter.category);
+  } else if (filter.category !== null) {
+    result = result.filter((e) => (e.category ?? "") === filter.category);
   }
   if (filter.categories !== null) {
-    if (filter.categories.length === 0) {
-      result = [];
-    } else {
-      const catSet = new Set(filter.categories);
-      const includeUncategorized = catSet.has("");
-      result = result.filter((e) =>
-        (e.category !== null && catSet.has(e.category)) ||
-        (e.category === null && includeUncategorized),
-      );
-    }
+    const catSet = new Set(filter.categories);
+    result = result.filter((e) => catSet.has(e.category ?? ""));
   }
   if (filter.counterparties !== null) {
     if (filter.counterparties.length === 0) {
