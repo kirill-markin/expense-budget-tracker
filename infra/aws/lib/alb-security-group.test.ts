@@ -97,7 +97,7 @@ const stubFargateService = (
 const synthesizeIngressTemplate = (): Template => {
   const app = new cdk.App();
   const stack = new cdk.Stack(app, "AlbSecurityGroupTestStack", { env: TEST_ENV });
-  const net = networking(stack, { natAmiId: TEST_NAT_AMI_ID });
+  const net = networking(stack, { natAmiId: TEST_NAT_AMI_ID, cloudflareCidrs: readCloudflareCidrs() });
   const cluster = new ecs.Cluster(stack, "Cluster", { vpc: net.vpc });
   const certificate = acm.Certificate.fromCertificateArn(
     stack,

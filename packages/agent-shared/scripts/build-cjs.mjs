@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { build } from "esbuild";
 
-const entryNames = ["index", "discovery", "sql-policy", "crockford", "accountStatus", "agentProtocol", "agentResults", "agentTools", "proxyJwt", "locales", "authEmailCopy", "browserCognitoClients"];
+const entryNames = ["index", "discovery", "sql-policy", "crockford", "accountStatus", "agentProtocol", "agentResults", "agentTools", "proxyJwt", "locales", "authEmailCopy", "browserCognitoClients", "websiteAnalyticsPolicy"];
 
 await build({
   entryPoints: Object.fromEntries(

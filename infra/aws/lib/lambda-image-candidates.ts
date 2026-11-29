@@ -26,7 +26,12 @@ export type LambdaImageCandidateName =
   | "sandbox"
   | "signup"
   | "email";
-export type LambdaImageCodeFactory = (name: LambdaImageCandidateName) => lambda.DockerImageCode;
+type WebsiteAnalyticsImage =
+  | "website-analytics-collector"
+  | "website-analytics-writer"
+  | "website-analytics-retention"
+  | "website-analytics-coverage";
+export type LambdaImageCodeFactory = (name: LambdaImageCandidateName | WebsiteAnalyticsImage) => lambda.DockerImageCode;
 export type LambdaImageCandidates = Readonly<Record<LambdaImageCandidateName, lambda.DockerImageFunction>>;
 
 // Apply after root .env example negations so CDK can prune output directories.
@@ -34,11 +39,12 @@ export const LAMBDA_IMAGE_ASSET_EXCLUDES: ReadonlyArray<string> = ["**/cdk.out",
 
 export const lambdaImageCode: LambdaImageCodeFactory = (name) => {
   const arm = name === "sandbox";
+  const target = name === "website-analytics-retention" ? "website-analytics-writer" : name;
   return lambda.DockerImageCode.fromImageAsset(path.join(__dirname, "../../.."), {
     file: "infra/aws/lambda-images/Dockerfile",
     platform: arm ? Platform.LINUX_ARM64 : Platform.LINUX_AMD64,
-    buildArgs: { AWS_NODE_BASE: LAMBDA_NODE_IMAGE_BASES[arm ? "arm64" : "amd64"], FUNCTION: name },
-    cmd: ["index.handler"],
+    buildArgs: { AWS_NODE_BASE: LAMBDA_NODE_IMAGE_BASES[arm ? "arm64" : "amd64"], FUNCTION: target },
+    cmd: [name === "website-analytics-retention" ? "index.retentionHandler" : "index.handler"],
     ignoreMode: cdk.IgnoreMode.DOCKER,
     exclude: [...LAMBDA_IMAGE_ASSET_EXCLUDES],
   });

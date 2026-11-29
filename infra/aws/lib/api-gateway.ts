@@ -23,6 +23,7 @@ import {
   buildErrorEnvelope,
 } from "@expense-budget-tracker/agent-shared";
 import type { NentafDomains } from "./nentaf-domains";
+import { websiteAnalyticsGateway } from "./website-analytics-gateway";
 
 export interface ApiGatewayProps {
   authorizerFn: lambda.Function;
@@ -30,12 +31,18 @@ export interface ApiGatewayProps {
   baseDomain: string;
   apiCertificateArn: string | undefined;
   nentaf?: NentafDomains;
+  websiteAnalytics?: Readonly<{
+    collector: lambda.IFunction;
+    edgeCidrs: Readonly<{ v4: string[]; v6: string[] }>;
+    enabled: boolean;
+  }>;
 }
 
 export interface ApiGatewayResult {
   restApi: apigw.RestApi;
   authorizerFn: lambda.Function;
   sqlApiFn: lambda.Function;
+  analyticsAccessLog?: logs.ILogGroup;
 }
 
 export const createSqlApiAccessLogFormat = (): apigw.AccessLogFormat =>
@@ -241,6 +248,7 @@ export function apiGateway(scope: Construct, props: ApiGatewayProps): ApiGateway
     });
   }
 
+  let analyticsAccessLog: logs.ILogGroup | undefined;
   if (props.nentaf !== undefined) {
     const certificate = cdk.aws_certificatemanager.Certificate.fromCertificateArn(
       scope, "NentafApiCertificate", props.nentaf.apiCertificateArn,
@@ -252,11 +260,21 @@ export function apiGateway(scope: Construct, props: ApiGatewayProps): ApiGateway
       securityPolicy: apigw.SecurityPolicy.TLS_1_2,
     });
     domain.addBasePathMapping(restApi, { basePath: "v1", stage: restApi.deploymentStage });
+    if (props.websiteAnalytics !== undefined) {
+      const loggingAccount = restApi.node.tryFindChild("Account");
+      if (!(loggingAccount instanceof apigw.CfnAccount)) {
+        throw new Error("Website analytics requires the REST API Gateway CloudWatch logging account");
+      }
+      const { collector, edgeCidrs, enabled } = props.websiteAnalytics;
+      analyticsAccessLog = websiteAnalyticsGateway(
+        new Construct(scope, "WebsiteAnalyticsGateway"), domain, loggingAccount, collector, edgeCidrs, enabled,
+      );
+    }
     new cdk.CfnOutput(scope, "NentafApiCustomDomain", {
       value: domain.domainNameAliasDomainName,
       description: "Regional API Gateway target for the Nentaf REST hostname",
     });
   }
 
-  return { restApi, authorizerFn, sqlApiFn };
+  return { restApi, authorizerFn, sqlApiFn, analyticsAccessLog };
 }

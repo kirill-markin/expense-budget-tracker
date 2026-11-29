@@ -129,6 +129,17 @@
       },
       "default": "./dist/browserCognitoClients.js"
     },
+    "./website-analytics-policy": {
+      "import": {
+        "types": "./dist/websiteAnalyticsPolicy.d.ts",
+        "default": "./dist/websiteAnalyticsPolicy.js"
+      },
+      "require": {
+        "types": "./dist-cjs/websiteAnalyticsPolicy.d.cts",
+        "default": "./dist-cjs/websiteAnalyticsPolicy.cjs"
+      },
+      "default": "./dist/websiteAnalyticsPolicy.js"
+    },
     "./locales": {
       "import": {
         "types": "./dist/locales.d.ts",
