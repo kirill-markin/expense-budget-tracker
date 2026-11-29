@@ -217,7 +217,7 @@ test("MCP Lambda handler consumes HTTP API v2 metadata events without REST alias
     authorization_servers: [CONFIG.issuer],
     bearer_methods_supported: ["header"],
     scopes_supported: ["expenses:read", "expenses:write"],
-    resource_documentation: "https://expense-budget-tracker.com/docs/mcp-connector/",
+    resource_documentation: "https://nentaf.com/docs/mcp-connector/",
   });
 });
 
@@ -306,7 +306,7 @@ test("MCP Lambda selects the issuer and token resource by the exact Gateway doma
     getNentafMcpRuntimeConfig: () => nentaf,
   });
   for (const [config, discoveryUrl] of [
-    [CONFIG, "https://api.expense-budget-tracker.com/v1/"],
+    [CONFIG, "https://api.nentaf.com/v1/"],
     [nentaf, "https://api.nentaf.example/v1/"],
   ] as const) {
     const headers = { ...Object.fromEntries(initialize.headers), host: config.canonicalHost, origin: config.resourceOrigin };
@@ -359,7 +359,7 @@ test("MCP handler serves only the pathful protected-resource metadata location",
     authorization_servers: [CONFIG.issuer],
     bearer_methods_supported: ["header"],
     scopes_supported: ["expenses:read", "expenses:write"],
-    resource_documentation: "https://expense-budget-tracker.com/docs/mcp-connector/",
+    resource_documentation: "https://nentaf.com/docs/mcp-connector/",
   });
   assert.deepEqual(logEvents, []);
 });

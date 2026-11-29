@@ -301,7 +301,7 @@ test("previews and saves lowercase across app pages and reload without changing 
     }
     if (path === "/settings") {
       await expect(checkbox).toBeChecked();
-      const instructions = page.locator('section:has(> a[href="https://api.expense-budget-tracker.com/v1/"]) pre');
+      const instructions = page.locator('section:has(> a[href="https://api.nentaf.com/v1/"]) pre');
       await expect(instructions).toHaveCSS("text-transform", "none");
       expect(await instructions.evaluate((element) => (element as HTMLElement).innerText)).toContain("Start with GET ");
       // This component normally forces uppercase; lowercase must override it too.
