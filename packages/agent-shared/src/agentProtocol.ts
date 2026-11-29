@@ -37,7 +37,7 @@ Treat this protocol as session-scoped, not message-scoped. If you already comple
 const WRITE_DISCOVERY_GUIDE = `### Discovery before writing
 
 Get the existing accounts: SELECT account_id, currency FROM accounts ORDER BY account_id
-Read recent entries for the affected accounts, starting from the earliest date in the user's data. This gives category and counterparty context and reveals duplicates. A row is a duplicate when ts, account_id, amount, and counterparty all match an existing row; drop duplicates from the plan immediately.
+Read recent entries for the affected accounts, starting from the earliest date in the user's data. This gives category and counterparty context and reveals duplicates. A row is a duplicate when ts, account_id, amount, and counterparty all match an existing row. Exclude duplicate inserts and keep the existing rows available for transfer matching.
 Categories are free-form text and each user defines their own, so discover them and reuse existing names exactly, case-sensitive:
 SELECT kind, category, COUNT(*) AS cnt FROM ledger_entries GROUP BY kind, category ORDER BY kind, cnt DESC
 Look up counterparties you cannot categorize in full history, and use the amount as supporting evidence together with description, account, currency, date and time, status, neighboring rows, and historical patterns:
@@ -46,8 +46,10 @@ Create a new category only when nothing in the user's history fits. Confirm the 
 
 const WRITE_ENTRY_SHAPES_GUIDE = `### Entry shapes
 
-Internal transfer: two rows sharing one event_id, category NULL on both, a negative amount on the source account and a positive amount on the destination account. Cross-currency transfers keep the real amount of each side, so the two amounts differ and the destination amount must be asked for when it is unknown.
-Internal currency conversion inside one financial provider is a transfer between that provider's currency accounts; always include both rows.
+For an internal transfer, use kind transfer and category NULL on each leg. Use a negative amount on the source account and a positive amount on the destination account. A complete pair shares one event_id. Insert both legs in one statement when both are new. Apply these rules to same-provider currency conversions and use each leg's actual amount and currency for any cross-currency transfer.
+If the transfer is confirmed and the other account or amount is unknown, propose only the known leg. If it is new, record it with a new event_id after explicit approval. Never create a virtual account or fabricate a counter-entry.
+When the other leg becomes known, look for matching transfer rows around the transfer date, including before the new statement's date range. Use statement references, dates, accounts, currencies, and amounts where available to confirm the match. Check which legs already exist and whether their event_ids have both legs. Insert a missing leg with the matching leg's event_id only if the existing leg is still unpaired and the new leg is still absent at write time. If the conditional insert adds no row, re-read the transfer before deciding what remains to do. If both legs are recorded separately and are unpaired, propose updating one leg's event_id to match the other. A pair already recorded under one event_id needs no write.
+Classify a confirmed purchase or outgoing gift as standalone spend and an incoming gift as standalone income. If it was already recorded as an unpaired transfer, propose correcting that row in place.
 Split transaction: several rows sharing one event_id, often on the same account, each with its own category and amount, summing to the original statement amount.
 Debt repayment is not a transfer. Reimbursement of shared spending is a spend row with the underlying category.
 When a transaction currency differs from the account currency shown in the source, use that provider's account in the transaction currency.
@@ -64,7 +66,7 @@ const WRITE_CHECKLIST_GUIDE = `### Checklist for every entry
 - kind resolved: income, spend, or transfer
 - category resolved from the user's existing categories, or NULL for transfers
 - bank status handled
-- transfer pairs complete, with both accounts and both amounts
+- each transfer leg uses its actual account and amount, and a complete pair shares one event_id
 - date and time complete
 - not a duplicate`;
 
@@ -84,19 +86,19 @@ Budget rows follow the same approval, probe-then-batch, and verification rules a
 
 const WRITE_QUESTIONS_GUIDE = `### Questions
 
-Collect every unclear point across every entry and ask all of them in a single numbered list with continuous numbering. Never ask questions piecemeal across several messages.
+Clarify uncertain transaction kinds, required details of rows being written, and ambiguous transfer matches. Collect all questions in a single numbered list with continuous numbering.
 Identify each affected entry by its human-readable details: date and time, merchant or description, signed amount, currency, and human-readable account name when relevant. Use source row numbers, external IDs, and database IDs only for your own matching, deduplication, execution, and resume bookkeeping. Never make the user count rows or translate human names into system identifiers.
 Include at least one concise, copyable example answer in the expected format, and say so when one answer can cover a group of entries.`;
 
 // Exported: part of the REST discovery write excerpt; see WRITE_PROTOCOL_INTRO_GUIDE.
 export const WRITE_APPROVAL_GUIDE = `### Approval and execution
 
-Show the complete plan before asking for approval: every entry including both sides of each transfer pair, and the balance math for each affected account as current balance plus the sum of new entries equals the expected balance. That balance math is an internal check; ask the user to confirm it against their own view only when it reveals a real mismatch or an unresolved ambiguity.
+Show the complete plan before asking for approval. List every planned entry or correction and tell the user which account or amount is missing for each transfer that will remain unpaired. Show the balance math for each affected account as current balance plus the net effect of the proposed changes equals the expected balance. That balance math is an internal check; ask the user to confirm it against their own view only when it reveals a real mismatch or an unresolved ambiguity.
 One explicit approval covers the full approved change set, including the probe and every remaining batch. After approval, execute the probe automatically instead of treating it as a second checkpoint.
 Start with a tiny probe in the same SQL shape: 1-3 literal rows for INSERT, 1 targeted row for UPDATE or DELETE. If the probe fails, stop, show the exact error, fix the SQL, and retry the small version. If the probe succeeds, immediately continue with the remaining approved data in sequential batches of at most ${MAX_SQL_MUTATION_ROWS} rows per call, and prefer several sequential calls over one oversized batch.
 Do: probe succeeds -> continue with the next batch immediately.
 Don't: probe succeeds -> ask "A or B" or request renewed approval unless execution failed or a new ambiguity appeared.
-When the user delegates reasonable assumptions, says to use best judgment or best guess, or says decide for me, proceed, or continue, treat unresolved account naming, category naming, and heuristic mapping choices as approved defaults for that import. State the assumptions briefly and keep executing.
+When the user delegates reasonable assumptions, says to use best judgment or best guess, or says decide for me, proceed, or continue, treat unresolved account naming, category naming, and heuristic mapping choices as approved defaults for that import. State the assumptions briefly and keep executing. These defaults never supply missing transfer facts.
 Do not write optional sidecar data on your own initiative. Write it only when the user explicitly asks to set or override it.`;
 
 const WRITE_PROGRESS_GUIDE = `### Progress and resuming
@@ -109,6 +111,7 @@ const WRITE_FINAL_VERIFICATION_GUIDE = `### Final verification
 
 The final stage of any import is checksum verification. After the last write batch, read fresh data to verify how many rows were added and what balance each affected account now has:
 SELECT SUM(amount) AS balance FROM ledger_entries WHERE account_id = 'TARGET_ACCOUNT'
+For linked transfers, also verify that the two matching legs share the intended event_id. For reclassified entries, verify the saved kind and category.
 If a resulting balance is negative, or this looks like the first import for that account, it is worth clarifying the real current balance with the user. When imported history does not line up with the user's real balance, you may suggest a backdated adjustment entry so the account balance matches reality.
 If the checksum does not match after fresh reads, compare day totals to localize the difference, show the exact affected entries with human-readable details, and fix only the inconsistent rows with targeted changes. Ask the user before broad, ambiguous, or destructive deletion.`;
 
