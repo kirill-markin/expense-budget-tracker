@@ -9,8 +9,8 @@
  */
 import { randomBytes } from "node:crypto";
 
-const authBaseUrl = process.env.EXPENSE_LIVE_E2E_AUTH_BASE_URL ?? "https://auth.expense-budget-tracker.com";
-const appBaseUrl = process.env.EXPENSE_LIVE_E2E_APP_BASE_URL ?? "https://app.expense-budget-tracker.com";
+const authBaseUrl = process.env.EXPENSE_LIVE_E2E_AUTH_BASE_URL ?? "https://auth.nentaf.com";
+const appBaseUrl = process.env.EXPENSE_LIVE_E2E_APP_BASE_URL ?? "https://app.nentaf.com";
 const workspacePrefix = process.env.EXPENSE_LIVE_E2E_WORKSPACE_PREFIX ?? "E2E ";
 const workspaceBootstrapPath = "/api/workspaces/bootstrap?returnTo=%2Fapi%2Fworkspaces";
 const ttlHours = parsePositiveInteger(

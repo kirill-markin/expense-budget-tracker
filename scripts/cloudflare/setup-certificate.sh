@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Create a Cloudflare Origin Certificate and import it into AWS ACM.
-# Run once before the first CDK deploy.
+# Run once before the first CDK deploy for the primary domain.
+# For parallel Nentaf hosts, see the ALB certificate requirements in docs/deployment.md.
 #
 # Required env vars:
 #   CLOUDFLARE_API_TOKEN  — API token with Zone:SSL and Certificates:Edit permissions

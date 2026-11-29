@@ -4,7 +4,7 @@ Self-hosted open-source expense and budget tracker with balances, transfers, and
 
 ![Budget view](docs/budget-screenshot.jpg)
 
-**Live demo:** [expense-budget-tracker.com](https://expense-budget-tracker.com/)
+**Live demo:** [nentaf.com](https://nentaf.com/)
 
 ## Features
 
@@ -32,7 +32,7 @@ Connect through either the hosted MCP server or the direct Agent API. Their cred
 
 ### MCP connector
 
-The hosted MCP server is available directly at `https://mcp.expense-budget-tracker.com/mcp`. Its canonical MCP Registry identity is `com.expense-budget-tracker/expense-budget-tracker`; it is published there, and each later version becomes available only after its own manual publication workflow succeeds and exact-version verification completes. It exposes five OAuth-secured tools:
+The hosted MCP server is available directly at `https://mcp.nentaf.com/mcp`. Find it in the MCP Registry as [`com.nentaf/nentaf`](https://registry.modelcontextprotocol.io/v0.1/servers?search=com.nentaf%2Fnentaf&version=latest). Each version is published and verified separately through the [manual Registry workflow](docs/mcp-registry-publishing.md). It exposes five OAuth-secured tools:
 
 - `list_workspaces` — list workspaces available to the signed-in user
 - `get_schema` — inspect the allowed relations, columns, constraints, and limits
@@ -42,16 +42,16 @@ The hosted MCP server is available directly at `https://mcp.expense-budget-track
 
 Compatible remote MCP clients authenticate with OAuth authorization code + PKCE and Dynamic Client Registration. The required `expenses:read` scope enables the four read tools; a client may also request `expenses:write`, which is required for `sql_execute`.
 
-- [MCP connector guide](https://expense-budget-tracker.com/docs/mcp-connector/)
-- [Agent API reference](https://expense-budget-tracker.com/docs/api/)
-- [Privacy](https://expense-budget-tracker.com/privacy/)
-- [Support](https://expense-budget-tracker.com/support/)
+- [MCP connector guide](https://nentaf.com/docs/mcp-connector/)
+- [Agent API reference](https://nentaf.com/docs/api/)
+- [Privacy](https://nentaf.com/privacy/)
+- [Support](https://nentaf.com/support/)
 
 ### Agent API
 
-Start at `GET https://api.expense-budget-tracker.com/v1/`. The discovery response tells agents to ask for the user's email first, and the same email OTP flow covers both signup and login.
+Start at `GET https://api.nentaf.com/v1/`. The discovery response tells agents to ask for the user's email first, and the same email OTP flow covers both signup and login.
 
-1. **Open `GET https://api.expense-budget-tracker.com/v1/` in your agent** — it will discover the OTP onboarding flow automatically
+1. **Open `GET https://api.nentaf.com/v1/` in your agent** — it will discover the OTP onboarding flow automatically
 2. **Complete email OTP login** — the auth service returns a long-lived `ApiKey`
 3. **Give the key to your AI agent** — [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex](https://openai.com/index/codex/), or any agent that can call HTTP APIs
 4. **Send the agent screenshots, CSV files, or PDF bank statements** — it parses them and inserts transactions through the single-statement SQL execute endpoint
@@ -60,7 +60,7 @@ Start at `GET https://api.expense-budget-tracker.com/v1/`. The discovery respons
 For readonly work, agents send one `SELECT` or `WITH...SELECT` statement to the primary query endpoint:
 
 ```bash
-curl -X POST https://api.expense-budget-tracker.com/v1/sql/query \
+curl -X POST https://api.nentaf.com/v1/sql/query \
   -H "Authorization: ApiKey ebta_..." \
   -H "X-Workspace-Id: workspace-id" \
   -H "Content-Type: application/json" \
@@ -70,7 +70,7 @@ curl -X POST https://api.expense-budget-tracker.com/v1/sql/query \
 For an explicitly approved write, agents send one `INSERT`, `UPDATE`, or `DELETE` statement to the primary execute endpoint:
 
 ```bash
-curl -X POST https://api.expense-budget-tracker.com/v1/sql/execute \
+curl -X POST https://api.nentaf.com/v1/sql/execute \
   -H "Authorization: ApiKey ebta_..." \
   -H "X-Workspace-Id: workspace-id" \
   -H "Content-Type: application/json" \
@@ -95,7 +95,7 @@ After `POST /v1/workspaces/{workspaceId}/select`, the API key remembers that wor
 
    LLM call telemetry stays in the service's own database. If you use chat to import bank statements, screenshots, PDFs, CSVs, or other financial files, data extracted from those files can also reach OpenAI as part of chat processing. If you do not trust even one of these parties, do not store your financial data in this hosted deployment.
 
-2. **The code is already deployed, and the maintainer stores his own real finances there.** Only maintainer Kirill Markin has access to the [demo](https://expense-budget-tracker.com/) database. For partial privacy, sign up with an email that doesn't contain your real name. [Try the demo →](https://expense-budget-tracker.com/)
+2. **The code is already deployed, and the maintainer stores his own real finances there.** Only maintainer Kirill Markin has access to the [demo](https://nentaf.com/) database. For partial privacy, sign up with an email that doesn't contain your real name. [Try the demo →](https://nentaf.com/)
 
 ## License
 

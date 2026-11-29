@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Reconcile the zone-level Cloudflare Free rate-limit rule for the public MCP endpoint.
 # Requires CLOUDFLARE_API_TOKEN with Zone WAF Edit and CLOUDFLARE_ZONE_ID.
-# Usage from the repository root; the parent shell never receives the token:
+# Nentaf zone example from the repository root:
 #   (
 #     set -euo pipefail
 #     set -a
 #     source scripts/cloudflare/.env
 #     set +a
-#     bash scripts/cloudflare/setup-mcp-rate-limit.sh --domain expense-budget-tracker.com
+#     CLOUDFLARE_ZONE_ID="${CLOUDFLARE_NENTAF_ZONE_ID:?Set the nentaf.com zone ID in scripts/cloudflare/.env}" \
+#       bash scripts/cloudflare/setup-mcp-rate-limit.sh --domain nentaf.com
 #   )
 
 set -euo pipefail

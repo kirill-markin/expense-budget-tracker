@@ -39,8 +39,8 @@ Open-source expense and budget tracker: expenses, budgets, balances, transfers, 
 
 - AI agent flows reach the data over three transports: the web app has its own built-in chat with conversations, while external client agents use the hosted MCP server or the public machine API. The hosted MCP server and the web chat render the same five agent tools from the shared catalog in `packages/agent-shared/src/agentTools.ts`, so neither has a private SQL tool; the `/v1` machine API is a separate REST surface over the same restricted SQL. The client list below is about the external/API flow for reference.
 - Web app: supported
-- Terminal / AI agents: full functionality is supported through the canonical machine API entrypoint `GET https://api.expense-budget-tracker.com/v1/` (the discovery response includes the next-step instructions for signup/login and email OTP onboarding)
-- Direct HTTP clients and scripts: supported through the same `https://api.expense-budget-tracker.com/v1` surface with `Authorization: ApiKey <key>`
+- Terminal / AI agents: full functionality is supported through the canonical machine API entrypoint `GET https://api.nentaf.com/v1/` (the discovery response includes the next-step instructions for signup/login and email OTP onboarding)
+- Direct HTTP clients and scripts: supported through the same `https://api.nentaf.com/v1` surface with `Authorization: ApiKey <key>`
 
 ## Key Paths
 
@@ -129,7 +129,7 @@ AWS profile and region setup is in `## AWS Deployment`. Start from logs and trac
 
 | Source | How to reach it | Use for |
 | --- | --- | --- |
-| Postgres, prod | No direct connection by design: RDS is private, with no bastion. Read through `POST https://api.expense-budget-tracker.com/v1/sql/query` with `Authorization: ApiKey <key>` — a fixed relation list, scoped to the selected workspace. Anything wider needs a temporary path opened deliberately; never add standing database access while debugging. The admin-reader Lambda below is the one deliberate read-only exception. | workspace data, counts, data shape |
+| Postgres, prod | No direct connection by design: RDS is private, with no bastion. Read through `POST https://api.nentaf.com/v1/sql/query` with `Authorization: ApiKey <key>` — a fixed relation list, scoped to the selected workspace. Anything wider needs a temporary path opened deliberately; never add standing database access while debugging. The admin-reader Lambda below is the one deliberate read-only exception. | workspace data, counts, data shape |
 | Postgres, local | `make dev`, then `psql` with `DATABASE_URL` from `.env.example` | schema, views, query development |
 | CloudWatch Logs | `/expense-tracker/web` (30-day retention), `/expense-tracker/auth`, `/expense-tracker/admin`, `/expense-tracker/migrate`; Lambda groups under `/aws/lambda/` for FX, authorizer, SQL API, and MCP handlers; API Gateway access logs and agent tool-call queries in [docs/agent-telemetry.md](docs/agent-telemetry.md) | request-level debugging by `requestId`, agent tool-call failures |
 | CloudWatch metrics | custom namespace `ExpenseBudgetTracker/Db`, metric `PoolErrors`; alarms and metric filters in `infra/aws/lib/monitoring.ts` | error rates, DB pool failures, ECS, RDS, and API Gateway health |

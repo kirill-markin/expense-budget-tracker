@@ -20,7 +20,7 @@ import {
 
 export const dynamic = "force-dynamic";
 
-const SITE_HREF = "https://expense-budget-tracker.com/";
+const SITE_HREF = "https://nentaf.com/";
 
 type PublicMonthlySharePageRouteProps = Readonly<{
   params: Promise<{

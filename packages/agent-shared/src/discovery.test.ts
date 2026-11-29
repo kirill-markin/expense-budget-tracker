@@ -10,7 +10,7 @@ import {
   buildSourceDiscoveryResponse,
 } from "./discovery.js";
 
-const API_BASE_URL = "https://api.expense-budget-tracker.com/v1";
+const API_BASE_URL = "https://api.nentaf.com/v1";
 const DOCS_URL = "https://github.com/kirill-markin/expense-budget-tracker/blob/main/README.md";
 const SOURCE_LINKS = {
   repositoryUrl: "https://github.com/kirill-markin/expense-budget-tracker",
@@ -21,12 +21,12 @@ const SOURCE_LINKS = {
 const buildEmailOtpEnvelope = (): ReturnType<typeof buildAgentDiscoveryEnvelope> =>
   buildAgentDiscoveryEnvelope({
     apiBaseUrl: API_BASE_URL,
-    authBaseUrl: "https://auth.expense-budget-tracker.com",
+    authBaseUrl: "https://auth.nentaf.com",
     onboarding: {
       kind: "email_otp",
-      bootstrapUrl: "https://auth.expense-budget-tracker.com/api/agent/send-code",
+      bootstrapUrl: "https://auth.nentaf.com/api/agent/send-code",
     },
-    mcpUrl: "https://mcp.expense-budget-tracker.com/mcp",
+    mcpUrl: "https://mcp.nentaf.com/mcp",
   });
 
 test("agent discovery advertises runtime documentation and implementation source", (): void => {
@@ -38,15 +38,15 @@ test("agent discovery advertises runtime documentation and implementation source
     source: SOURCE_LINKS,
   });
   assert.deepEqual(envelope.data["auth"], {
-    bootstrapUrl: "https://auth.expense-budget-tracker.com/api/agent/send-code",
+    bootstrapUrl: "https://auth.nentaf.com/api/agent/send-code",
     scheme: "Authorization: ApiKey <key>",
     oauth: {
-      issuer: "https://auth.expense-budget-tracker.com",
+      issuer: "https://auth.nentaf.com",
       scopes: ["expenses:read", "expenses:write"],
     },
   });
   assert.deepEqual(envelope.data["mcp"], {
-    url: "https://mcp.expense-budget-tracker.com/mcp",
+    url: "https://mcp.nentaf.com/mcp",
     transport: "streamable-http",
   });
   assert.deepEqual(envelope.actions.map((action) => action.name), [
@@ -152,12 +152,12 @@ test("the email OTP shape keeps the send_code action first and its bootstrap URL
   ]);
   assert.equal(
     (envelope.data["auth"] as Readonly<{ bootstrapUrl: string }>).bootstrapUrl,
-    "https://auth.expense-budget-tracker.com/api/agent/send-code",
+    "https://auth.nentaf.com/api/agent/send-code",
   );
   assert.equal(envelope.actions[0]?.name, "send_code");
   assert.equal(
     envelope.actions[0]?.url,
-    "https://auth.expense-budget-tracker.com/api/agent/send-code",
+    "https://auth.nentaf.com/api/agent/send-code",
   );
   assert.match(envelope.instructions, /then call send_code/u);
 });

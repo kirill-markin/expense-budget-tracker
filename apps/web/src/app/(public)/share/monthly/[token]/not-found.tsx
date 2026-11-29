@@ -5,7 +5,7 @@ import { t } from "@/i18n/serverT";
 
 import styles from "@/ui/public-share/PublicMonthlyShareTable.module.css";
 
-const SITE_HREF = "https://expense-budget-tracker.com/";
+const SITE_HREF = "https://nentaf.com/";
 
 export default async function NotFound(): Promise<ReactElement> {
   const locale = await getLocaleCookie();

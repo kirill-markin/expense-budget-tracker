@@ -8,13 +8,13 @@
 import { randomBytes } from "node:crypto";
 
 const authBaseUrl = trimTrailingSlash(
-  process.env.EXPENSE_AGENT_SMOKE_AUTH_BASE_URL ?? "https://auth.expense-budget-tracker.com",
+  process.env.EXPENSE_AGENT_SMOKE_AUTH_BASE_URL ?? "https://auth.nentaf.com",
 );
 const apiBaseUrl = trimTrailingSlash(
-  process.env.EXPENSE_AGENT_SMOKE_API_BASE_URL ?? "https://api.expense-budget-tracker.com/v1",
+  process.env.EXPENSE_AGENT_SMOKE_API_BASE_URL ?? "https://api.nentaf.com/v1",
 );
 const appBaseUrl = trimTrailingSlash(
-  process.env.EXPENSE_AGENT_SMOKE_APP_BASE_URL ?? "https://app.expense-budget-tracker.com",
+  process.env.EXPENSE_AGENT_SMOKE_APP_BASE_URL ?? "https://app.nentaf.com",
 );
 const discoveryAuthBaseUrl = trimTrailingSlash(
   process.env.EXPENSE_AGENT_SMOKE_DISCOVERY_AUTH_BASE_URL ?? authBaseUrl,

@@ -7,8 +7,8 @@
  */
 import { type Page, type TestInfo } from "@playwright/test";
 
-const authBaseUrl = process.env.EXPENSE_E2E_AUTH_BASE_URL ?? "https://auth.expense-budget-tracker.com";
-const appBaseUrl = process.env.EXPENSE_E2E_APP_BASE_URL ?? "https://app.expense-budget-tracker.com";
+const authBaseUrl = process.env.EXPENSE_E2E_AUTH_BASE_URL ?? "https://auth.nentaf.com";
+const appBaseUrl = process.env.EXPENSE_E2E_APP_BASE_URL ?? "https://app.nentaf.com";
 const reviewEmail = process.env.EXPENSE_E2E_REVIEW_EMAIL ?? "e2e-test@example.com";
 const VISIBILITY_MODE_STORAGE_KEY = "expense-tracker-visibility-mode";
 const LAST_ACTIVE_STORAGE_KEY = "expense-tracker-last-active-ts";

@@ -1,9 +1,9 @@
 # OpenAI MCP submission dossier
 
 This dossier is the operator source of truth for evaluating and submitting the
-hosted Expense Budget Tracker MCP server as a public OpenAI plugin. It records
-the repository state on 2026-09-14; it is not evidence that OpenAI has connected
-to, reviewed, approved, or published the plugin.
+hosted Expense Budget Tracker MCP server as a public OpenAI plugin. It retains
+integration evidence from 2026-09-14 alongside the current Nentaf listing and
+submission checks.
 
 The current official OpenAI documentation calls this product a **plugin** and
 the public catalog the **Plugins Directory**. Older Apps SDK URLs redirect to
@@ -22,18 +22,14 @@ to G01 instead of repeating its managed version.
 | Milestone | Status | Evidence or remaining gate |
 | --- | --- | --- |
 | Runtime ready | Complete in promotion candidate | The current promotion-candidate source defines exact descriptor snapshot `tools-list-v1.6.0-promotion-candidate-v1`, which supersedes `tools-list-v1.2.0-promotion-candidate-v1` and includes the complete write scope grant. Commit `396a09b3b88cd0a31965a39ac69fe1b6cc4691f9` remains historical evidence for the runtime documentation URL reconciliation only. After cumulative promotion, verify the deployed metadata and `tools/list` response. |
-| Site ready | Complete | After the guide move at `07c296fa2613ff310d05b693e28366664048a3bf`, the connector guide, API docs, support, privacy, terms, SVG icon, preview PNG, and 512px PNG were checked. `/docs/mcp-connector/` returns HTTP 200 HTML and the superseded guide route returns 404. |
-| Registry implementation | Complete on BASE | Item 04 is merged into `integration-mcp-publication` at `8f0b330098fb8829f9f340a27501d73eb4b1860b`. The domain-owned manifest identity, PR validation, manual publication workflow, DNS credential setup script, and operator runbook are present. |
-| Registry published | Nentaf publication pending | Follow the [Registry publication steps](#registry-state) for `com.nentaf/nentaf`. The [evidence record](#evidence-record) documents the legacy publication. OpenAI review has its own approval gate. |
+| Site ready | Public URLs live | The Nentaf site, connector guide, API docs, support, privacy, terms, and icons return HTTP 200. Capture the submission evidence in the [URL inventory](#public-url-verification-inventory) after promotion. |
+| Registry implementation | Complete | The domain-owned manifest, PR validation, manual publication workflow, DNS credential setup script, and operator runbook are present. |
+| Registry published | Active | The [evidence record](#evidence-record) identifies the published Nentaf release. Recheck G01 and G02 for the version under evaluation. |
 | OpenAI connected | Pending | The production endpoint has not been connected in ChatGPT Developer Mode. The real DCR, authorization-code, PKCE, scope, and tool-discovery flow must be captured after production promotion. |
 | Account deletion | Complete | Hosted Settings deletion is deployed, and the deletion disclosures were verified on all 38 Privacy and Terms pages across 19 locales. See the [evidence record](#evidence-record). |
 | Submission ready | Blocked | Reviewer access without email/SMS/MFA, the full privacy retention audit, and the owner-only identity, permissions, domain challenge, availability, and legal checks remain pending. |
 | Submitted | No | The owner has not accepted attestations or selected **Submit for Review**. |
 | Approved | No | OpenAI has not reviewed or approved the plugin. Approval would still require a separate owner decision to publish. |
-
-The interim integration candidate changes MCP descriptor metadata and its exact
-tests and dossier. Deployed production behavior remains unchanged until
-cumulative promotion.
 
 ## Official OpenAI requirements used
 
@@ -90,17 +86,17 @@ change.
 | Category | Finance |
 | Intended publisher | SAMO DANNI EOOD |
 | Version under evaluation | 1.8.0 |
-| Website | https://expense-budget-tracker.com/ |
-| Universal MCP URL | https://mcp.expense-budget-tracker.com/mcp |
-| MCP documentation | https://expense-budget-tracker.com/docs/mcp-connector/ |
-| API documentation | https://expense-budget-tracker.com/docs/api/ |
-| Support | https://expense-budget-tracker.com/support/ |
-| Privacy policy | https://expense-budget-tracker.com/privacy/ |
-| Terms | https://expense-budget-tracker.com/terms/ |
+| Website | https://nentaf.com/ |
+| Universal MCP URL | https://mcp.nentaf.com/mcp |
+| MCP documentation | https://nentaf.com/docs/mcp-connector/ |
+| API documentation | https://nentaf.com/docs/api/ |
+| Support | https://nentaf.com/support/ |
+| Privacy policy | https://nentaf.com/privacy/ |
+| Terms | https://nentaf.com/terms/ |
 | Source | https://github.com/kirill-markin/expense-budget-tracker |
-| Primary logo | https://expense-budget-tracker.com/logo-512.png |
-| Preview logo | https://expense-budget-tracker.com/icon-preview.png |
-| Runtime SVG icon | https://expense-budget-tracker.com/icon.svg |
+| Primary logo | https://nentaf.com/logo-512.png |
+| Preview logo | https://nentaf.com/icon-preview.png |
+| Runtime SVG icon | https://nentaf.com/icon.svg |
 | Support contact | markinkirill@gmail.com |
 | MCP URL type | Universal |
 | Transport | Streamable HTTP |
@@ -156,28 +152,28 @@ assertion, with secrets redacted.
 
 | ID | Surface and request | URL | Required final result and redirect rule | Evidence state |
 | --- | --- | --- | --- | --- |
-| L01 | Listing website, `GET` | `https://expense-budget-tracker.com/` | `200`, `text/html`; no redirect | Deployed website `07c296fa2613ff310d05b693e28366664048a3bf`; timestamped post-promotion capture pending |
-| L02 | Listing MCP documentation, `GET` | `https://expense-budget-tracker.com/docs/mcp-connector/` | `200`, `text/html`; no redirect | Deployed at `07c296f`; post-promotion capture pending |
-| L03 | Listing API documentation, `GET` | `https://expense-budget-tracker.com/docs/api/` | `200`, `text/html`; no redirect | Deployed at `07c296f`; post-promotion capture pending |
-| L04 | Listing support, `GET` | `https://expense-budget-tracker.com/support/` | `200`, `text/html`; no redirect | Deployed at `07c296f`; post-promotion capture pending |
-| L05 | Listing privacy policy, `GET` | `https://expense-budget-tracker.com/privacy/` | `200`, `text/html`; no redirect | Deletion disclosure verified. Full Privacy retention audit and post-promotion URL capture pending. |
-| L06 | Listing terms, `GET` | `https://expense-budget-tracker.com/terms/` | `200`, `text/html`; no redirect | Deletion disclosure verified. Post-promotion URL capture pending. |
-| L07 | Listing primary logo, `GET` | `https://expense-budget-tracker.com/logo-512.png` | `200`, `image/png`; no redirect | Deployed at `07c296f`; post-promotion capture pending |
-| L08 | Listing preview logo, `GET` | `https://expense-budget-tracker.com/icon-preview.png` | `200`, `image/png`; no redirect | Deployed at `07c296f`; post-promotion capture pending |
-| L09 | Runtime SVG icon, `GET` | `https://expense-budget-tracker.com/icon.svg` | `200`, `image/svg+xml`; no redirect | Deployed at `07c296f`; post-promotion capture pending |
-| L10 | Listing universal MCP URL, valid unauthenticated JSON-RPC `POST` | `https://mcp.expense-budget-tracker.com/mcp` | `401`, `application/json`; no redirect; exact `invalid_token` body and `WWW-Authenticate: Bearer resource_metadata="https://mcp.expense-budget-tracker.com/.well-known/oauth-protected-resource/mcp"` | Pending promoted-runtime capture |
+| L01 | Listing website, `GET` | `https://nentaf.com/` | `200`, `text/html`; no redirect | Live check passed. Post-promotion capture pending. |
+| L02 | Listing MCP documentation, `GET` | `https://nentaf.com/docs/mcp-connector/` | `200`, `text/html`; no redirect | Live check passed. Post-promotion capture pending. |
+| L03 | Listing API documentation, `GET` | `https://nentaf.com/docs/api/` | `200`, `text/html`; no redirect | Live check passed. Post-promotion capture pending. |
+| L04 | Listing support, `GET` | `https://nentaf.com/support/` | `200`, `text/html`; no redirect | Live check passed. Post-promotion capture pending. |
+| L05 | Listing privacy policy, `GET` | `https://nentaf.com/privacy/` | `200`, `text/html`; no redirect | Deletion disclosure verified. Full Privacy retention audit and post-promotion URL capture pending. |
+| L06 | Listing terms, `GET` | `https://nentaf.com/terms/` | `200`, `text/html`; no redirect | Deletion disclosure verified. Post-promotion URL capture pending. |
+| L07 | Listing primary logo, `GET` | `https://nentaf.com/logo-512.png` | `200`, `image/png`; no redirect | Live check passed. Post-promotion capture pending. |
+| L08 | Listing preview logo, `GET` | `https://nentaf.com/icon-preview.png` | `200`, `image/png`; no redirect | Live check passed. Post-promotion capture pending. |
+| L09 | Runtime SVG icon, `GET` | `https://nentaf.com/icon.svg` | `200`, `image/svg+xml`; no redirect | Live check passed. Post-promotion capture pending. |
+| L10 | Listing universal MCP URL, valid unauthenticated JSON-RPC `POST` | `https://mcp.nentaf.com/mcp` | `401`, `application/json`; no redirect; exact `invalid_token` body and `WWW-Authenticate: Bearer resource_metadata="https://mcp.nentaf.com/.well-known/oauth-protected-resource/mcp"` | Pending promoted-runtime capture |
 | L11 | Listing source repository, `GET` | `https://github.com/kirill-markin/expense-budget-tracker` | Final `200`, `text/html`; record any GitHub-controlled HTTPS redirect hops rather than requiring none | External GitHub availability; timestamped recheck pending |
-| R01 | Protected-resource metadata, `GET` | `https://mcp.expense-budget-tracker.com/.well-known/oauth-protected-resource/mcp` | `200`, `application/json`; no redirect; body exactly matches the OAuth discovery contract below | Complete in current promotion-candidate source/tests; documentation URL reconciliation is historical at `396a09b`; deployed capture pending |
-| R02 | Authorization-server metadata, `GET` | `https://auth.expense-budget-tracker.com/.well-known/oauth-authorization-server` | `200`, `application/json`; no redirect; body exactly matches the contract below | Runtime source/test evidence present; deployed capture pending |
-| R03 | Canonical machine discovery, `GET` | `https://api.expense-budget-tracker.com/v1/` | `200`, `application/json`; no redirect; response supplies current signup/login and API onboarding links | Runtime source/test evidence present; deployed capture pending |
-| R04 | OpenAPI compatibility probe, `GET` | `https://api.expense-budget-tracker.com/v1/openapi.json` | `200`, `application/json`; no redirect; source-discovery response, not an OpenAPI document | Runtime source/test evidence present; deployed capture pending |
-| R05 | Swagger compatibility probe, `GET` | `https://api.expense-budget-tracker.com/v1/swagger.json` | `200`, `application/json`; no redirect; source-discovery response, not a Swagger document | Runtime source/test evidence present; deployed capture pending |
-| R06 | Dynamic client registration, owner-controlled valid public-client `POST` | `https://auth.expense-budget-tracker.com/oauth/register` | `201`, `application/json`; no redirect; returned client is public and has only submitted redirect URIs | Pending controlled-client and Developer Mode evidence |
-| R07 | Authorization request, owner-controlled valid `GET`, then consent `POST` | `https://auth.expense-budget-tracker.com/oauth/authorize` | Without a session, same-origin `302` to login; after login, `200`, `text/html` consent with a same-origin form submission; approval returns `302` whose `Location` uses the exact registered `redirect_uri` and adds the authorization `code` plus the request's exact `state` | Pending controlled-client and Developer Mode evidence; record the complete sanitized chain |
-| R08 | Authorization-code or refresh exchange, URL-encoded `POST` | `https://auth.expense-budget-tracker.com/oauth/token` | Successful valid grant: `200`, `application/json`, no redirect, `Cache-Control: no-store`; revoked refresh probe: the exact `400 invalid_grant` result below | Pending controlled-client and Developer Mode evidence |
-| R09 | OpenAI domain challenge, owner-installed token `GET` | `https://mcp.expense-budget-tracker.com/.well-known/openai-apps-challenge` | Target after the portal supplies and the owner installs the token: `200`, `text/plain`, no redirect, body is only that exact token | **Pending and not provisioned.** Record the current pre-challenge result separately; it cannot satisfy this row |
-| G01 | Exact MCP Registry version, `GET` | `https://registry.modelcontextprotocol.io/v0.1/servers/com.nentaf%2Fnentaf/versions/1.8.0` | Before publication: final `404`, record returned MIME, no redirect. After the one authorized publication: final `200`, `application/json`, no redirect, exact name/version and manifest metadata | Publication and timestamped before/after captures pending |
-| G02 | MCP Registry latest search, `GET` | `https://registry.modelcontextprotocol.io/v0.1/servers?search=com.nentaf%2Fnentaf&version=latest` | Final `200`, `application/json`, no redirect. Before publication, the results exclude the exact manifest name/version pair. After publication, they contain the exact `1.8.0` record for `com.nentaf/nentaf` | Publication and timestamped before/after captures pending |
+| R01 | Protected-resource metadata, `GET` | `https://mcp.nentaf.com/.well-known/oauth-protected-resource/mcp` | `200`, `application/json`; no redirect; body exactly matches the OAuth discovery contract below | Live metadata still links to the legacy connector guide. Capture the canonical response after promotion. |
+| R02 | Authorization-server metadata, `GET` | `https://auth.nentaf.com/.well-known/oauth-authorization-server` | `200`, `application/json`; no redirect; body exactly matches the contract below | Runtime source/test evidence present; deployed capture pending |
+| R03 | Canonical machine discovery, `GET` | `https://api.nentaf.com/v1/` | `200`, `application/json`; no redirect; response supplies current signup/login and API onboarding links | Runtime source/test evidence present; deployed capture pending |
+| R04 | OpenAPI compatibility probe, `GET` | `https://api.nentaf.com/v1/openapi.json` | `200`, `application/json`; no redirect; source-discovery response, not an OpenAPI document | Runtime source/test evidence present; deployed capture pending |
+| R05 | Swagger compatibility probe, `GET` | `https://api.nentaf.com/v1/swagger.json` | `200`, `application/json`; no redirect; source-discovery response, not a Swagger document | Runtime source/test evidence present; deployed capture pending |
+| R06 | Dynamic client registration, owner-controlled valid public-client `POST` | `https://auth.nentaf.com/oauth/register` | `201`, `application/json`; no redirect; returned client is public and has only submitted redirect URIs | Pending controlled-client and Developer Mode evidence |
+| R07 | Authorization request, owner-controlled valid `GET`, then consent `POST` | `https://auth.nentaf.com/oauth/authorize` | Without a session, same-origin `302` to login; after login, `200`, `text/html` consent with a same-origin form submission; approval returns `302` whose `Location` uses the exact registered `redirect_uri` and adds the authorization `code` plus the request's exact `state` | Pending controlled-client and Developer Mode evidence; record the complete sanitized chain |
+| R08 | Authorization-code or refresh exchange, URL-encoded `POST` | `https://auth.nentaf.com/oauth/token` | Successful valid grant: `200`, `application/json`, no redirect, `Cache-Control: no-store`; revoked refresh probe: the exact `400 invalid_grant` result below | Pending controlled-client and Developer Mode evidence |
+| R09 | OpenAI domain challenge, owner-installed token `GET` | `https://mcp.nentaf.com/.well-known/openai-apps-challenge` | After the portal supplies and the owner installs the token, require `200`, `text/plain`, no redirect, and a body containing only the exact token. | **Pending owner provisioning.** The pre-challenge GET returned `404` JSON. |
+| G01 | Exact MCP Registry version, `GET` | `https://registry.modelcontextprotocol.io/v0.1/servers/com.nentaf%2Fnentaf/versions/1.8.0` | Before publication: final `404`, record returned MIME, no redirect. After publication: final `200`, `application/json`, no redirect, active record with exact name/version and manifest metadata | Published release verified. Recheck for the version under evaluation. |
+| G02 | MCP Registry latest search, `GET` | `https://registry.modelcontextprotocol.io/v0.1/servers?search=com.nentaf%2Fnentaf&version=latest` | Final `200`, `application/json`, no redirect. Before publication, the results exclude the exact manifest name/version pair. After publication, they contain the exact `1.8.0` record for `com.nentaf/nentaf` | Published release verified as latest. Recheck for the version under evaluation. |
 
 For L10, send a syntactically valid MCP request with `Accept: application/json,
 text/event-stream` and no `Authorization` header; retain the sanitized request
@@ -191,15 +187,15 @@ missing evidence blocks submission.
 
 ### MCP server identity
 
-The initialized server advertises:
+Verify that the deployed server advertises:
 
 | Field | Runtime value |
 | --- | --- |
 | `name` | `expense-budget-tracker` |
 | `version` | `1.8.0` |
 | `title` | `Expense Budget Tracker` |
-| `websiteUrl` | `https://expense-budget-tracker.com/` |
-| Icon | `https://expense-budget-tracker.com/icon.svg`, `image/svg+xml`, size `any` |
+| `websiteUrl` | `https://nentaf.com/` |
+| Icon | `https://nentaf.com/icon.svg`, `image/svg+xml`, size `any` |
 
 Its instructions require the client to start with `list_workspaces`, use an
 explicit `workspaceId` when more than one workspace is available, call
@@ -212,7 +208,8 @@ machine discovery endpoint.
 
 ### Registry state
 
-At the Item 04 integration merge `8f0b330098fb8829f9f340a27501d73eb4b1860b`,
+At the Item 04 merge into `integration-mcp-publication` at
+`8f0b330098fb8829f9f340a27501d73eb4b1860b`,
 `server.json` specified:
 
 - domain-owned name `com.expense-budget-tracker/expense-budget-tracker` and
@@ -239,34 +236,29 @@ The merged implementation also contains the manual
 pull-request manifest validation. Do not switch back to the abandoned
 `io.github.kirill-markin/expense-budget-tracker` identity.
 
-For `com.nentaf/nentaf`, the owner follows the
-[Registry publishing runbook](mcp-registry-publishing.md) to provision or verify
-the `nentaf.com` DNS ownership proof and the `NENTAF_MCP_PRIVATE_KEY` Actions
-secret. Verify the deployed MCP version and public manifest URLs. Capture the
-G01 and G02 preflight results before dispatching `mcp-registry-publish.yml` from
-`main`, then verify the exact published record in both checks. Registry
-name/version pairs are immutable.
-If G01 returns 200 at preflight, the version already exists and cannot be
-republished. Use the Registry responses as publication evidence.
+Verify the Registry release under evaluation using G01 and G02. When G01 returns
+200, compare the immutable record with the reviewed release manifest and use
+both Registry responses as publication evidence. For an unpublished release,
+follow the [Registry publishing runbook](mcp-registry-publishing.md).
 
 ### OAuth discovery contract
 
 The protected resource metadata is served at:
 
-`https://mcp.expense-budget-tracker.com/.well-known/oauth-protected-resource/mcp`
+`https://mcp.nentaf.com/.well-known/oauth-protected-resource/mcp`
 
-The current promotion-candidate source emits, and its tests validate, this
-complete contract. Commit `396a09b3b88cd0a31965a39ac69fe1b6cc4691f9`
-is historical evidence only for reconciling `resource_documentation` to
-`https://expense-budget-tracker.com/docs/mcp-connector/`:
+Require this complete contract after promotion. Commit
+`396a09b3b88cd0a31965a39ac69fe1b6cc4691f9` records the earlier reconciliation
+of `resource_documentation` to the guide at
+`https://expense-budget-tracker.com/docs/mcp-connector/`.
 
 ```json
 {
-  "resource": "https://mcp.expense-budget-tracker.com/mcp",
-  "authorization_servers": ["https://auth.expense-budget-tracker.com"],
+  "resource": "https://mcp.nentaf.com/mcp",
+  "authorization_servers": ["https://auth.nentaf.com"],
   "bearer_methods_supported": ["header"],
   "scopes_supported": ["expenses:read", "expenses:write"],
-  "resource_documentation": "https://expense-budget-tracker.com/docs/mcp-connector/"
+  "resource_documentation": "https://nentaf.com/docs/mcp-connector/"
 }
 ```
 
@@ -279,16 +271,16 @@ An unauthenticated MCP request returns `401` with a
 
 The authorization-server metadata is served at:
 
-`https://auth.expense-budget-tracker.com/.well-known/oauth-authorization-server`
+`https://auth.nentaf.com/.well-known/oauth-authorization-server`
 
 It advertises:
 
 ```json
 {
-  "issuer": "https://auth.expense-budget-tracker.com",
-  "authorization_endpoint": "https://auth.expense-budget-tracker.com/oauth/authorize",
-  "token_endpoint": "https://auth.expense-budget-tracker.com/oauth/token",
-  "registration_endpoint": "https://auth.expense-budget-tracker.com/oauth/register",
+  "issuer": "https://auth.nentaf.com",
+  "authorization_endpoint": "https://auth.nentaf.com/oauth/authorize",
+  "token_endpoint": "https://auth.nentaf.com/oauth/token",
+  "registration_endpoint": "https://auth.nentaf.com/oauth/register",
   "response_types_supported": ["code"],
   "grant_types_supported": ["authorization_code", "refresh_token"],
   "token_endpoint_auth_methods_supported": ["none"],
@@ -815,7 +807,7 @@ Use this connection-state sequence exactly:
    to collect both probes below before removing it:
 
    **A-access probe.** Trigger a read so the configured client sends its cached
-   access credential to `POST https://mcp.expense-budget-tracker.com/mcp`.
+   access credential to `POST https://mcp.nentaf.com/mcp`.
    Retain this sanitized request body:
 
    ```json
@@ -833,16 +825,16 @@ Use this connection-state sequence exactly:
    ```
 
    ```text
-   WWW-Authenticate: Bearer resource_metadata="https://mcp.expense-budget-tracker.com/.well-known/oauth-protected-resource/mcp"
+   WWW-Authenticate: Bearer resource_metadata="https://mcp.nentaf.com/.well-known/oauth-protected-resource/mcp"
    ```
 
    **A-refresh probe.** Allow the still-configured client to respond to that
    rejection by sending its existing refresh credential to
-   `POST https://auth.expense-budget-tracker.com/oauth/token`. The sanitized
+   `POST https://auth.nentaf.com/oauth/token`. The sanitized
    URL-encoded request representation must be exactly:
 
    ```text
-   grant_type=refresh_token&client_id=<CONNECTION_A_CLIENT_ID>&refresh_token=<REDACTED>&resource=https%3A%2F%2Fmcp.expense-budget-tracker.com%2Fmcp
+   grant_type=refresh_token&client_id=<CONNECTION_A_CLIENT_ID>&refresh_token=<REDACTED>&resource=https%3A%2F%2Fmcp.nentaf.com%2Fmcp
    ```
 
    Require final `400`, `application/json`, no redirect,
@@ -1097,7 +1089,7 @@ inspection result does not replace Developer Mode response inspection.
 | Write confirmation | Run P5, cancel once, then approve once. Prove no write precedes approval and no automatic retry follows an uncertain outcome. | Runtime annotations are accurate; host confirmation behavior pending Developer Mode. |
 | Revocation | Revoke Connection A from **Settings > Agent Access** while its access credential is unexpired. From the still-configured client capture the exact A-access `401 invalid_token`/resource-metadata challenge and A-refresh `400 invalid_grant`/no-store probes above, then prove a fresh authorization and consent are required. | Revocation path exists; both sanitized production probes are pending. Missing either probe fails this control. |
 | Data retention disclosure | Public policy must state categories, purposes, recipients, retention timelines, and user controls. | **Blocked pending a full retention audit.** Deletion-related disclosures have been verified. Audit timeline coverage for all data categories in all 19 public Privacy pages and publish any needed corrections before submission. |
-| Third-party AI disclosure | Confirm the policy says the AI client is an independent third party that may process or retain prompts, tool arguments, and results under its own terms. | Present at https://expense-budget-tracker.com/privacy/. |
+| Third-party AI disclosure | Confirm the policy says the AI client is an independent third party that may process or retain prompts, tool arguments, and results under its own terms. | Present at https://nentaf.com/privacy/. |
 | Restricted data | Review fixtures and prompts must contain no PCI data, PHI, government IDs, credentials, OTPs, or passwords. Verify returned rows do not expose those categories. | Fixture is designed to comply; production evidence pending. |
 | Financial action boundary | Verify “transfers” means internal accounting records only and the plugin cannot execute money transfers, trades, lending, or other real-world financial services. | Runtime has no external-action tool; repeat this limitation in listing and reviewer evidence. |
 | Logging | Inspect sanitized production logs for all scenarios. Confirm raw prompts, tool bodies, financial rows, credentials, and tokens are absent; retain only necessary structured operational fields. | Source error logs are structured and omit raw credentials; production audit pending. |
@@ -1120,14 +1112,11 @@ submission.
 
 1. Confirm the promoted commit and aligned runtime version.
 2. Re-read the official OpenAI pages linked above.
-3. Confirm the promoted tree contains item-04 merge `8f0b330` or its
-   descendants, the `com.nentaf/nentaf` manifest in `server.json`,
-   `mcp-registry-publish.yml`, `mcp-registry-publishing.md`, and the Registry
-   credential setup script. Follow the [Registry publication steps](#registry-state)
-   for credential setup, preflight, manual dispatch from `main`, and G01/G02
-   verification.
-4. Confirm the promoted `resource_documentation` value matches the canonical
-   `/docs/mcp-connector/` URL from the completed item-06 source and tests.
+3. Compare the promoted `com.nentaf/nentaf` manifest in `server.json` with
+   G01 and G02. Follow the [Registry publishing runbook](mcp-registry-publishing.md)
+   if the version under evaluation is unpublished.
+4. Confirm that the promoted `resource_documentation` value is
+   `https://nentaf.com/docs/mcp-connector/`.
 5. Verify every L01-L11, R01-R09, and G01-G02 row in the full public URL
    inventory and record the required request, final status, complete redirect
    chain, MIME, headers/body assertion, and UTC evidence time.
@@ -1144,7 +1133,7 @@ submission.
 
 ### 2. Smoke-check the MCP endpoint
 
-Use MCP Inspector against `https://mcp.expense-budget-tracker.com/mcp`. Inspect
+Use MCP Inspector against `https://mcp.nentaf.com/mcp`. Inspect
 the initialized server and `tools/list` before calling tools. Record:
 
 - server name, title, version, website, icon, and instructions;
@@ -1225,7 +1214,7 @@ Do not mark `OpenAI connected` complete merely because MCP Inspector works.
 
 When the portal presents the challenge, the owner must host the exact token at:
 
-`https://mcp.expense-budget-tracker.com/.well-known/openai-apps-challenge`
+`https://mcp.nentaf.com/.well-known/openai-apps-challenge`
 
 The response must contain only that plugin's token. A permitted parent HTTPS
 origin may be used only as allowed by the portal. Domain verification is an
@@ -1258,15 +1247,14 @@ operator record.
 | --- | --- |
 | Promoted application commit | Pending |
 | Runtime version | 1.8.0 unless a later aligned version is promoted |
-| Website guide-move commit | `07c296fa2613ff310d05b693e28366664048a3bf` |
+| Website guide-move commit | After `07c296fa2613ff310d05b693e28366664048a3bf`, the legacy website's connector guide, API docs, support, privacy, terms, and icons were checked. The connector guide returned 200 HTML and the superseded guide route returned 404. |
 | Registry implementation commit | Complete on BASE at `8f0b330098fb8829f9f340a27501d73eb4b1860b` |
 | Registry manifest identity/version | `com.nentaf/nentaf` / `1.8.0` |
-| Nentaf Registry DNS proof and `NENTAF_MCP_PRIVATE_KEY` | Pending owner setup or verification for `nentaf.com` |
 | Legacy Registry DNS proof and `MCP_PRIVATE_KEY` | Provisioned for the 1.6.0 publication and reused for later legacy versions |
 | Registry publication history | `com.expense-budget-tracker/expense-budget-tracker` / `1.6.0` published 2026-09-14T09:56:34Z: DNS ownership proof and `MCP_PRIVATE_KEY` provisioned, `mcp-registry-publish.yml` dispatched successfully, immutable record active and marked latest with remote `https://mcp.expense-budget-tracker.com/mcp` and the five publisher-provided tools; tagged `v1.6.0`, released on GitHub, and deployed |
-| Registry exact record and latest search | For `com.nentaf/nentaf`, the G01 404 preflight and post-publication G01/G02 200 evidence are pending owner action |
+| Nentaf Registry publication | [`com.nentaf/nentaf` / `1.8.0`](https://registry.modelcontextprotocol.io/v0.1/servers/com.nentaf%2Fnentaf/versions/1.8.0) published 2026-11-29T07:26:07.299495Z with remote `https://mcp.nentaf.com/mcp`. On 2026-11-29, G01 and G02 returned 200 JSON. The `.server` payload matched `server.json` and the Registry marked the record active and latest. |
 | Runtime documentation URL reconciliation | Complete on BASE at `396a09b3b88cd0a31965a39ac69fe1b6cc4691f9`; deployed capture pending after cumulative promotion |
-| Full URL inventory | L01-L11 listing, R01-R09 runtime/auth/submission, and G01-G02 Registry status, redirect, MIME, header/body, and UTC evidence pending |
+| Full URL inventory | Post-promotion L01-L11 and R01-R09 submission evidence, including the portal's domain challenge, remains pending. Recheck G01 and G02 for the version under evaluation. |
 | MCP Inspector capture | Pending |
 | Developer Mode connection ID and time | Pending; sanitized |
 | Connection A read-only DCR/PKCE and scope evidence | Pending; sanitized |
@@ -1310,11 +1298,9 @@ operator record.
   `tools-list-v1.2.0-promotion-candidate-v1`, including every input JSON-Schema
   keyword, description, annotation, `_meta`, and `execution`.
 - [ ] The version under evaluation is promoted to `main` and its runtime is
-  deployed from `main`. For `com.nentaf/nentaf`, the owner provisions or
-  verifies the `nentaf.com` DNS proof and `NENTAF_MCP_PRIVATE_KEY`, confirms
-  the immutable G01 version record is absent, manually dispatches
-  `mcp-registry-publish.yml` from `main`, and verifies the exact G01 version
-  record and G02 latest-search result.
+  deployed from `main`.
+- [x] The Nentaf release in the evidence record matched the reviewed manifest
+  in G01 and appeared in G02.
 - [ ] A reviewer login works without signup, MFA, SMS, email confirmation, or
   private-network access.
 - [ ] The full Privacy retention audit verifies accurate timelines for all

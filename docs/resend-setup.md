@@ -2,7 +2,7 @@
 
 One-time setup for sending Cognito `EMAIL_OTP` emails through Resend with a Cognito `CustomEmailSender` Lambda.
 
-This repository uses Resend for transactional auth email delivery. The deployed Lambda reads its runtime send-only key from AWS Secrets Manager and sends from a verified domain you control. The examples below use `yourdomain.com`; the project maintainer's production deployment uses `expense-budget-tracker.com`.
+This repository uses Resend for transactional auth email delivery. The deployed Lambda reads its runtime send-only key from AWS Secrets Manager and sends from a verified domain you control. The examples below use `yourdomain.com`. The hosted Nentaf deployment sets `CDK_RESEND_SENDER_EMAIL` to a sender at `mail.nentaf.com`.
 
 ## Example naming
 
