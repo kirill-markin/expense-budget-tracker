@@ -1,6 +1,7 @@
 import type { DebugImage, ErrorEvent, Event, Exception, SeverityLevel, StackFrame, Stacktrace } from "@sentry/core";
 
 import { parseSentryReleaseMetadata, type SentryReleaseMetadata } from "./config.js";
+import { isLoggedIssue, LOGGED_ISSUE_TAG } from "./loggedIssues/index.js";
 import { createStackArtifactLookup, findStackArtifact, type SentryArtifactInventory, type StackArtifactLookup } from "./stackPaths.js";
 
 const SERVICES = [
@@ -103,6 +104,9 @@ export function createSentryBeforeSend({ service, metadata, artifacts }: SentryE
     }
 
     const { event_id, timestamp, platform, level } = event;
+    const issueTag = event.tags?.[LOGGED_ISSUE_TAG];
+    const issue = (level === "warning" || level === "error") && isLoggedIssue(issueTag) ? issueTag : undefined;
+    const useDefaultGrouping: boolean = level === "error" && exceptions.some(({ stacktrace }) => stacktrace !== undefined);
     return {
       type: undefined,
       event_id: typeof event_id === "string" && EVENT_ID_PATTERN.test(event_id) ? event_id : undefined,
@@ -111,8 +115,10 @@ export function createSentryBeforeSend({ service, metadata, artifacts }: SentryE
       level: level && LEVELS.has(level) ? level : undefined,
       environment,
       release,
-      tags: { service },
+      tags: issue ? { service, [LOGGED_ISSUE_TAG]: issue } : { service },
       ...(exceptions.length > 0 ? { exception: { values: exceptions } } : { message: PRIVATE_ERROR_VALUE }),
+      ...(issue && { fingerprint: useDefaultGrouping ? ["{{ default }}", issue] : [issue] }),
+      ...(issue && level === "warning" && { message: issue }),
       ...(images.size > 0 && { debug_meta: { images: [...images.values()] } }),
     };
   };
