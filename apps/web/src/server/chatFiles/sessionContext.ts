@@ -53,7 +53,7 @@ import type {
   ServerChatMessage,
   StoredChatFileViewCall,
 } from "@/server/chat/openai/responses/replayItems";
-import { log } from "@/server/logger";
+import { log, logChatAttachmentWarning } from "@/server/logger";
 import {
   classifyChatSandboxSourceKind,
   quoteUntrustedSandboxValue,
@@ -423,16 +423,12 @@ const expandViewCall = async (
       context,
     );
   } catch (error) {
-    dependencies.log({
-      domain: "chat",
-      action: "error",
-      vendor: "openai",
-      stage: "agent",
-      error: `Chat file view replay: rebuilding one stored view_file result failed, fileId=${reference.fileId}, page=${String(reference.page)}: ${describeError(error)}`,
-      requestId: context.requestId,
-      userId: context.userId,
-      workspaceId: context.workspaceId,
-      sessionId: context.sessionId,
+    logChatAttachmentWarning({
+      context,
+      message: `Chat file view replay: rebuilding one stored view_file result failed, fileId=${reference.fileId}, page=${String(reference.page)}: ${describeError(error)}`,
+      issue: "web.chat.attachment_replay_failed",
+      error: error instanceof Error ? error : null,
+      writeLog: dependencies.log,
     });
 
     return null;
@@ -548,16 +544,12 @@ const readResidentImage = async (
       ? { kind: "resident", base64Data }
       : UNAVAILABLE_IMAGE;
   } catch (error) {
-    dependencies.log({
-      domain: "chat",
-      action: "error",
-      vendor: "openai",
-      stage: "agent",
-      error: `Chat image replay: one image of this session cannot be sent, fileId=${image.fileId}, mediaType=${image.mediaType}: ${describeError(error)}`,
-      requestId: context.requestId,
-      userId: context.userId,
-      workspaceId: context.workspaceId,
-      sessionId: context.sessionId,
+    logChatAttachmentWarning({
+      context,
+      message: `Chat image replay: one image of this session cannot be sent, fileId=${image.fileId}, mediaType=${image.mediaType}: ${describeError(error)}`,
+      issue: "web.chat.attachment_replay_failed",
+      error: error instanceof Error ? error : null,
+      writeLog: dependencies.log,
     });
 
     return UNAVAILABLE_IMAGE;

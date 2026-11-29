@@ -8,7 +8,7 @@ import {
 } from "@opentelemetry/semantic-conventions/incubating";
 import pg from "pg";
 import type { DatabaseConnectionSettings } from "@/server/db/connectionSettings";
-import { log } from "@/server/logger";
+import { log, logTelemetryExportWarning } from "@/server/logger";
 import { ATTR_APP_WORKSPACE_ID, TELEMETRY_TRACER_NAME } from "@/server/telemetry/tracer";
 
 type SpanStatus = "unset" | "ok" | "error";
@@ -75,6 +75,29 @@ const INSERT_SPANS_SQL = `
   ON CONFLICT DO NOTHING
 `;
 
+const isStaleSpanReference = (error: Error): boolean =>
+  error instanceof pg.DatabaseError
+  && error.code === "23503"
+  && (error.constraint === "llm_telemetry_spans_workspace_id_fkey"
+    || error.constraint === "llm_telemetry_spans_session_id_fkey");
+
+function classifySpanExportFailure(error: Error): string {
+  if ("code" in error && typeof error.code === "string") return error.code;
+
+  // pg and pg-pool use plain Errors for these distinct connection failures.
+  switch (error.message) {
+    case "timeout exceeded when trying to connect":
+      return "pg_pool_checkout_timeout";
+    case "Connection terminated due to connection timeout":
+    case "timeout expired":
+      return "pg_client_connect_timeout";
+    case "Connection terminated unexpectedly":
+      return "pg_connection_terminated";
+    default:
+      return error.name;
+  }
+}
+
 const readStringAttribute = (attributes: Attributes, name: string): string | null => {
   const value = attributes[name];
   return typeof value === "string" && value !== "" ? value : null;
@@ -129,6 +152,7 @@ const toSpanRows = (spans: ReadonlyArray<ReadableSpan>): SpanRows =>
  */
 export class PostgresSpanExporter implements SpanExporter {
   private readonly pool: pg.Pool;
+  private readonly reportedFailureClasses = new Set<string>();
 
   constructor(connection: DatabaseConnectionSettings) {
     this.pool = new pg.Pool({
@@ -172,16 +196,23 @@ export class PostgresSpanExporter implements SpanExporter {
       }
       if (rows.length > 0) {
         await this.pool.query(INSERT_SPANS_SQL, [JSON.stringify(rows)]);
+        this.reportedFailureClasses.clear();
       }
       return { code: ExportResultCode.SUCCESS };
     } catch (error: unknown) {
       const exportError = error instanceof Error ? error : new Error(String(error));
-      log({
-        domain: "telemetry",
-        action: "span_export_failed",
-        rowCount,
-        error: exportError.message,
-      });
+      const failureClass = classifySpanExportFailure(exportError);
+      if (isStaleSpanReference(exportError) || this.reportedFailureClasses.has(failureClass)) {
+        log({
+          domain: "telemetry",
+          action: "span_export_failed",
+          rowCount,
+          error: exportError.message,
+        });
+      } else {
+        this.reportedFailureClasses.add(failureClass);
+        logTelemetryExportWarning({ rowCount, error: exportError });
+      }
       return { code: ExportResultCode.FAILED, error: exportError };
     }
   }

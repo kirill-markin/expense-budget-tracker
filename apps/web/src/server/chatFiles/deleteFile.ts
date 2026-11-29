@@ -49,7 +49,7 @@ import {
   splitObjectKeysIntoDeleteBatches,
 } from "@/server/chatFiles/objectStore";
 import { deleteChatFileRow, type ChatFile } from "@/server/chatFiles/store";
-import { log } from "@/server/logger";
+import { log, logChatAttachmentCleanupWarning } from "@/server/logger";
 
 /** The one object-store capability a reclaim needs. */
 type UnnamedObjectDeleter = Readonly<{
@@ -112,27 +112,27 @@ export const deleteUnnamedChatFileObjectsWithDeps = async (
   }
 
   const objectStore = dependencies.getChatFilesObjectStore();
-  const logOutcome = (
-    outcome: "deleted" | "failed",
-    error: string | null,
-  ): void => dependencies.log({
+  const event = {
     domain: "chat-files",
     action: "unnamed_objects_deleted",
-    outcome,
+    outcome: "deleted",
     userId,
     workspaceId,
     sessionId,
     objectCount: objectKeys.length,
-    error,
-  });
+  } as const;
 
   try {
     for (const batch of splitObjectKeysIntoDeleteBatches(objectKeys)) {
       await objectStore.deleteObjectBatch(batch);
     }
-    logOutcome("deleted", null);
+    dependencies.log({ ...event, error: null });
   } catch (error) {
-    logOutcome("failed", describeReclaimFailure(error));
+    logChatAttachmentCleanupWarning({
+      event: { ...event, outcome: "failed", error: describeReclaimFailure(error) },
+      error: error instanceof Error ? error : null,
+      writeLog: dependencies.log,
+    });
   }
 };
 

@@ -4,7 +4,7 @@ import { cache } from "react";
 
 import { isDemoMode } from "@/lib/demoMode";
 import { getFilteredModeSettings, type FilteredModeSettings } from "@/server/filteredModeSettings";
-import { log } from "@/server/logger";
+import { logWorkspaceLoadFailure } from "@/server/logger";
 import { extractUserIdFromHeaders, extractWorkspaceIdFromHeaders } from "@/server/userId";
 
 export const unavailableFilteredModeSettings: FilteredModeSettings = {
@@ -23,11 +23,10 @@ export const loadTrackerFilteredModeSettings = cache(async (): Promise<FilteredM
     return await getFilteredModeSettings(userId, workspaceId);
   } catch (error) {
     unstable_rethrow(error);
-    log({
-      domain: "tracker",
-      action: "workspace_load_failed",
+    logWorkspaceLoadFailure({
       workspaceId,
-      error: error instanceof Error ? error.message : String(error),
+      message: error instanceof Error ? error.message : String(error),
+      error: error instanceof Error ? error : null,
     });
     return null;
   }

@@ -6,8 +6,9 @@ import {
   ChatModelResponseUnfinishedError,
   type ModelCallTimeoutLimit,
 } from "@/server/chat/openai/responses/modelCall";
+import { ChatSessionRunTransitionError } from "@/server/chat/store/shared";
 import { createChatWorkspaceUnavailableLogEvent } from "@/server/chat/workspaceUnavailableLog";
-import type { ChatErrorStage, ChatWorkspaceUnavailableEvent } from "@/server/logger";
+import { reportChatFailure, type log, type ChatErrorStage, type ChatWorkspaceUnavailableEvent } from "@/server/logger";
 import { WorkspaceAccessError } from "@/server/workspaceErrors";
 
 export type ChatErrorLogDiagnostics = Readonly<{
@@ -305,3 +306,44 @@ export const createChatErrorLogEvent = (
     ...extractModelCallTimeoutContext(error),
   };
 };
+
+export const isOpenAIContentPolicyError = (error: unknown): boolean =>
+  error instanceof OpenAI.APIError
+  && (error.code === "content_policy_violation"
+    || (typeof error.message === "string" && /content[_ ]policy/i.test(error.message)));
+
+const isStreamedContentPolicyRefusal = (error: Error | null): boolean =>
+  error instanceof ChatModelResponseFailedError
+  && (error.openaiErrorCode === "image_content_policy_violation"
+    || error.openaiErrorCode === "misalignment_policy_violation"
+    || error.openaiErrorCode === "bio_policy");
+
+export function reportHandledChatFailure({ error }: Readonly<{ error: Error | null }>): void {
+  if (
+    error instanceof WorkspaceAccessError
+    || error instanceof ChatSessionRunTransitionError
+    || isOpenAIContentPolicyError(error)
+    || isStreamedContentPolicyRefusal(error)
+    || error instanceof OpenAI.APIUserAbortError
+    || (error instanceof Error && error.name === "AbortError")
+    || (error instanceof OpenAI.APIError && (error.status === 429 || error.type === "rate_limit_error"))
+    || (error instanceof ChatModelResponseFailedError && error.openaiErrorCode === "rate_limit_exceeded")
+  ) {
+    return;
+  }
+  reportChatFailure({ error });
+}
+
+export function logHandledChatFailure({ diagnostics, stage, logError, error, writeLog }: Readonly<{
+  diagnostics: ChatErrorLogDiagnostics;
+  stage: Exclude<ChatErrorStage, "auth">;
+  logError: Error | string;
+  error: Error | null;
+  writeLog: typeof log;
+}>): void {
+  const event = createChatErrorLogEvent(diagnostics, stage, logError);
+  writeLog(event);
+  if (event.action === "error") {
+    reportHandledChatFailure({ error });
+  }
+}

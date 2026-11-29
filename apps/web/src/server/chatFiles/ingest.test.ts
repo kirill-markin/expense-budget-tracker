@@ -971,6 +971,42 @@ void test("a document whose confirmation failed leaves no row, and the next turn
   assert.equal(result.outcome.referencedCount, 1);
 });
 
+void test("deleting the files before confirmation leaves the inline attachment unrecordable", async () => {
+  const harness = createHarness({
+    confirmChatFileUpload: (): void => {
+      harness.rows.clear();
+    },
+  });
+  const content = [CSV_PART, CSV_PART];
+  const result = await ingestInlineChatAttachmentsWithDependencies(
+    CONTEXT,
+    [buildUserMessage(TURN_ITEM_ID, content)],
+    content,
+    harness.dependencies,
+  );
+
+  assert.equal(result.outcome.stopReason, "unrecordable");
+  assert.equal(result.outcome.storedCount, 0);
+  assert.equal(result.outcome.unreferencedCount, 2);
+  assert.equal(harness.mintedFileIds.length, 1);
+  assert.deepEqual(
+    harness.logged.filter((event) => event.action === "error"),
+    [{
+      domain: "chat",
+      action: "error",
+      vendor: "openai",
+      stage: "agent",
+      error: "Chat file ingest: storing one inline attachment failed, mediaType=text/csv: Error: "
+        + "confirmation matched no unconfirmed row for the object just written: "
+        + `this session's files went away mid-pass, fileId=${String(harness.mintedFileIds[0])}`,
+      requestId: CONTEXT.requestId,
+      userId: CONTEXT.userId,
+      workspaceId: CONTEXT.workspaceId,
+      sessionId: CONTEXT.sessionId,
+    }],
+  );
+});
+
 void test("a document that became no file reads as unavailable and keeps its bytes", async () => {
   const harness = createHarness({ objectStoreConfigured: false });
   const content = [CSV_PART];

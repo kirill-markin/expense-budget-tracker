@@ -49,7 +49,7 @@ import {
   sumSessionFilesMountBytes,
   type ChatFile,
 } from "@/server/chatFiles/store";
-import { log } from "@/server/logger";
+import { log, logChatAttachmentWarning } from "@/server/logger";
 import { z } from "zod";
 import {
   classifyChatSandboxSourceKind,
@@ -436,22 +436,19 @@ const describeSandboxContradiction = (
   return null;
 };
 
-const logDerivativeError = (
-  message: string,
-  source: ChatFile,
-  context: ChatFileDerivativesContext,
-  dependencies: ChatFileDerivativesDependencies,
-): void => {
-  dependencies.log({
-    domain: "chat",
-    action: "error",
-    vendor: "openai",
-    stage: "agent",
-    error: `Chat file derivatives: ${message}, fileId=${source.fileId}`,
-    requestId: context.requestId,
-    userId: context.userId,
-    workspaceId: context.workspaceId,
-    sessionId: context.sessionId,
+const logDerivativeError = ({ message, source, context, writeLog, error }: Readonly<{
+  message: string;
+  source: ChatFile;
+  context: ChatFileDerivativesContext;
+  writeLog: typeof log;
+  error: Error | null;
+}>): void => {
+  logChatAttachmentWarning({
+    context,
+    message: `Chat file derivatives: ${message}, fileId=${source.fileId}`,
+    issue: "web.chat.attachment_conversion_failed",
+    error,
+    writeLog,
   });
 };
 
@@ -507,12 +504,13 @@ const deleteDerivedRows = async (
       }
     } catch (error) {
       accountedFileIds.push(derivedFileId);
-      logDerivativeError(
-        `a derived row of a refused conversion could not be removed and now holds a path its source will be refused for, derivedFileId=${derivedFileId}: ${describeError(error)}`,
+      logDerivativeError({
+        message: `a derived row of a refused conversion could not be removed and now holds a path its source will be refused for, derivedFileId=${derivedFileId}: ${describeError(error)}`,
         source,
         context,
-        dependencies,
-      );
+        writeLog: dependencies.log,
+        error: error instanceof Error ? error : null,
+      });
     }
   }
 
@@ -722,12 +720,13 @@ const recordPrepareResponse = async (
   const slotsById = new Map(slots.map((slot) => [slot.slotId, slot]));
   const contradiction = describeSandboxContradiction(response.derivatives, slotsById);
   if (contradiction !== null) {
-    logDerivativeError(
-      `the sandbox answered with a derivative set this chat cannot hold: ${contradiction}`,
+    logDerivativeError({
+      message: `the sandbox answered with a derivative set this chat cannot hold: ${contradiction}`,
       source,
       context,
-      dependencies,
-    );
+      writeLog: dependencies.log,
+      error: null,
+    });
     await reclaimRefusedConversionObjects(slots, NO_DERIVED_ROWS, context, dependencies);
     return { ...NO_DERIVATIVES, stopReason: "unrecordable" };
   }
@@ -1040,12 +1039,13 @@ export const runChatFileDerivativesPassWithDependencies = async (
         dependencies,
       );
     } catch (error) {
-      logDerivativeError(
-        `preparing one source failed: ${describeError(error)}`,
+      logDerivativeError({
+        message: `preparing one source failed: ${describeError(error)}`,
         source,
         context,
-        dependencies,
-      );
+        writeLog: dependencies.log,
+        error: error instanceof Error ? error : null,
+      });
       stopReason = "unrecordable";
       break;
     }

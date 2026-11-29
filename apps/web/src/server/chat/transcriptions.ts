@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import { toFile } from "openai";
 import { ApiRouteError } from "@/server/api/errors";
 import { getOpenAIClient } from "@/server/chat/openai/client";
-import { log } from "@/server/logger";
+import { log, logChatTranscriptionFailure, type ChatTranscriptionEvent } from "@/server/logger";
 import { runInTranscriptionSpan } from "@/server/telemetry/chatSpans";
 
 export type ChatTranscriptionSource = "web";
@@ -198,29 +198,27 @@ const isInvalidAudioFailure = (error: unknown): boolean => {
     && isInvalidAudioMessage(metadata.upstreamMessage);
 };
 
-const logChatTranscriptionFailure = (
+const createChatTranscriptionFailureEvent = (
   telemetryContext: ChatTranscriptionTelemetryContext,
   upload: ChatTranscriptionUpload,
   metadata: OpenAIErrorMetadata,
-): void => {
-  log({
-    domain: "chat",
-    action: "transcription_failed",
-    vendor: "openai",
-    requestId: telemetryContext.requestId,
-    userId: telemetryContext.userId,
-    workspaceId: telemetryContext.workspaceId,
-    source: upload.source,
-    fileName: upload.file.name,
-    fileSize: upload.file.size,
-    fileExtension: normalizeFileExtension(upload.file.name),
-    mediaType: upload.file.type.trim().toLowerCase(),
-    upstreamStatus: metadata.upstreamStatus,
-    upstreamMessage: metadata.upstreamMessage,
-    upstreamRequestId: metadata.upstreamRequestId,
-    error: metadata.originalMessage,
-  });
-};
+): ChatTranscriptionEvent => ({
+  domain: "chat",
+  action: "transcription_failed",
+  vendor: "openai",
+  requestId: telemetryContext.requestId,
+  userId: telemetryContext.userId,
+  workspaceId: telemetryContext.workspaceId,
+  source: upload.source,
+  fileName: upload.file.name,
+  fileSize: upload.file.size,
+  fileExtension: normalizeFileExtension(upload.file.name),
+  mediaType: upload.file.type.trim().toLowerCase(),
+  upstreamStatus: metadata.upstreamStatus,
+  upstreamMessage: metadata.upstreamMessage,
+  upstreamRequestId: metadata.upstreamRequestId,
+  error: metadata.originalMessage,
+});
 
 const createProviderError = (error: unknown): ApiRouteError => {
   const metadata = getErrorMetadata(error);
@@ -269,12 +267,19 @@ export const transcribeChatAudioUpload = async (
     }
 
     const metadata = getErrorMetadata(error);
-    logChatTranscriptionFailure(telemetryContext, upload, metadata);
+    const event = createChatTranscriptionFailureEvent(telemetryContext, upload, metadata);
 
     if (isInvalidAudioFailure(error)) {
+      log(event);
       throw new ApiRouteError(422, CHAT_TRANSCRIPTION_INVALID_AUDIO_ERROR_MESSAGE);
     }
 
-    throw createProviderError(error);
+    const routeError = createProviderError(error);
+    if (metadata.upstreamStatus === 429) {
+      log(event);
+    } else {
+      logChatTranscriptionFailure({ event, error: error instanceof Error ? error : null });
+    }
+    throw routeError;
   }
 };

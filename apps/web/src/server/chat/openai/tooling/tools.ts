@@ -63,7 +63,7 @@ import {
 } from "@/server/chat/store";
 import { createChatWorkspaceUnavailableLogEvent } from "@/server/chat/workspaceUnavailableLog";
 import { viewChatFile, type ChatFileView } from "@/server/chatFiles/viewFile";
-import { log, MAX_SQL_POLICY_LOG_MESSAGE_CHARS } from "@/server/logger";
+import { log, logChatToolFailure, MAX_SQL_POLICY_LOG_MESSAGE_CHARS, reportChatSqlOutcomeUnknown } from "@/server/logger";
 import { WorkspaceAccessError } from "@/server/workspaceErrors";
 import type { WorkspaceSummary } from "@/server/workspaces";
 
@@ -475,22 +475,18 @@ const buildDiscoverySuccessResult = (
   error: null,
 });
 
-const logUnexpectedChatToolError = (
-  serializedError: ChatToolExecutionError,
-  toolName: string,
-  context: ChatSqlCallContext,
-  dependencies: ChatToolLogDependencies,
-): void => {
-  dependencies.log({
-    domain: "chat",
-    action: "error",
-    vendor: "openai",
-    stage: "agent",
-    error: `Chat tool ${toolName} failed: ${serializedError.name}: ${serializedError.message}`,
-    requestId: context.requestId,
-    userId: context.userId,
-    workspaceId: context.workspaceId,
-    sessionId: context.sessionId,
+const logUnexpectedChatToolError = ({ error, toolName, context, writeLog }: Readonly<{
+  error: unknown;
+  toolName: string;
+  context: ChatSqlCallContext;
+  writeLog: typeof log;
+}>): void => {
+  const serializedError = serializeToolError(error);
+  logChatToolFailure({
+    context,
+    message: `Chat tool ${toolName} failed: ${serializedError.name}: ${serializedError.message}`,
+    error: error instanceof Error ? error : null,
+    writeLog,
   });
 };
 
@@ -507,7 +503,7 @@ const buildRedactedErrorPayload = (
       error,
     ));
   } else {
-    logUnexpectedChatToolError(serializeToolError(error), toolName, context, dependencies);
+    logUnexpectedChatToolError({ error, toolName, context, writeLog: dependencies.log });
   }
   return buildAgentErrorPayload(
     "internal_error",
@@ -756,6 +752,7 @@ const buildSqlExecutionErrorPayload = (
     );
   }
   if (error instanceof ChatSqlMutationOutcomeUnknownError) {
+    reportChatSqlOutcomeUnknown({ error });
     return buildAgentErrorPayload(
       "sql_mutation_outcome_unknown",
       "The SQL mutation transaction outcome is unknown",

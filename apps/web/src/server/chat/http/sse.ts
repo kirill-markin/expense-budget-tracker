@@ -3,7 +3,7 @@ import type { ChatStreamEvent } from "@/server/chat/types";
 export type ChatEventStreamParams = Readonly<{
   events: AsyncGenerator<ChatStreamEvent>;
   heartbeatIntervalMs: number;
-  onStreamError: (error: string) => void;
+  onStreamError: (failure: Readonly<{ message: string; error: Error | null }>) => void;
 }>;
 
 export const CHAT_STREAM_HEARTBEAT_INTERVAL_MS = 15_000;
@@ -95,7 +95,7 @@ export const createChatEventStream = (params: ChatEventStreamParams): ReadableSt
                 return;
               }
               const message = error instanceof Error ? error.message : String(error);
-              params.onStreamError(message);
+              params.onStreamError({ message, error: error instanceof Error ? error : null });
               closeStream();
             }
           }, params.heartbeatIntervalMs);
@@ -125,7 +125,7 @@ export const createChatEventStream = (params: ChatEventStreamParams): ReadableSt
             return;
           }
           const message = error instanceof Error ? error.message : String(error);
-          params.onStreamError(message);
+          params.onStreamError({ message, error: error instanceof Error ? error : null });
           if (!isClosed) {
             const written = enqueueChunk(createSseDataLine({ type: "error", message }));
             if (!written) {
@@ -145,7 +145,7 @@ export const createChatEventStream = (params: ChatEventStreamParams): ReadableSt
         isClosed = true;
         controller.error(error);
         const message = error instanceof Error ? error.message : String(error);
-        params.onStreamError(message);
+        params.onStreamError({ message, error: error instanceof Error ? error : null });
       });
     },
     cancel() {
@@ -160,7 +160,7 @@ export const createChatEventStream = (params: ChatEventStreamParams): ReadableSt
           return;
         }
         const message = error instanceof Error ? error.message : String(error);
-        params.onStreamError(message);
+        params.onStreamError({ message, error: error instanceof Error ? error : null });
       });
     },
   });

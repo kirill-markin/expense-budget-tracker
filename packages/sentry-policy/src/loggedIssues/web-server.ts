@@ -1,4 +1,18 @@
 export const WEB_SERVER_LOGGED_ISSUES = [
   "web.api.unexpected",
   "web.chat.failed",
+  "web.chat.tool_failed",
+  "web.chat.transcription_failed",
+  "web.chat.attachment_ingest_failed",
+  "web.chat.attachment_conversion_failed",
+  "web.chat.attachment_replay_failed",
+  "web.chat.attachment_cleanup_failed",
+  "web.chat.sandbox_storage_degraded",
+  "web.chat.task_protection_failed",
+  "web.chat.sql_outcome_unknown",
+  "web.tracker.workspace_load_failed",
+  "web.tracker.workspace_preferences_unavailable",
+  "web.account_deletion.cleanup_failed",
+  "web.account_deletion.poll_failed",
+  "web.telemetry.export_failed",
 ] as const;

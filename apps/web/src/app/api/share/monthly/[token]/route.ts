@@ -3,7 +3,7 @@ import { applyNoStoreHeaders, jsonNoStore } from "@/server/api/noStore";
 import { parsePublicMonthWindowQuery } from "@/server/community/months";
 import { getPublicMonthlyCategoryShare } from "@/server/community/publicMonthlyCategoryShare";
 import type { PublicMonthlyCategoryShare } from "@/server/community/publicMonthlyCategoryShareTypes";
-import { log } from "@/server/logger";
+import { logApiFailure } from "@/server/logger";
 import { getCurrentMonth, offsetMonth } from "@/lib/monthUtils";
 
 export const dynamic = "force-dynamic";
@@ -177,8 +177,13 @@ export const getPublicMonthlyShareRouteWithDeps = async (
       return badRequestResponse(error.publicMessage);
     }
 
-    const message = error instanceof Error ? error.message : String(error);
-    log({ domain: "api", action: "error", route: "/api/share/monthly/[token]", method: "GET", error: message });
+    const originalError = error instanceof Error ? error : null;
+    logApiFailure({
+      route: "/api/share/monthly/[token]",
+      method: "GET",
+      message: originalError === null ? String(error) : originalError.message,
+      error: originalError,
+    });
     return internalErrorResponse();
   }
 };

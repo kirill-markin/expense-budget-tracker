@@ -5,7 +5,7 @@
  * the server logger and mapped to the route's configured internal error response.
  */
 import { ApiRouteError, toErrorResponse } from "@/server/api/errors";
-import { log } from "@/server/logger";
+import { logApiFailure, reportApiFailure } from "@/server/logger";
 import { ACTIVE_WORKSPACE_RELOAD_MESSAGE, WorkspaceAccessError } from "@/server/workspaceErrors";
 
 type RouteContext = Readonly<{
@@ -26,6 +26,7 @@ export const handleRoute = async (
     return await run();
   } catch (error) {
     if (error instanceof ApiRouteError) {
+      if (error.status === 500) reportApiFailure({ error });
       return toErrorResponse(error);
     }
 
@@ -33,8 +34,13 @@ export const handleRoute = async (
       return new Response(ACTIVE_WORKSPACE_RELOAD_MESSAGE, { status: 409 });
     }
 
-    const message = error instanceof Error ? error.message : String(error);
-    log({ domain: "api", action: "error", route: context.route, method: context.method, error: message });
+    const originalError = error instanceof Error ? error : null;
+    logApiFailure({
+      route: context.route,
+      method: context.method,
+      message: originalError === null ? String(error) : originalError.message,
+      error: originalError,
+    });
     return new Response(context.internalErrorMessage, { status: 500 });
   }
 };

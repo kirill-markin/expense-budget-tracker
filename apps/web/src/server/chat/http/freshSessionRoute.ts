@@ -11,7 +11,7 @@ import {
   type ChatRequestContext,
   type FreshChatRequestBody,
 } from "@/server/chat/http/request";
-import { createChatErrorLogEvent } from "@/server/chat/logging";
+import { createChatErrorLogEvent, logHandledChatFailure } from "@/server/chat/logging";
 import {
   CHAT_STREAM_HEARTBEAT_INTERVAL_MS,
   createChatEventStream,
@@ -182,11 +182,8 @@ export const postFreshChatSessionRouteWithDeps = async (
       const apiKey = process.env[envKey];
       if (apiKey === undefined || apiKey === "") {
         const diagnostics = buildChatRequestDiagnostics(requestId, body.model, body.content);
-        dependencies.log(createChatErrorLogEvent(
-          diagnostics,
-          "config",
-          `${envKey} environment variable is not set`,
-        ));
+        const error = new Error(`${envKey} environment variable is not set`);
+        logHandledChatFailure({ diagnostics, stage: "config", logError: error.message, error, writeLog: dependencies.log });
         return new Response(`${envKey} environment variable is not set`, { status: 500 });
       }
 
@@ -299,11 +296,23 @@ export const postFreshChatSessionRouteWithDeps = async (
           runtimeStarted = true;
           return startedEvents;
         } catch (error) {
-          dependencies.log(createChatErrorLogEvent(diagnostics, "agent", error));
+          logHandledChatFailure({
+            diagnostics,
+            stage: "agent",
+            logError: error instanceof Error ? error : String(error),
+            error: error instanceof Error ? error : null,
+            writeLog: dependencies.log,
+          });
           try {
             await persistRuntimeStartFailure(dependencies, context, preparedRun);
           } catch (persistError) {
-            dependencies.log(createChatErrorLogEvent(diagnostics, "agent", persistError));
+            logHandledChatFailure({
+              diagnostics,
+              stage: "agent",
+              logError: persistError instanceof Error ? persistError : String(persistError),
+              error: persistError instanceof Error ? persistError : null,
+              writeLog: dependencies.log,
+            });
           }
           return createRuntimeStartErrorEvents();
         } finally {
@@ -316,8 +325,8 @@ export const postFreshChatSessionRouteWithDeps = async (
       const stream = createChatEventStream({
         events: prependSessionEvent(preparedRun.sessionId, events),
         heartbeatIntervalMs: CHAT_STREAM_HEARTBEAT_INTERVAL_MS,
-        onStreamError: (error: string): void => {
-          dependencies.log(createChatErrorLogEvent(diagnostics, "stream", error));
+        onStreamError: ({ message, error }): void => {
+          logHandledChatFailure({ diagnostics, stage: "stream", logError: message, error, writeLog: dependencies.log });
         },
       });
 

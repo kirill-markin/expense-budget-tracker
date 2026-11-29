@@ -1,7 +1,11 @@
 import type { SqlPolicyError } from "@expense-budget-tracker/agent-shared/sql-policy";
+import { captureLoggedError, captureLoggedWarning, type LoggedIssue } from "@expense-budget-tracker/sentry-policy";
 import type { ChatModelRoutingLogEvent } from "@/server/chat/modelRouting";
 import type { ChatHistoryBoundary } from "@/server/chat/openai/responses/history";
 import type { ModelCallTimeoutLimit } from "@/server/chat/openai/responses/modelCall";
+import { ChatSandboxFunctionError } from "@/server/chat/sandbox/errors";
+
+import { WorkspaceAccessError } from "@/server/workspaceErrors";
 
 type ChatVendor = "openai";
 type ToolStatus = "started" | "completed" | "error";
@@ -331,21 +335,23 @@ type ChatEvent =
     targetState?: "idle" | "interrupted";
     error: string;
   }>
-  | (Readonly<{
-    domain: "chat";
-    action: "error";
-    vendor: ChatVendor;
-    stage: ChatErrorStage;
-    error: string;
-    requestId?: string;
-    userId?: string;
-    workspaceId?: string;
-    sessionId?: string;
-    model?: string;
-    messageCount?: number;
-    hasAttachments?: boolean;
-    attachmentFileNames?: ReadonlyArray<string>;
-  } & ChatAttemptMetadata> & ChatOpenAIErrorContextFields & ChatModelCallTimeoutFields);
+  | ChatFailureEvent;
+
+type ChatFailureEvent = Readonly<{
+  domain: "chat";
+  action: "error";
+  vendor: ChatVendor;
+  stage: ChatErrorStage;
+  error: string;
+  requestId?: string;
+  userId?: string;
+  workspaceId?: string;
+  sessionId?: string;
+  model?: string;
+  messageCount?: number;
+  hasAttachments?: boolean;
+  attachmentFileNames?: ReadonlyArray<string>;
+} & ChatAttemptMetadata> & ChatOpenAIErrorContextFields & ChatModelCallTimeoutFields;
 
 /**
  * The workspace of a chat request or run stopped being accessible to the user,
@@ -365,7 +371,7 @@ export type ChatWorkspaceUnavailableEvent = Readonly<{
   sessionId?: string;
 }>;
 
-type ChatTranscriptionEvent = Readonly<{
+export type ChatTranscriptionEvent = Readonly<{
   domain: "chat";
   action: "transcription_failed";
   vendor: ChatVendor;
@@ -822,3 +828,153 @@ type LogEvent =
 export const log = (event: LogEvent): void => {
   console.log(JSON.stringify(event));
 };
+
+type LoggedFailure<Event extends LogEvent> = Readonly<{
+  event: Event;
+  error: Error | null;
+  writeLog: typeof log;
+}>;
+
+function reportError({ issue, error }: Readonly<{ issue: LoggedIssue; error: Error | null }>): void {
+  captureLoggedError({ issue, error: error ?? new Error(issue) });
+}
+
+export function reportApiFailure({ error }: Readonly<{ error: Error | null }>): void {
+  reportError({ issue: "web.api.unexpected", error });
+}
+
+export function logApiFailure({ route, method, message, error }: Readonly<{
+  route: string;
+  method: string;
+  message: string;
+  error: Error | null;
+}>): void {
+  log({ domain: "api", action: "error", route, method, error: message });
+  reportApiFailure({ error });
+}
+
+export function reportChatFailure({ error }: Readonly<{ error: Error | null }>): void {
+  reportError({ issue: "web.chat.failed", error });
+}
+
+type ChatAgentFailureLog = Readonly<{
+  context: Readonly<{ requestId: string; userId: string; workspaceId: string; sessionId: string }>;
+  message: string;
+  writeLog: typeof log;
+}>;
+
+type ChatAgentFailure = ChatAgentFailureLog & Readonly<{ error: Error | null }>;
+
+export function logChatAgentFailure({ context, message, writeLog }: ChatAgentFailureLog): void {
+  writeLog({
+    domain: "chat",
+    action: "error",
+    vendor: "openai",
+    stage: "agent",
+    error: message,
+    requestId: context.requestId,
+    userId: context.userId,
+    workspaceId: context.workspaceId,
+    sessionId: context.sessionId,
+  });
+}
+
+export function logChatToolFailure(failure: ChatAgentFailure): void {
+  logChatAgentFailure(failure);
+  if (!(failure.error instanceof ChatSandboxFunctionError)) {
+    reportError({ issue: "web.chat.tool_failed", error: failure.error });
+  }
+}
+
+export function reportChatSqlOutcomeUnknown({ error }: Readonly<{ error: Error }>): void {
+  captureLoggedWarning({ issue: "web.chat.sql_outcome_unknown", error });
+}
+
+export function logChatTranscriptionFailure({ event, error }: Omit<LoggedFailure<ChatTranscriptionEvent>, "writeLog">): void {
+  log(event);
+  reportError({ issue: "web.chat.transcription_failed", error });
+}
+
+type ChatAttachmentWarningIssue = Extract<LoggedIssue,
+  | "web.chat.attachment_ingest_failed"
+  | "web.chat.attachment_conversion_failed"
+  | "web.chat.attachment_replay_failed"
+  | "web.chat.sandbox_storage_degraded"
+>;
+
+export function logChatAttachmentWarning(failure: ChatAgentFailure & Readonly<{
+  issue: ChatAttachmentWarningIssue;
+}>): void {
+  logChatAgentFailure(failure);
+  const { error, issue } = failure;
+  if (!(error instanceof WorkspaceAccessError) && !(error instanceof ChatSandboxFunctionError)) {
+    captureLoggedWarning({ issue, error });
+  }
+}
+
+type ChatAttachmentCleanupFailure = Extract<ChatFilesEvent, {
+  action: "displaced_object_deleted" | "unnamed_objects_deleted";
+}> & Readonly<{ outcome: "failed"; error: string }>;
+
+export function logChatAttachmentCleanupWarning({ event, error, writeLog }: LoggedFailure<ChatAttachmentCleanupFailure>): void {
+  writeLog(event);
+  captureLoggedWarning({ issue: "web.chat.attachment_cleanup_failed", error });
+}
+
+type TaskProtectionFailureEvent = Readonly<{
+  domain: "chat";
+  action: "task_protection_enable_failed" | "task_protection_disable_failed";
+  activeProtectedRunCount: number;
+  expiresInMinutes: number | undefined;
+  error: string;
+}>;
+
+export function logTaskProtectionWarning({ event, error, writeLog }: LoggedFailure<TaskProtectionFailureEvent>): void {
+  writeLog(event);
+  captureLoggedWarning({ issue: "web.chat.task_protection_failed", error });
+}
+
+export function logWorkspaceLoadFailure({ workspaceId, message, error }: Readonly<{
+  workspaceId: string;
+  message: string;
+  error: Error | null;
+}>): void {
+  log({ domain: "tracker", action: "workspace_load_failed", workspaceId, error: message });
+  if (!(error instanceof WorkspaceAccessError)) {
+    reportError({ issue: "web.tracker.workspace_load_failed", error });
+  }
+}
+
+export function logWorkspacePreferencesWarning({ workspaceId, message, error }: Readonly<{
+  workspaceId: string;
+  message: string;
+  error: Error | null;
+}>): void {
+  log({ domain: "tracker", action: "workspace_preferences_unavailable", workspaceId, error: message });
+  if (!(error instanceof WorkspaceAccessError)) {
+    captureLoggedWarning({ issue: "web.tracker.workspace_preferences_unavailable", error });
+  }
+}
+
+export function logAccountDeletionTaskFailure({ leaseId, task, error }: Readonly<{
+  leaseId: string;
+  task: AccountDeletionEvent["task"];
+  error: Error | null;
+}>): void {
+  log({ domain: "account-deletion", action: "error", task, leaseId, error: error === null ? "UnknownError" : error.name });
+  reportError({ issue: "web.account_deletion.cleanup_failed", error });
+}
+
+export function logAccountDeletionPollFailure({ error }: Readonly<{ error: Error | null }>): void {
+  log({
+    domain: "auth",
+    action: "error",
+    error: `Account deletion queue poll failed: ${error === null ? "UnknownError" : error.name}`,
+  });
+  reportError({ issue: "web.account_deletion.poll_failed", error });
+}
+
+export function logTelemetryExportWarning({ rowCount, error }: Readonly<{ rowCount: number; error: Error }>): void {
+  log({ domain: "telemetry", action: "span_export_failed", rowCount, error: error.message });
+  captureLoggedWarning({ issue: "web.telemetry.export_failed", error });
+}
