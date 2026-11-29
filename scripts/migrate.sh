@@ -79,9 +79,9 @@ if [ "$TRACKING_EXISTS" != "1" ]; then
     echo "Bootstrap: existing database detected, seeding schema_migrations..."
     for f in "$ROOT_DIR"/db/migrations/*.sql; do
       BASENAME=$(basename "$f")
-      # An existing workspaces table cannot establish that the product event schema exists.
+      # The workspaces table does not establish that these migrations ran.
       case "$BASENAME" in
-        0094_product_events.sql|0095_product_event_coverage_control.sql) continue ;;
+        0094_product_events.sql|0095_product_event_coverage_control.sql|0096_workspace_filtered_mode.sql) continue ;;
       esac
       echo "INSERT INTO schema_migrations (filename) VALUES (:'fname') ON CONFLICT DO NOTHING" \
         | run_psql -v "fname=$BASENAME"
