@@ -56,10 +56,10 @@ import {
 } from "@/lib/accountDeletion";
 import { getAccountDeletionState, type AccountDeletionState } from "@/server/accountDeletionStore";
 import { buildBrowserLoginUrl } from "@/server/browserLogin";
+import { USER_ID_HEADER } from "@/server/userId";
 
 const LOCAL_USER_ID = "local";
 const LOCAL_WORKSPACE_ID = "local";
-const USER_ID_HEADER = "x-user-id";
 const WORKSPACE_ID_HEADER = "x-workspace-id";
 const USER_EMAIL_HEADER = "x-user-email";
 const USER_EMAIL_VERIFIED_HEADER = "x-user-email-verified";
