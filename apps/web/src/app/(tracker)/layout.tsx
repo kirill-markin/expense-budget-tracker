@@ -27,7 +27,6 @@ import { AccountMenu } from "@/ui/AccountMenu";
 import { ChatLayoutProvider, ChatLayoutShell } from "@/ui/chat";
 import type { ChatDraftScope } from "@/ui/chat/shell/layout/chatDraftStorage";
 import { CurrencySelector } from "@/ui/CurrencySelector";
-import { DemoLocaleLink } from "@/ui/DemoLocaleLink";
 import { FilteredBanner } from "@/ui/FilteredBanner";
 import { FilteredModeProvider } from "@/ui/FilteredModeProvider";
 import { FormatProvider } from "@/ui/FormatProvider";
@@ -172,10 +171,10 @@ export default async function RootLayout(props: Readonly<{ children: React.React
                         )}
                         <FilteredBanner />
                         <header className="topbar">
-                          <DemoLocaleLink href="/" className="topbar-brand" lang="en" dir="ltr">
+                          <a href="https://nentaf.com/" className="topbar-brand" lang="en" dir="ltr">
                             <span className="brand-full">Nentaf: expense budget tracker</span>
                             <span className="brand-short">Nentaf</span>
-                          </DemoLocaleLink>
+                          </a>
                           <div className="topbar-controls">
                             <ModeToggle isDemoMode={demo} />
                             <div className="topbar-actions topbar-end">
