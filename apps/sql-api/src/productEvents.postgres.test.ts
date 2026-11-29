@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import type { SQSRecord } from "aws-lambda";
 import pg from "pg";
+import { createWriter, purgeExpiredFacts, type WriterOutcome } from "./websiteAnalytics/writer.js";
 
 const migrationDatabaseUrl = process.env.MIGRATION_DATABASE_URL ?? "";
 const adminDatabaseUrl = process.env.ADMIN_ANALYTICS_DATABASE_URL ?? "";
@@ -50,6 +52,21 @@ const eventParameters = (event: ProductEvent): (string | null)[] => [
 const insertEvent = (writer: pg.Pool, event: ProductEvent): Promise<pg.QueryResult> =>
   writer.query(INSERT_EVENT_SQL, eventParameters(event));
 
+const queueRecord = ({ subjectKind, subjectKey, subjectDay, ...event }: ProductEvent): SQSRecord => ({
+  messageId: randomUUID(),
+  receiptHandle: "synthetic-receipt",
+  body: JSON.stringify({
+    event: { ...event, schemaVersion: 1, source: "marketing_site", trustLevel: "browser_unverified" },
+    subject: { subjectKind, subjectKey, subjectDay },
+  }),
+  attributes: { ApproximateReceiveCount: "1", SentTimestamp: "0", SenderId: "test", ApproximateFirstReceiveTimestamp: "0" },
+  messageAttributes: {},
+  md5OfBody: "",
+  eventSource: "aws:sqs",
+  eventSourceARN: "arn:aws:sqs:us-east-1:123456789012:analytics-test",
+  awsRegion: "us-east-1",
+});
+
 test("the product events roles enforce append-only ingestion, private reporting and bounded retention", {
   skip: postgresTestSkip,
 }, async (): Promise<void> => {
@@ -82,12 +99,34 @@ test("the product events roles enforce append-only ingestion, private reporting 
   };
 
   try {
+    const outcomes: WriterOutcome[] = [];
+    const writeBatch = createWriter({
+      getDatabase: async () => writer,
+      now: Date.now,
+      recordOutcome: (outcome) => { outcomes.push(outcome); },
+    });
     // A queue can deliver engagement before its parent view.
-    for (const event of [engagement, browserView, dailyView, unlinkedClick]) {
-      assert.equal((await insertEvent(writer, event)).rowCount, 1, event.eventKind);
-      assert.equal((await insertEvent(writer, event)).rowCount, 0, `replayed ${event.eventKind}`);
-    }
-    assert.equal((await insertEvent(writer, { ...engagement, eventId: randomUUID() })).rowCount, 0);
+    const firstBatch = [engagement, browserView, dailyView, unlinkedClick].map(queueRecord);
+    const invalid = queueRecord({ ...dailyView, subjectDay: "2000-01-01" });
+    const spoofed = queueRecord({ ...browserView, deviceClass: "raw-user-agent" });
+    const duplicateRead = queueRecord({ ...engagement, eventId: randomUUID() });
+    assert.deepEqual(await writeBatch({ Records: [firstBatch[0], invalid, ...firstBatch.slice(1), spoofed] }), {
+      batchItemFailures: [{ itemIdentifier: invalid.messageId }, { itemIdentifier: spoofed.messageId }],
+    });
+    assert.deepEqual(await writeBatch({ Records: [...firstBatch, duplicateRead] }), { batchItemFailures: [] });
+    assert.deepEqual(outcomes, [
+      { accepted: 4, invalid: 2, writeFailed: 0 },
+      { accepted: 5, invalid: 0, writeFailed: 0 },
+    ]);
+    const deniedWriteBatch = createWriter({
+      getDatabase: async () => retention,
+      now: Date.now,
+      recordOutcome: (outcome) => { outcomes.push(outcome); },
+    });
+    assert.deepEqual(await deniedWriteBatch({ Records: [firstBatch[0]] }), {
+      batchItemFailures: [{ itemIdentifier: firstBatch[0].messageId }],
+    });
+    assert.deepEqual(outcomes.at(-1), { accepted: 0, invalid: 0, writeFailed: 1 });
 
     const future = new Date(Date.parse(now) + 24 * 60 * 60_000).toISOString();
     for (const [event, reason] of [
@@ -204,7 +243,7 @@ test("the product events roles enforce append-only ingestion, private reporting 
       );
       await purge.query("SET LOCAL ROLE product_events_retention");
       for (const purged of [1000, 1, 0]) {
-        assert.deepEqual((await purge.query<{ purged: number }>(PURGE_SQL)).rows, [{ purged }]);
+        assert.equal(await purgeExpiredFacts(purge), purged);
       }
       await purge.query("RESET ROLE");
       const survivors = await purge.query<{ event_id: string }>(
