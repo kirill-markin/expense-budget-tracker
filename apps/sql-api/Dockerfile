@@ -15,6 +15,7 @@ COPY apps/sql-api/package.json apps/sql-api/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY apps/worker/package.json apps/worker/package.json
 COPY packages/agent-shared/package.json packages/agent-shared/package.json
+COPY packages/sentry-policy/package.json packages/sentry-policy/package.json
 COPY infra/aws/package.json infra/aws/package.json
 RUN npm ci
 
@@ -37,6 +38,7 @@ COPY apps/sql-api/package.json apps/sql-api/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY apps/worker/package.json apps/worker/package.json
 COPY packages/agent-shared/package.json packages/agent-shared/package.json
+COPY packages/sentry-policy/package.json packages/sentry-policy/package.json
 COPY infra/aws/package.json infra/aws/package.json
 RUN npm ci --omit=dev
 

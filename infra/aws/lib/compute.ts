@@ -108,6 +108,10 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
     "packages/**",
     "!packages/agent-shared",
     "!packages/agent-shared/**",
+    "!packages/sentry-policy",
+    "!packages/sentry-policy/**",
+    "packages/sentry-policy/dist",
+    "packages/sentry-policy/dist/**",
   ];
   const authDockerAssetExclude = [
     "**",
@@ -136,6 +140,10 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
     "packages/**",
     "!packages/agent-shared",
     "!packages/agent-shared/**",
+    "!packages/sentry-policy",
+    "!packages/sentry-policy/**",
+    "packages/sentry-policy/dist",
+    "packages/sentry-policy/dist/**",
   ];
   // Mirrors exactly what apps/admin/Dockerfile copies. The root .dockerignore
   // patterns come first in the list CDK applies, so "!apps/admin/**" would
@@ -164,6 +172,10 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
     "packages/**",
     "!packages/agent-shared",
     "!packages/agent-shared/**",
+    "!packages/sentry-policy",
+    "!packages/sentry-policy/**",
+    "packages/sentry-policy/dist",
+    "packages/sentry-policy/dist/**",
   ];
   const migrateDockerAssetExclude = [
     "**",

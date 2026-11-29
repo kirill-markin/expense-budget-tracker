@@ -3,7 +3,7 @@ FROM ${AWS_NODE_BASE} AS build
 WORKDIR /workspace
 RUN npm install --global npm@12.2.3
 COPY . .
-RUN npm ci && npm --workspace @expense-budget-tracker/agent-shared run build
+RUN npm ci && npm run build:shared
 ARG FUNCTION
 RUN node infra/aws/lambda-images/build.mjs ${FUNCTION}
 

@@ -14,6 +14,7 @@ COPY apps/sql-api/package.json apps/sql-api/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY apps/worker/package.json apps/worker/package.json
 COPY packages/agent-shared/package.json packages/agent-shared/package.json
+COPY packages/sentry-policy/package.json packages/sentry-policy/package.json
 COPY infra/aws/package.json infra/aws/package.json
 RUN npm ci
 
@@ -22,11 +23,8 @@ FROM npm AS builder
 WORKDIR /workspace
 COPY --from=deps /workspace/node_modules ./node_modules
 COPY . .
-# Build the shared workspace package inside the image: its dist is gitignored,
-# so a fresh clone has none, and `next build` is invoked directly below without
-# the prebuild hook of apps/web/package.json. Running it after COPY also
-# overwrites any stale dist copied in from the host.
-RUN npm run build --workspace @expense-budget-tracker/agent-shared
+# The direct Next.js build skips the web workspace's prebuild hook.
+RUN npm run build:shared
 RUN cd apps/web && node scripts/copy-pdfjs-assets.mjs && ../../node_modules/.bin/next build
 
 # --- Stage 3: Production runner ---

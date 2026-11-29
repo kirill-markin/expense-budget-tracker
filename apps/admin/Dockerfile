@@ -4,10 +4,11 @@ RUN npm install --global npm@12.2.3
 
 FROM npm AS deps
 WORKDIR /workspace
-# Install only the admin app and its shared workspace.
+# Install only the admin app and its shared workspaces.
 COPY .npmrc package.json package-lock.json ./
 COPY apps/admin/package.json apps/admin/package.json
 COPY packages/agent-shared/package.json packages/agent-shared/package.json
+COPY packages/sentry-policy/package.json packages/sentry-policy/package.json
 RUN npm ci
 
 # --- Stage 2: Build ---
@@ -19,6 +20,7 @@ COPY --from=deps /workspace/node_modules ./node_modules
 COPY package.json package-lock.json ./
 COPY apps/admin apps/admin
 COPY packages/agent-shared packages/agent-shared
+COPY packages/sentry-policy packages/sentry-policy
 # globals.css imports these two web stylesheets by relative path.
 COPY apps/web/src/app/styles/tokens.css apps/web/src/app/styles/tokens.css
 COPY apps/web/src/app/styles/reset.css apps/web/src/app/styles/reset.css

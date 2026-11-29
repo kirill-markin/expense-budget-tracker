@@ -7,6 +7,9 @@
     "packages/*",
     "infra/*"
   ],
+  "scripts": {
+    "build:shared": "npm run build --workspace @expense-budget-tracker/agent-shared --workspace @expense-budget-tracker/sentry-policy"
+  },
   "devDependencies": {
     "ajv-cli": "5.0.0"
   },

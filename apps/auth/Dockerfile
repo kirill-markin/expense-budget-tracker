@@ -15,6 +15,7 @@ COPY apps/sql-api/package.json apps/sql-api/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY apps/worker/package.json apps/worker/package.json
 COPY packages/agent-shared/package.json packages/agent-shared/package.json
+COPY packages/sentry-policy/package.json packages/sentry-policy/package.json
 COPY infra/aws/package.json infra/aws/package.json
 RUN npm ci
 
@@ -24,10 +25,7 @@ WORKDIR /workspace
 
 COPY --from=deps /workspace/node_modules ./node_modules
 COPY . .
-# Build the shared workspace package inside the image: its dist is gitignored,
-# so a fresh clone has none and the final stage below could not copy it.
-# Running it after COPY also overwrites any stale dist copied in from the host.
-RUN npm run build --workspace @expense-budget-tracker/agent-shared
+RUN npm run build:shared
 RUN cd apps/auth && ../../node_modules/.bin/tsc -p tsconfig.json
 
 FROM npm AS prod-deps
@@ -40,6 +38,7 @@ COPY apps/sql-api/package.json apps/sql-api/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY apps/worker/package.json apps/worker/package.json
 COPY packages/agent-shared/package.json packages/agent-shared/package.json
+COPY packages/sentry-policy/package.json packages/sentry-policy/package.json
 COPY infra/aws/package.json infra/aws/package.json
 RUN npm ci --omit=dev
 
@@ -55,6 +54,8 @@ ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pe
 COPY --from=prod-deps /workspace/node_modules /app/node_modules
 COPY --from=builder /workspace/packages/agent-shared/package.json /app/packages/agent-shared/package.json
 COPY --from=builder /workspace/packages/agent-shared/dist /app/packages/agent-shared/dist
+COPY --from=builder /workspace/packages/sentry-policy/package.json /app/packages/sentry-policy/package.json
+COPY --from=builder /workspace/packages/sentry-policy/dist /app/packages/sentry-policy/dist
 COPY --from=builder /workspace/apps/auth/package.json ./package.json
 COPY --from=builder /workspace/apps/auth/dist ./dist
 

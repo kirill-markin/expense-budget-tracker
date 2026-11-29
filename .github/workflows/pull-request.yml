@@ -70,6 +70,7 @@ jobs:
             admin_tests:
               - 'apps/admin/**'
               - 'packages/agent-shared/**'
+              - 'packages/sentry-policy/**'
               - 'db/migrations/**'
               - 'scripts/migrate.sh'
               - '.github/workflows/pull-request.yml'
@@ -80,6 +81,7 @@ jobs:
             auth_tests:
               - 'apps/auth/**'
               - 'packages/agent-shared/**'
+              - 'packages/sentry-policy/**'
               - 'db/migrations/**'
               - 'scripts/migrate.sh'
               - '.github/workflows/pull-request.yml'
@@ -90,6 +92,7 @@ jobs:
             infra_tests:
               - 'infra/aws/**'
               - 'packages/agent-shared/**'
+              - 'packages/sentry-policy/**'
               - '.github/workflows/pull-request.yml'
               - '.npmrc'
               - '.nvmrc'
@@ -121,6 +124,7 @@ jobs:
             web_tests:
               - 'apps/web/**'
               - 'packages/agent-shared/**'
+              - 'packages/sentry-policy/**'
               - 'db/migrations/**'
               - 'db/views/**'
               - 'scripts/migrate.sh'
@@ -131,6 +135,7 @@ jobs:
               - 'package-lock.json'
             shared_tests:
               - 'packages/agent-shared/**'
+              - 'packages/sentry-policy/**'
               - '.github/workflows/pull-request.yml'
               - '.npmrc'
               - '.nvmrc'
@@ -268,4 +273,4 @@ jobs:
 
       - name: Run shared unit tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.quality_gate.outputs.shared_tests == 'true' }}
-        run: npm --workspace @expense-budget-tracker/agent-shared run test
+        run: npm run test --workspace @expense-budget-tracker/agent-shared --workspace @expense-budget-tracker/sentry-policy
