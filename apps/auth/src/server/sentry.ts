@@ -19,7 +19,7 @@ function readAuthArtifacts(): readonly SentryArtifact[] {
     const code: string = readFileSync(absolutePath, "utf8");
     const debugId: string | undefined = /\n\/\/# debugId=([a-f0-9-]{36})\s*$/u.exec(code)?.[1];
     if (!debugId) throw new Error(`Missing Sentry Debug ID for ${file}. Run the auth build before starting auth.`);
-    return { codeFile: `apps/auth/dist/${file}`, aliases: [absolutePath], debugId };
+    return { codeFile: `app:///apps/auth/dist/${file}`, aliases: [absolutePath], debugId };
   });
 }
 
