@@ -112,6 +112,7 @@ jobs:
             sql_api_tests:
               - 'apps/sql-api/**'
               - 'packages/agent-shared/**'
+              - 'packages/sentry-policy/**'
               - 'db/migrations/**'
               - 'db/views/**'
               - 'scripts/migrate.sh'
