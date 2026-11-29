@@ -24,7 +24,7 @@ to G01 instead of repeating its managed version.
 | Runtime ready | Complete in promotion candidate | The current promotion-candidate source defines exact descriptor snapshot `tools-list-v1.6.0-promotion-candidate-v1`, which supersedes `tools-list-v1.2.0-promotion-candidate-v1` and includes the complete write scope grant. Commit `396a09b3b88cd0a31965a39ac69fe1b6cc4691f9` remains historical evidence for the runtime documentation URL reconciliation only. After cumulative promotion, verify the deployed metadata and `tools/list` response. |
 | Site ready | Complete | After the guide move at `07c296fa2613ff310d05b693e28366664048a3bf`, the connector guide, API docs, support, privacy, terms, SVG icon, preview PNG, and 512px PNG were checked. `/docs/mcp-connector/` returns HTTP 200 HTML and the superseded guide route returns 404. |
 | Registry implementation | Complete on BASE | Item 04 is merged into `integration-mcp-publication` at `8f0b330098fb8829f9f340a27501d73eb4b1860b`. The domain-owned manifest identity, PR validation, manual publication workflow, DNS credential setup script, and operator runbook are present. |
-| Registry published | 1.6.0 published; version under evaluation pending | The Registry record for `com.expense-budget-tracker/expense-budget-tracker` version `1.6.0` was published on 2026-09-14T09:56:34Z and is active and marked latest, using the DNS ownership proof and `MCP_PRIVATE_KEY` provisioned for that publication. The version under evaluation is not published: deploy it from `main`, confirm G01 returns 404, dispatch `mcp-registry-publish.yml` from `main`, and verify its immutable Registry record. Registry publication is separate from OpenAI review and is not evidence of OpenAI approval. |
+| Registry published | Nentaf publication pending | Follow the [Registry publication steps](#registry-state) for `com.nentaf/nentaf`. The [evidence record](#evidence-record) documents the legacy publication. OpenAI review has its own approval gate. |
 | OpenAI connected | Pending | The production endpoint has not been connected in ChatGPT Developer Mode. The real DCR, authorization-code, PKCE, scope, and tool-discovery flow must be captured after production promotion. |
 | Account deletion | Complete | Hosted Settings deletion is deployed, and the deletion disclosures were verified on all 38 Privacy and Terms pages across 19 locales. See the [evidence record](#evidence-record). |
 | Submission ready | Blocked | Reviewer access without email/SMS/MFA, the full privacy retention audit, and the owner-only identity, permissions, domain challenge, availability, and legal checks remain pending. |
@@ -176,8 +176,8 @@ assertion, with secrets redacted.
 | R07 | Authorization request, owner-controlled valid `GET`, then consent `POST` | `https://auth.expense-budget-tracker.com/oauth/authorize` | Without a session, same-origin `302` to login; after login, `200`, `text/html` consent with a same-origin form submission; approval returns `302` whose `Location` uses the exact registered `redirect_uri` and adds the authorization `code` plus the request's exact `state` | Pending controlled-client and Developer Mode evidence; record the complete sanitized chain |
 | R08 | Authorization-code or refresh exchange, URL-encoded `POST` | `https://auth.expense-budget-tracker.com/oauth/token` | Successful valid grant: `200`, `application/json`, no redirect, `Cache-Control: no-store`; revoked refresh probe: the exact `400 invalid_grant` result below | Pending controlled-client and Developer Mode evidence |
 | R09 | OpenAI domain challenge, owner-installed token `GET` | `https://mcp.expense-budget-tracker.com/.well-known/openai-apps-challenge` | Target after the portal supplies and the owner installs the token: `200`, `text/plain`, no redirect, body is only that exact token | **Pending and not provisioned.** Record the current pre-challenge result separately; it cannot satisfy this row |
-| G01 | Exact MCP Registry version, `GET` | `https://registry.modelcontextprotocol.io/v0.1/servers/com.expense-budget-tracker%2Fexpense-budget-tracker/versions/1.8.0` | Before publication: final `404`, record returned MIME, no redirect. After the one authorized publication: final `200`, `application/json`, no redirect, exact name/version and manifest metadata | Item-04 lookup contract complete on BASE; publication and timestamped before/after captures pending |
-| G02 | MCP Registry latest search, `GET` | `https://registry.modelcontextprotocol.io/v0.1/servers?search=com.expense-budget-tracker%2Fexpense-budget-tracker&version=latest` | Final `200`, `application/json`, no redirect. Before publication it must not contain this name/version; after publication it must contain the exact `1.8.0` record for that pair. Read the pre-publication expectation as this exact name-and-version pair only: because an earlier version of this name is already published, a `200` that lists this name at that earlier version satisfies the pre-publication expectation and is not a mismatch | Item-04 lookup contract complete on BASE; publication and timestamped before/after captures pending |
+| G01 | Exact MCP Registry version, `GET` | `https://registry.modelcontextprotocol.io/v0.1/servers/com.nentaf%2Fnentaf/versions/1.8.0` | Before publication: final `404`, record returned MIME, no redirect. After the one authorized publication: final `200`, `application/json`, no redirect, exact name/version and manifest metadata | Publication and timestamped before/after captures pending |
+| G02 | MCP Registry latest search, `GET` | `https://registry.modelcontextprotocol.io/v0.1/servers?search=com.nentaf%2Fnentaf&version=latest` | Final `200`, `application/json`, no redirect. Before publication, the results exclude the exact manifest name/version pair. After publication, they contain the exact `1.8.0` record for `com.nentaf/nentaf` | Publication and timestamped before/after captures pending |
 
 For L10, send a syntactically valid MCP request with `Accept: application/json,
 text/event-stream` and no `Authorization` header; retain the sanitized request
@@ -212,8 +212,8 @@ machine discovery endpoint.
 
 ### Registry state
 
-Item 04 is merged on the current integration BASE at
-`8f0b330098fb8829f9f340a27501d73eb4b1860b`. Its `server.json` contract is:
+At the Item 04 integration merge `8f0b330098fb8829f9f340a27501d73eb4b1860b`,
+`server.json` specified:
 
 - domain-owned name `com.expense-budget-tracker/expense-budget-tracker` and
   version `1.2.0`;
@@ -239,16 +239,15 @@ The merged implementation also contains the manual
 pull-request manifest validation. Do not switch back to the abandoned
 `io.github.kirill-markin/expense-budget-tracker` identity.
 
-The last published Registry record is `1.6.0`, published on
-2026-09-14T09:56:34Z and currently active and marked latest; the version under
-evaluation is not published. The root DNS ownership proof and `MCP_PRIVATE_KEY`
-were provisioned for that publication and are reused, so for the version under
-evaluation the owner must deploy it from `main`, confirm G01 returns 404,
-dispatch `mcp-registry-publish.yml` from `main`, and then require G01 and G02
-to return the exact published record. Registry name/version pairs are immutable;
-if G01 already returns 200 before publication, do not republish or alter the
-version identified by G01. Do not use the README statement that the server “is
-listed in MCP registries” as publication evidence.
+For `com.nentaf/nentaf`, the owner follows the
+[Registry publishing runbook](mcp-registry-publishing.md) to provision or verify
+the `nentaf.com` DNS ownership proof and the `NENTAF_MCP_PRIVATE_KEY` Actions
+secret. Verify the deployed MCP version and public manifest URLs. Capture the
+G01 and G02 preflight results before dispatching `mcp-registry-publish.yml` from
+`main`, then verify the exact published record in both checks. Registry
+name/version pairs are immutable.
+If G01 returns 200 at preflight, the version already exists and cannot be
+republished. Use the Registry responses as publication evidence.
 
 ### OAuth discovery contract
 
@@ -1122,12 +1121,11 @@ submission.
 1. Confirm the promoted commit and aligned runtime version.
 2. Re-read the official OpenAI pages linked above.
 3. Confirm the promoted tree contains item-04 merge `8f0b330` or its
-   descendants, the exact domain-owned `server.json`,
+   descendants, the `com.nentaf/nentaf` manifest in `server.json`,
    `mcp-registry-publish.yml`, `mcp-registry-publishing.md`, and the Registry
-   credential setup script. Keep publication pending until the owner confirms
-   the stored DNS proof and `MCP_PRIVATE_KEY` are present and unrotated, and
-   completes the immutable-version preflight, manual dispatch from `main`, and
-   G01/G02 verification.
+   credential setup script. Follow the [Registry publication steps](#registry-state)
+   for credential setup, preflight, manual dispatch from `main`, and G01/G02
+   verification.
 4. Confirm the promoted `resource_documentation` value matches the canonical
    `/docs/mcp-connector/` URL from the completed item-06 source and tests.
 5. Verify every L01-L11, R01-R09, and G01-G02 row in the full public URL
@@ -1262,10 +1260,11 @@ operator record.
 | Runtime version | 1.8.0 unless a later aligned version is promoted |
 | Website guide-move commit | `07c296fa2613ff310d05b693e28366664048a3bf` |
 | Registry implementation commit | Complete on BASE at `8f0b330098fb8829f9f340a27501d73eb4b1860b` |
-| Registry manifest identity/version | `com.expense-budget-tracker/expense-budget-tracker` / `1.8.0` |
-| Registry DNS proof and `MCP_PRIVATE_KEY` | Provisioned for the 1.6.0 publication and reused for later versions; no further owner setup |
+| Registry manifest identity/version | `com.nentaf/nentaf` / `1.8.0` |
+| Nentaf Registry DNS proof and `NENTAF_MCP_PRIVATE_KEY` | Pending owner setup or verification for `nentaf.com` |
+| Legacy Registry DNS proof and `MCP_PRIVATE_KEY` | Provisioned for the 1.6.0 publication and reused for later legacy versions |
 | Registry publication history | `com.expense-budget-tracker/expense-budget-tracker` / `1.6.0` published 2026-09-14T09:56:34Z: DNS ownership proof and `MCP_PRIVATE_KEY` provisioned, `mcp-registry-publish.yml` dispatched successfully, immutable record active and marked latest with remote `https://mcp.expense-budget-tracker.com/mcp` and the five publisher-provided tools; tagged `v1.6.0`, released on GitHub, and deployed |
-| Registry exact record and latest search | 1.6.0 is published, active, and marked latest; for the version under evaluation the G01 404 preflight and post-publication G01/G02 200 evidence are pending owner action |
+| Registry exact record and latest search | For `com.nentaf/nentaf`, the G01 404 preflight and post-publication G01/G02 200 evidence are pending owner action |
 | Runtime documentation URL reconciliation | Complete on BASE at `396a09b3b88cd0a31965a39ac69fe1b6cc4691f9`; deployed capture pending after cumulative promotion |
 | Full URL inventory | L01-L11 listing, R01-R09 runtime/auth/submission, and G01-G02 Registry status, redirect, MIME, header/body, and UTC evidence pending |
 | MCP Inspector capture | Pending |
@@ -1303,19 +1302,19 @@ operator record.
   docs, support, privacy, terms, SVG, and PNG assets are deployed.
 - [x] Item 06 is merged on BASE; protected-resource metadata and tests name
   `/docs/mcp-connector/`, never the obsolete path.
-- [x] Item 04 Registry implementation is merged on BASE at `8f0b330`; the
+- [x] At the Item 04 Registry implementation merge on BASE (`8f0b330`), the
   domain-owned manifest, PR validation, manual workflow, owner setup script,
-  and runbook use `com.expense-budget-tracker/expense-budget-tracker`.
+  and runbook used `com.expense-budget-tracker/expense-budget-tracker`.
 - [ ] Runtime changes are promoted and the production `tools/list` snapshot
   exactly matches `tools-list-v1.6.0-promotion-candidate-v1`, which supersedes
   `tools-list-v1.2.0-promotion-candidate-v1`, including every input JSON-Schema
   keyword, description, annotation, `_meta`, and `execution`.
 - [ ] The version under evaluation is promoted to `main` and its runtime is
-  deployed from `main`; the owner confirms the stored DNS proof and
-  `MCP_PRIVATE_KEY` are present and unrotated, confirms the immutable G01
-  version record is absent, manually dispatches `mcp-registry-publish.yml` from
-  `main`, and verifies the exact G01 version record and G02 latest-search
-  result.
+  deployed from `main`. For `com.nentaf/nentaf`, the owner provisions or
+  verifies the `nentaf.com` DNS proof and `NENTAF_MCP_PRIVATE_KEY`, confirms
+  the immutable G01 version record is absent, manually dispatches
+  `mcp-registry-publish.yml` from `main`, and verifies the exact G01 version
+  record and G02 latest-search result.
 - [ ] A reviewer login works without signup, MFA, SMS, email confirmation, or
   private-network access.
 - [ ] The full Privacy retention audit verifies accurate timelines for all

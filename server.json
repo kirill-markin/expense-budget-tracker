@@ -1,23 +1,23 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "com.expense-budget-tracker/expense-budget-tracker",
-  "title": "Expense Budget Tracker",
+  "name": "com.nentaf/nentaf",
+  "title": "Nentaf",
   "description": "Track expenses, budgets, balances, transfers, and multi-currency reports with OAuth-secured tools.",
   "version": "1.8.0",
-  "websiteUrl": "https://expense-budget-tracker.com",
+  "websiteUrl": "https://nentaf.com",
   "icons": [
     {
-      "src": "https://expense-budget-tracker.com/icon.svg",
+      "src": "https://nentaf.com/icon.svg",
       "mimeType": "image/svg+xml",
       "sizes": ["any"]
     },
     {
-      "src": "https://expense-budget-tracker.com/icon-preview.png",
+      "src": "https://nentaf.com/icon-preview.png",
       "mimeType": "image/png",
       "sizes": ["512x512"]
     },
     {
-      "src": "https://expense-budget-tracker.com/logo-512.png",
+      "src": "https://nentaf.com/logo-512.png",
       "mimeType": "image/png",
       "sizes": ["512x512"]
     }
@@ -31,23 +31,23 @@
   "remotes": [
     {
       "type": "streamable-http",
-      "url": "https://mcp.expense-budget-tracker.com/mcp"
+      "url": "https://mcp.nentaf.com/mcp"
     }
   ],
   "_meta": {
     "io.modelcontextprotocol.registry/publisher-provided": {
       "categories": ["Finance", "Productivity"],
       "tags": ["expenses", "budgeting", "personal-finance", "multi-currency"],
-      "mcpServerUrl": "https://mcp.expense-budget-tracker.com/mcp",
-      "documentationUrl": "https://expense-budget-tracker.com/docs/mcp-connector/",
-      "apiDocumentationUrl": "https://expense-budget-tracker.com/docs/api/",
-      "privacyPolicyUrl": "https://expense-budget-tracker.com/privacy/",
-      "termsOfServiceUrl": "https://expense-budget-tracker.com/terms/",
-      "supportUrl": "https://expense-budget-tracker.com/support/",
+      "mcpServerUrl": "https://mcp.nentaf.com/mcp",
+      "documentationUrl": "https://nentaf.com/docs/mcp-connector/",
+      "apiDocumentationUrl": "https://nentaf.com/docs/api/",
+      "privacyPolicyUrl": "https://nentaf.com/privacy/",
+      "termsOfServiceUrl": "https://nentaf.com/terms/",
+      "supportUrl": "https://nentaf.com/support/",
       "iconUrls": {
-        "svg": "https://expense-budget-tracker.com/icon.svg",
-        "previewPng": "https://expense-budget-tracker.com/icon-preview.png",
-        "logo512Png": "https://expense-budget-tracker.com/logo-512.png"
+        "svg": "https://nentaf.com/icon.svg",
+        "previewPng": "https://nentaf.com/icon-preview.png",
+        "logo512Png": "https://nentaf.com/logo-512.png"
       },
       "authentication": [
         "OAuth 2.1 authorization code with PKCE and Dynamic Client Registration"
