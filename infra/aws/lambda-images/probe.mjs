@@ -58,6 +58,7 @@ export const handler = async (_event, context) => {
       });
       assert.equal(result.statusCode, 503);
       assert.equal(JSON.parse(result.body).code, "analytics_disabled");
+      await assert.rejects(entry.dailyKeyExpiryHandler(), /^Error: website_analytics_daily_key_expiry_failed$/u);
       break;
     }
     case "website-analytics-writer":

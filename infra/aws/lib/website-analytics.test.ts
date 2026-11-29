@@ -8,6 +8,8 @@ import * as sns from "aws-cdk-lib/aws-sns";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import { Construct } from "constructs";
 import { apiGateway } from "./api-gateway";
+import { lambdaImageCode } from "./lambda-image-candidates";
+import { applyLocalContext } from "./local-context";
 import { readCloudflareCidrs } from "./cloudflare-cidrs";
 import { readNentafDomains } from "./nentaf-domains";
 import { readWebsiteAnalyticsSettings, websiteAnalytics, websiteAnalyticsDbSecrets } from "./website-analytics";
@@ -16,7 +18,7 @@ import { websiteAnalyticsMonitoring } from "./website-analytics-monitoring";
 const edgeCidrs = readCloudflareCidrs();
 const certificateArn = "arn:aws:acm:eu-central-1:123456789012:certificate/00000000-0000-0000-0000-000000000000";
 
-function fixture(context: Readonly<Record<string, string>>) {
+function fixture(context: Readonly<Record<string, string | boolean>>) {
   const stack = new cdk.Stack(new cdk.App({ context: {
     nentafDomainName: "nentaf.com",
     nentafCertificateArn: certificateArn,
@@ -169,6 +171,7 @@ test("collector can publish but has no VPC or database access, private functions
   };
   const collectorEnv = fnProperties(collector).Environment.Variables;
   assert.equal(collectorEnv.ANALYTICS_ENABLED, "false");
+  assert.equal(collectorEnv.ANALYTICS_VISITOR_POLICY, "configured");
   assert.equal(collectorEnv.ANALYTICS_CONSENT_EXEMPT_COUNTRIES, "");
   assert.equal(collectorEnv.ANALYTICS_DAILY_HASH_COUNTRIES, "");
   assert.equal(collectorEnv.ANALYTICS_AGGREGATE_COUNTRIES, "");
@@ -185,6 +188,7 @@ test("collector can publish but has no VPC or database access, private functions
     const actions: string[] = Array.isArray(statement.Action) ? statement.Action : [statement.Action];
     assert.ok(actions.every((action) => [
       "logs:CreateLogStream", "logs:PutLogEvents", "secretsmanager:GetSecretValue", "sqs:SendMessage",
+      "dynamodb:GetItem", "dynamodb:UpdateItem",
     ].includes(action)));
   }
   const collectorRoleResource = collector.role?.node.defaultChild;
@@ -264,6 +268,88 @@ test("collector can publish but has no VPC or database access, private functions
   });
 });
 
+test("daily-key expiry is always scheduled with isolated access to one encrypted record", (t) => {
+  const { template, stack, functions } = fixture({});
+  const { collector, dailyKeyExpiry, retention } = functions;
+  const [tableId] = Object.keys(template.findResources("AWS::DynamoDB::Table"));
+  assert.ok(tableId);
+  template.resourceCountIs("AWS::DynamoDB::Table", 1);
+  template.hasResourceProperties("AWS::DynamoDB::Table", {
+    KeySchema: [{ AttributeName: "id", KeyType: "HASH" }],
+    BillingMode: "PAY_PER_REQUEST",
+    SSESpecification: { SSEEnabled: true, KMSMasterKeyId: Match.absent() },
+    PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: false },
+    StreamSpecification: Match.absent(),
+    TimeToLiveSpecification: Match.absent(),
+  });
+  const environment = { ANALYTICS_DAILY_KEY_TABLE: { Ref: tableId }, ANALYTICS_DAILY_KEY_RECORD_ID: "current" };
+  const expiryProperties = {
+    Role: stack.resolve(dailyKeyExpiry.role?.roleArn),
+    Environment: { Variables: Match.exact(environment) },
+    VpcConfig: Match.absent(),
+  };
+  template.hasResourceProperties("AWS::Lambda::Function", expiryProperties);
+  template.hasResourceProperties("AWS::Lambda::Function", {
+    Role: stack.resolve(collector.role?.roleArn),
+    Environment: { Variables: environment },
+  });
+
+  const policy = (fn: lambda.DockerImageFunction) => {
+    assert.ok(fn.role);
+    const [resource] = Object.values(template.findResources("AWS::IAM::Policy", {
+      Properties: { Roles: [stack.resolve(fn.role.roleName)] },
+    }));
+    assert.ok(resource);
+    return resource.Properties.PolicyDocument.Statement as { Action: string | string[] }[];
+  };
+  const expiryPolicy = policy(dailyKeyExpiry);
+  const nonLog = (statement: { Action: string | string[] }): boolean => ![statement.Action].flat().every((action) =>
+    action === "logs:CreateLogStream" || action === "logs:PutLogEvents");
+  const dynamo = (statement: { Action: string | string[] }): boolean => [statement.Action].flat().some((action) =>
+    action.startsWith("dynamodb:"));
+  const grant = {
+    Effect: "Allow",
+    Resource: { "Fn::GetAtt": [tableId, "Arn"] },
+    Condition: {
+      "ForAllValues:StringEquals": { "dynamodb:LeadingKeys": ["current"] },
+      Null: { "dynamodb:LeadingKeys": "false" },
+      StringEqualsIfExists: { "dynamodb:ReturnValues": "NONE" },
+    },
+  };
+  assert.deepEqual(expiryPolicy.filter(nonLog), [{ ...grant, Action: "dynamodb:UpdateItem" }]);
+  assert.deepEqual(policy(collector).filter(dynamo), [{ ...grant, Action: ["dynamodb:GetItem", "dynamodb:UpdateItem"] }]);
+  assert.ok(dailyKeyExpiry.role && dailyKeyExpiry.role !== collector.role && dailyKeyExpiry.role !== retention.role);
+  for (const fn of [functions.writer, retention, functions.coverage]) {
+    assert.ok(!policy(fn).some(dynamo));
+  }
+  const [ruleId] = Object.keys(template.findResources("AWS::Events::Rule", {
+    Properties: {
+      State: "ENABLED", ScheduleExpression: "rate(5 minutes)",
+      Targets: [Match.objectLike({ Arn: stack.resolve(dailyKeyExpiry.functionArn), Input: "{}" })],
+    },
+  }));
+  assert.ok(ruleId);
+  template.hasResourceProperties("AWS::Lambda::Permission", {
+    FunctionName: stack.resolve(dailyKeyExpiry.functionArn), Principal: "events.amazonaws.com",
+    SourceArn: { "Fn::GetAtt": [ruleId, "Arn"] },
+  });
+  template.hasResourceProperties("AWS::CloudWatch::Alarm", {
+    Namespace: "AWS/Lambda", MetricName: "Errors", Threshold: 1, AlarmActions: Match.anyValue(),
+    Dimensions: [{ Name: "FunctionName", Value: stack.resolve(dailyKeyExpiry.functionName) }],
+  });
+  template.hasResourceProperties("AWS::CloudWatch::Alarm", {
+    Namespace: "ExpenseBudgetTracker/WebsiteAnalytics", MetricName: "DailyKeyExpiryRuns",
+    TreatMissingData: "breaching", AlarmActions: Match.anyValue(),
+  });
+
+  const asset = t.mock.method(lambda.DockerImageCode, "fromImageAsset", () => undefined);
+  lambdaImageCode("website-analytics-daily-key-expiry");
+  assert.equal(asset.mock.callCount(), 1);
+  const [, options] = asset.mock.calls[0]?.arguments ?? [];
+  assert.equal(options?.buildArgs?.FUNCTION, "website-analytics-collector");
+  assert.deepEqual(options?.cmd, ["index.dailyKeyExpiryHandler"]);
+});
+
 test("collector activation requires separately enabled retention and disjoint modes", () => {
   const { template } = fixture({ websiteAnalyticsEnabled: "true", websiteAnalyticsRetentionEnabled: "true" });
   template.hasResourceProperties("AWS::Events::Rule", { State: "ENABLED" });
@@ -282,4 +368,33 @@ test("collector activation requires separately enabled retention and disjoint mo
   assert.throws(() => fixture({ websiteAnalyticsEnabled: "true" }), /requires retention/u);
   assert.throws(() => fixture({ websiteAnalyticsConsentExemptCountries: "ZZ" }), /ISO 3166-1/u);
   assert.throws(() => fixture({ websiteAnalyticsDailyHashCountries: "US, GB", websiteAnalyticsAggregateCountries: "GB" }), /disjoint/u);
+});
+
+test("CDK passes the selected Flashcards policy to the collector and rejects incompatible settings", () => {
+  const { template } = fixture({ websiteAnalyticsVisitorPolicy: "flashcards" });
+  template.hasResourceProperties("AWS::Lambda::Function", {
+    Environment: { Variables: { ANALYTICS_VISITOR_POLICY: "flashcards", ANALYTICS_ENABLED: "false" } },
+  });
+  assert.throws(() => fixture({ websiteAnalyticsVisitorPolicy: false }), /websiteAnalyticsVisitorPolicy must be a string/u);
+  assert.throws(() => fixture({ websiteAnalyticsVisitorPolicy: "unknown" }), /must be configured or flashcards/u);
+  for (const key of ["websiteAnalyticsConsentExemptCountries", "websiteAnalyticsDailyHashCountries", "websiteAnalyticsAggregateCountries"]) {
+    assert.throws(() => fixture({ websiteAnalyticsVisitorPolicy: "flashcards", [key]: "US" }), /requires empty country allowlists/u);
+  }
+});
+
+test("the local context rejects invalid policy and allowlist types before dropping falsy settings", () => {
+  const app = new cdk.App();
+  for (const key of [
+    "websiteAnalyticsVisitorPolicy",
+    "websiteAnalyticsConsentExemptCountries",
+    "websiteAnalyticsDailyHashCountries",
+    "websiteAnalyticsAggregateCountries",
+  ]) {
+    for (const invalid of [false, 0, null]) {
+      const context = JSON.stringify({ [key]: invalid });
+      assert.throws(() => applyLocalContext(app, context), { message: `CDK context ${key} must be a string` });
+    }
+  }
+  applyLocalContext(app, '{"websiteAnalyticsVisitorPolicy":"flashcards"}');
+  assert.equal(readWebsiteAnalyticsSettings(app).visitorPolicy, "flashcards");
 });
