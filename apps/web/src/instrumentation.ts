@@ -147,7 +147,7 @@ export const register = async (): Promise<void> => {
 
 export const onRequestError: Instrumentation.onRequestError = async (...args) => {
   if (process.env.NEXT_RUNTIME === "nodejs" && process.env.SENTRY_DSN?.trim()) {
-    const { captureNextWebRequestError } = await import("./server/sentry");
+    const { captureNextWebRequestError } = await import("./server/sentryRequest");
     captureNextWebRequestError(...args);
   }
 };

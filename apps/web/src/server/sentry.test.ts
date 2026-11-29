@@ -12,7 +12,8 @@ import type { Instrumentation } from "next";
 
 import { configureSentry, stageNextSourceMapPairs } from "../../configureSentry";
 import { getJwtVerifier } from "./cognitoAuth";
-import { captureNextProxyError, captureNextRequestError, captureNextWebRequestError, initNextServerSentry } from "./sentry";
+import { captureNextProxyError, captureNextRequestError, initNextServerSentry } from "./sentry";
+import { captureNextWebRequestError } from "./sentryRequest";
 
 const DEBUG_ID = "11111111-1111-1111-1111-111111111111";
 const CODE_FILE = "app:///_next/server/chunks/fixture.cjs";
