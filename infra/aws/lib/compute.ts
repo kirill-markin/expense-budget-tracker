@@ -11,6 +11,8 @@ import { Construct } from "constructs";
 import * as path from "path";
 import { CHAT_FILES_EXPIRATION_DAYS, CHAT_FILES_OBJECT_PREFIX } from "./chat-files-bucket";
 import type { BrowserDomains, NentafDomains } from "./nentaf-domains";
+import type { WebsiteAnalyticsDbSecrets } from "./website-analytics";
+import { WEBSITE_ANALYTICS_API_DOMAIN } from "./website-analytics-gateway";
 
 export interface ComputeProps extends BrowserDomains {
   vpc: ec2.Vpc;
@@ -23,6 +25,7 @@ export interface ComputeProps extends BrowserDomains {
   workerDbSecret: cdk.aws_secretsmanager.Secret;
   adminReaderDbSecret: cdk.aws_secretsmanager.Secret;
   adminAnalyticsDbSecret: cdk.aws_secretsmanager.Secret;
+  analyticsDbSecrets?: WebsiteAnalyticsDbSecrets;
   sessionEncryptionKeySecret: cdk.aws_secretsmanager.Secret;
   openaiApiKeySecret: cdk.aws_secretsmanager.Secret;
   chatSandboxBridgeSecret: cdk.aws_secretsmanager.Secret;
@@ -286,6 +289,11 @@ export function compute(scope: Construct, props: ComputeProps): ComputeResult {
       WORKER_DB_PASSWORD: ecs.Secret.fromSecretsManager(props.workerDbSecret, "password"),
       ADMIN_READER_DB_PASSWORD: ecs.Secret.fromSecretsManager(props.adminReaderDbSecret, "password"),
       ADMIN_ANALYTICS_DB_PASSWORD: ecs.Secret.fromSecretsManager(props.adminAnalyticsDbSecret, "password"),
+      ...(props.analyticsDbSecrets === undefined ? {} : {
+        PRODUCT_EVENTS_WRITER_DB_PASSWORD: ecs.Secret.fromSecretsManager(props.analyticsDbSecrets.writer, "password"),
+        PRODUCT_EVENTS_RETENTION_DB_PASSWORD: ecs.Secret.fromSecretsManager(props.analyticsDbSecrets.retention, "password"),
+        PRODUCT_EVENTS_COVERAGE_DB_PASSWORD: ecs.Secret.fromSecretsManager(props.analyticsDbSecrets.coverage, "password"),
+      }),
     },
     logging: ecs.LogDrivers.awsLogs({
       logGroup: migrateLogGroup,
@@ -545,6 +553,7 @@ function createBrowserServices(
       COGNITO_CLIENT_ID: props.userPoolClientId,
       COGNITO_LOCALIZED_CLIENT_IDS: props.localizedClientIdsJson,
       ADMIN_EMAILS: props.adminEmails,
+      ...(domains.apiDomain === WEBSITE_ANALYTICS_API_DOMAIN ? { ADMIN_WEBSITE_ANALYTICS_ENABLED: "true" } : {}),
       // Always set: an empty value is the deliberate "exclude nobody extra".
       ANALYTICS_EXCLUDED_EMAILS: props.demoEmailDostip,
       DB_HOST: props.db.dbInstanceEndpointAddress,

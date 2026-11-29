@@ -1,7 +1,8 @@
+import { parseCountryAllowlist } from "@expense-budget-tracker/agent-shared/website-analytics-policy";
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { z } from "zod";
 import { createCollector } from "./websiteAnalytics/collector.js";
-import { parseCountryAllowlist, parseSecretKey, trustedEdgePeer } from "./websiteAnalytics/edge.js";
+import { parseSecretKey, trustedEdgePeer } from "./websiteAnalytics/edge.js";
 import { log } from "./websiteAnalytics/log.js";
 import { createCachedSecret, requireSetting } from "./websiteAnalytics/secrets.js";
 import type { StoredFact } from "./websiteAnalytics/contracts.js";

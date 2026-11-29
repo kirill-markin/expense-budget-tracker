@@ -229,6 +229,7 @@ jobs:
           ADMIN_ANALYTICS_DB_PASSWORD: admin_analytics
           PRODUCT_EVENTS_WRITER_DB_PASSWORD: product_events_writer
           PRODUCT_EVENTS_RETENTION_DB_PASSWORD: product_events_retention
+          PRODUCT_EVENTS_COVERAGE_DB_PASSWORD: product_events_coverage
 
       - name: Run admin tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.quality_gate.outputs.admin_tests == 'true' }}
@@ -262,6 +263,7 @@ jobs:
           ADMIN_ANALYTICS_DATABASE_URL: postgresql://admin_analytics:admin_analytics@localhost:5432/tracker
           PRODUCT_EVENTS_WRITER_DATABASE_URL: postgresql://product_events_writer:product_events_writer@localhost:5432/tracker
           PRODUCT_EVENTS_RETENTION_DATABASE_URL: postgresql://product_events_retention:product_events_retention@localhost:5432/tracker
+          PRODUCT_EVENTS_COVERAGE_DATABASE_URL: postgresql://product_events_coverage:product_events_coverage@localhost:5432/tracker
 
       - name: Run web unit tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.quality_gate.outputs.web_tests == 'true' }}

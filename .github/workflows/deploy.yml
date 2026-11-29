@@ -20,6 +20,7 @@ on:
       - 'db/views/**'
       - 'infra/**'
       - 'scripts/migrate.sh'
+      - 'scripts/update-cloudflare-ips.sh'
       - 'scripts/run-migration-task.sh'
       - 'scripts/check-web-readiness.sh'
       - 'scripts/live-agent-api-smoke.mjs'
@@ -158,7 +159,7 @@ jobs:
 
       - name: Warn on stale Cloudflare IPs
         if: steps.cloudflare.outcome == 'failure'
-        run: echo "::warning::Cloudflare IP update failed — ALB security group uses committed cloudflare-ips.json which may be stale"
+        run: echo "::warning::Cloudflare IP update failed — origin peer filters use committed cloudflare-ips.json which may be stale"
 
       # CDK builds Docker images (fromAsset), pushes to bootstrap ECR,
       # and updates all infrastructure in one pass.
@@ -170,6 +171,11 @@ jobs:
           CDK_NENTAF_API_CERTIFICATE_ARN: ${{ secrets.CDK_NENTAF_API_CERTIFICATE_ARN }}
           CDK_NENTAF_MCP_CERTIFICATE_ARN: ${{ secrets.CDK_NENTAF_MCP_CERTIFICATE_ARN }}
           CDK_NENTAF_LEGACY_BROWSER_LOGIN_CUTOVER: ${{ steps.smoke_sites.outputs.browser_cutover }}
+          CDK_WEBSITE_ANALYTICS_ENABLED: ${{ vars.CDK_WEBSITE_ANALYTICS_ENABLED }}
+          CDK_WEBSITE_ANALYTICS_RETENTION_ENABLED: ${{ vars.CDK_WEBSITE_ANALYTICS_RETENTION_ENABLED }}
+          CDK_WEBSITE_ANALYTICS_CONSENT_EXEMPT_COUNTRIES: ${{ vars.CDK_WEBSITE_ANALYTICS_CONSENT_EXEMPT_COUNTRIES }}
+          CDK_WEBSITE_ANALYTICS_DAILY_HASH_COUNTRIES: ${{ vars.CDK_WEBSITE_ANALYTICS_DAILY_HASH_COUNTRIES }}
+          CDK_WEBSITE_ANALYTICS_AGGREGATE_COUNTRIES: ${{ vars.CDK_WEBSITE_ANALYTICS_AGGREGATE_COUNTRIES }}
         run: |
           # Quoted delimiter: GitHub expands the expressions before the shell runs,
           # so an unquoted heredoc would let the shell mangle secrets containing
@@ -196,9 +202,16 @@ jobs:
             --arg api "$CDK_NENTAF_API_CERTIFICATE_ARN" \
             --arg mcp "$CDK_NENTAF_MCP_CERTIFICATE_ARN" \
             --arg cutover "$CDK_NENTAF_LEGACY_BROWSER_LOGIN_CUTOVER" \
+            --arg analytics "$CDK_WEBSITE_ANALYTICS_ENABLED" \
+            --arg retention "$CDK_WEBSITE_ANALYTICS_RETENTION_ENABLED" \
+            --arg consentExempt "$CDK_WEBSITE_ANALYTICS_CONSENT_EXEMPT_COUNTRIES" \
+            --arg dailyHash "$CDK_WEBSITE_ANALYTICS_DAILY_HASH_COUNTRIES" \
+            --arg aggregate "$CDK_WEBSITE_ANALYTICS_AGGREGATE_COUNTRIES" \
             '. + {nentafDomainName: $domain, nentafCertificateArn: $browser,
               nentafApiCertificateArn: $api, nentafMcpCertificateArn: $mcp,
-              nentafLegacyBrowserLoginCutover: $cutover}' \
+              nentafLegacyBrowserLoginCutover: $cutover, websiteAnalyticsEnabled: $analytics,
+              websiteAnalyticsRetentionEnabled: $retention, websiteAnalyticsConsentExemptCountries: $consentExempt,
+              websiteAnalyticsDailyHashCountries: $dailyHash, websiteAnalyticsAggregateCountries: $aggregate}' \
             cdk.context.local.json > cdk.context.local.json.tmp
           mv cdk.context.local.json.tmp cdk.context.local.json
           npx cdk deploy --all --require-approval never

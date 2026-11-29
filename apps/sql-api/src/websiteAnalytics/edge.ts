@@ -1,21 +1,10 @@
+import { isAnalyticsCountry } from "@expense-budget-tracker/agent-shared/website-analytics-policy";
 import type { APIGatewayProxyEvent } from "aws-lambda";
 import { timingSafeEqual } from "node:crypto";
 import { BlockList, isIP, SocketAddress } from "node:net";
 import type { VisitorConsent } from "./contracts.js";
 
-export const EDGE_PROOF_HEADER = "x-nentaf-analytics-origin";
 export const SECRET_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
-
-// ISO 3166-1 alpha-2, excluding Cloudflare's unresolved XX and T1 signals.
-const countries: ReadonlySet<string> = new Set((
-  "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ "
-  + "CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR "
-  + "GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP "
-  + "KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT "
-  + "MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW "
-  + "SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ "
-  + "UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW"
-).split(" "));
 
 type HeaderReader = (name: string) => readonly string[];
 
@@ -84,14 +73,6 @@ export type PolicyRules = Readonly<{
 }>;
 export type DailyHashInput = Readonly<{ address: string; userAgent: string }>;
 
-export const parseCountryAllowlist = (value: string | undefined): ReadonlySet<string> => {
-  const allowed = new Set(value ? value.split(",").map((code) => code.trim()) : []);
-  if (Array.from(allowed).some((code) => !countries.has(code))) {
-    throw new Error("Analytics country allowlists must contain uppercase ISO 3166-1 alpha-2 codes");
-  }
-  return allowed;
-};
-
 export const dailyHashInput = (headers: HeaderReader): DailyHashInput | undefined => {
   const address = singleHeader(headers, "cf-connecting-ip");
   const userAgent = singleHeader(headers, "user-agent");
@@ -104,7 +85,7 @@ export const dailyHashInput = (headers: HeaderReader): DailyHashInput | undefine
 
 export const resolveVisitorPolicy = (headers: HeaderReader, rules: PolicyRules): VisitorPolicy => {
   const country = singleHeader(headers, "cf-ipcountry");
-  if (country === undefined || !countries.has(country)) {
+  if (country === undefined || !isAnalyticsCountry(country)) {
     return { schemaVersion: 1, consentRequired: true, cookielessMode: "off" };
   }
 

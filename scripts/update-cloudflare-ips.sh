@@ -11,7 +11,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TARGET="${SCRIPT_DIR}/../infra/aws/cloudflare-ips.json"
 
-RESPONSE=$(curl -sf "https://api.cloudflare.com/client/v4/ips")
+RESPONSE=$(curl -sf --max-time 10 "https://api.cloudflare.com/client/v4/ips")
 
 SUCCESS=$(echo "$RESPONSE" | python3 -c 'import sys,json; print(json.load(sys.stdin)["success"])')
 if [[ "$SUCCESS" != "True" ]]; then
@@ -20,12 +20,19 @@ if [[ "$SUCCESS" != "True" ]]; then
   exit 1
 fi
 
-echo "$RESPONSE" | python3 -c '
-import sys, json
+VALIDATED=$(echo "$RESPONSE" | python3 -c '
+import ipaddress, sys, json
 
 data = json.load(sys.stdin)["result"]
-out = {"ipv4_cidrs": sorted(data["ipv4_cidrs"])}
+out = dict()
+for key in ("ipv4_cidrs", "ipv6_cidrs"):
+    ranges = sorted(data[key])
+    version = 4 if key == "ipv4_cidrs" else 6
+    if not ranges or any(ipaddress.ip_network(cidr).version != version for cidr in ranges):
+        raise ValueError(f"Cloudflare returned invalid {key}")
+    out[key] = ranges
 print(json.dumps(out, indent=2))
-' > "$TARGET"
+')
+printf "%s\n" "$VALIDATED" > "$TARGET"
 
 echo "Updated $(wc -l < "$TARGET" | tr -d ' ') lines in cloudflare-ips.json"

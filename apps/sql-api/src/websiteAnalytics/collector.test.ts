@@ -1,3 +1,4 @@
+import { EDGE_PROOF_HEADER, parseCountryAllowlist } from "@expense-budget-tracker/agent-shared/website-analytics-policy";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -6,7 +7,7 @@ import { handler as deployedCollector } from "../website-analytics-collector-han
 import { createEvent } from "../handlerTestUtils.js";
 import { createCollector, type CollectorError, type CollectorOutcome } from "./collector.js";
 import { API_DOMAIN, CATALOG_URL, MARKETING_ORIGIN, storedFact, type StoredFact } from "./contracts.js";
-import { EDGE_PROOF_HEADER, parseCountryAllowlist, trustedEdgePeer } from "./edge.js";
+import { trustedEdgePeer } from "./edge.js";
 
 const now = Date.parse("2026-11-29T12:00:00.000Z");
 const EDGE_PEER = "192.0.2.31";

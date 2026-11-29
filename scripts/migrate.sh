@@ -13,6 +13,7 @@
 #   ADMIN_ANALYTICS_DB_PASSWORD — password for the admin_analytics role (default: 'admin_analytics').
 #   PRODUCT_EVENTS_WRITER_DB_PASSWORD    — provision the product_events_writer login when set.
 #   PRODUCT_EVENTS_RETENTION_DB_PASSWORD — provision the product_events_retention login when set.
+#   PRODUCT_EVENTS_COVERAGE_DB_PASSWORD — provision the product_events_coverage login when set.
 
 set -euo pipefail
 
@@ -79,9 +80,9 @@ if [ "$TRACKING_EXISTS" != "1" ]; then
     for f in "$ROOT_DIR"/db/migrations/*.sql; do
       BASENAME=$(basename "$f")
       # An existing workspaces table cannot establish that the product event schema exists.
-      if [ "$BASENAME" = "0094_product_events.sql" ]; then
-        continue
-      fi
+      case "$BASENAME" in
+        0094_product_events.sql|0095_product_event_coverage_control.sql) continue ;;
+      esac
       echo "INSERT INTO schema_migrations (filename) VALUES (:'fname') ON CONFLICT DO NOTHING" \
         | run_psql -v "fname=$BASENAME"
       echo "  Recorded $BASENAME as already applied"
@@ -187,25 +188,34 @@ SQL
 
 ENABLE_PRODUCT_EVENTS_WRITER=false
 ENABLE_PRODUCT_EVENTS_RETENTION=false
+ENABLE_PRODUCT_EVENTS_COVERAGE=false
 if [[ -n "${PRODUCT_EVENTS_WRITER_DB_PASSWORD:-}" ]]; then
   ENABLE_PRODUCT_EVENTS_WRITER=true
 fi
 if [[ -n "${PRODUCT_EVENTS_RETENTION_DB_PASSWORD:-}" ]]; then
   ENABLE_PRODUCT_EVENTS_RETENTION=true
 fi
-if [[ "$ENABLE_PRODUCT_EVENTS_WRITER" = true || "$ENABLE_PRODUCT_EVENTS_RETENTION" = true ]]; then
+if [[ -n "${PRODUCT_EVENTS_COVERAGE_DB_PASSWORD:-}" ]]; then
+  ENABLE_PRODUCT_EVENTS_COVERAGE=true
+fi
+if [[ "$ENABLE_PRODUCT_EVENTS_WRITER" = true || "$ENABLE_PRODUCT_EVENTS_RETENTION" = true || "$ENABLE_PRODUCT_EVENTS_COVERAGE" = true ]]; then
   echo "Provisioning product event logins..."
   run_psql --single-transaction -v ON_ERROR_STOP=1 -f - \
     -v "enable_writer=$ENABLE_PRODUCT_EVENTS_WRITER" \
     -v "enable_retention=$ENABLE_PRODUCT_EVENTS_RETENTION" \
     -v "writer_pass=${PRODUCT_EVENTS_WRITER_DB_PASSWORD:-}" \
-    -v "retention_pass=${PRODUCT_EVENTS_RETENTION_DB_PASSWORD:-}" <<'SQL'
+    -v "retention_pass=${PRODUCT_EVENTS_RETENTION_DB_PASSWORD:-}" \
+    -v "enable_coverage=$ENABLE_PRODUCT_EVENTS_COVERAGE" \
+    -v "coverage_pass=${PRODUCT_EVENTS_COVERAGE_DB_PASSWORD:-}" <<'SQL'
 SELECT analytics.assert_product_event_role_access();
 \if :enable_writer
 ALTER ROLE product_events_writer WITH LOGIN PASSWORD :'writer_pass';
 \endif
 \if :enable_retention
 ALTER ROLE product_events_retention WITH LOGIN PASSWORD :'retention_pass';
+\endif
+\if :enable_coverage
+ALTER ROLE product_events_coverage WITH LOGIN PASSWORD :'coverage_pass';
 \endif
 SQL
 fi
