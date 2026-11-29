@@ -102,8 +102,8 @@ const filteredCategoriesSchema = z.unknown().superRefine((value, ctx) => {
 }).transform((value): ReadonlyArray<string> | null => value as ReadonlyArray<string> | null);
 
 const filteredCategoryChangesSchema = z.object({
-  add: z.array(z.string().min(1)),
-  remove: z.array(z.string().min(1)),
+  add: z.array(z.string()),
+  remove: z.array(z.string()),
 }).superRefine(({ add, remove }, ctx) => {
   if (add.length === 0 && remove.length === 0) {
     ctx.addIssue({ code: "custom", message: "filteredCategoryChanges must add or remove at least one category" });

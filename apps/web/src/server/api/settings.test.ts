@@ -140,12 +140,17 @@ test("workspace Filtered opt-in and category selection can be updated independen
 });
 
 test("workspace Filtered category edits accept a change without replacing the selection", (): void => {
-  const filteredCategoryChanges = { add: ["Dining"], remove: ["Groceries"] };
+  const filteredCategoryChanges = { add: ["", "Dining"], remove: ["Groceries"] };
   const result = parseWorkspaceSettingsBody({ filteredModeEnabled: true, filteredCategoryChanges });
 
   assert.equal(result.filteredModeEnabled, true);
   assert.equal(result.hasFilteredCategories, false);
   assert.deepEqual(result.filteredCategoryChanges, filteredCategoryChanges);
+  const removeEmptyCategory = { add: [], remove: [""] };
+  assert.deepEqual(
+    parseWorkspaceSettingsBody({ filteredCategoryChanges: removeEmptyCategory }).filteredCategoryChanges,
+    removeEmptyCategory,
+  );
 
   for (const input of [
     { filteredCategoryChanges, filteredCategories: null },

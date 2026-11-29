@@ -261,7 +261,7 @@ const AGENT_SCHEMA_HINTS: Readonly<Record<AllowedRelationName, AgentSchemaHints>
     primaryKey: ["workspace_id"],
     notes: [
       "One row per workspace. Update the existing row instead of inserting duplicates.",
-      "The browser offers Filtered mode when filtered_mode_enabled is true and filtered_categories contains at least one non-blank category name. Disabling the mode keeps the saved selection.",
+      "The browser offers Filtered mode when filtered_mode_enabled is true and filtered_categories contains at least one saved category name. Disabling the mode keeps the saved selection.",
     ],
     columnConstraints: [{
       column: "first_day_of_week",

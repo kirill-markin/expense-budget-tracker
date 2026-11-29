@@ -118,7 +118,7 @@ async function FilteredCategoriesData() {
     getFilteredModeCategories(userId, workspaceId),
   ]);
 
-  return <FilteredCategorySettings key={workspaceId} {...filteredModeSettings} allCategories={allCategories} />;
+  return <FilteredCategorySettings key={workspaceId} workspaceId={workspaceId} {...filteredModeSettings} allCategories={allCategories} />;
 }
 
 async function AgentConnectionsData() {

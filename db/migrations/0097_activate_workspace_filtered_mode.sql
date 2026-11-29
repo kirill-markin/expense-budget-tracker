@@ -9,7 +9,7 @@ SET LOCAL app.user_id = '';
 UPDATE public.workspace_settings
 SET filtered_mode_enabled = EXISTS (
   SELECT 1 FROM unnest(filtered_categories) AS selection(category)
-  WHERE category ~ '[^[:space:]]'
+  WHERE category IS NOT NULL
 )
 WHERE filtered_mode_enabled IS NULL;
 

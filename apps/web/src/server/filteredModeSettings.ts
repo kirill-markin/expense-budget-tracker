@@ -25,7 +25,7 @@ const FILTERED_MODE_COLUMNS = `
   filtered_mode_enabled,
   CASE WHEN filtered_categories IS NOT NULL THEN ARRAY(
     SELECT category FROM unnest(filtered_categories) AS selection(category)
-    WHERE category ~ '[^[:space:]]'
+    WHERE category IS NOT NULL
   ) END AS filtered_categories
 `;
 
@@ -72,7 +72,7 @@ export const getFilteredModeCategories = async (
        UNION
        SELECT category FROM budget_adjustments WHERE workspace_id = $1
      ) AS categories
-     WHERE category ~ '[^[:space:]]'
+     WHERE category IS NOT NULL
      ORDER BY category`,
     [workspaceId],
   );

@@ -10,6 +10,7 @@ import { getAvailableCurrencies } from "@/server/getAvailableCurrencies";
 import { getReportCurrency } from "@/server/reportCurrency";
 import { updateReportCurrency } from "@/server/updateReportCurrency";
 import { extractUserId, extractWorkspaceId } from "@/server/userId";
+import { ACTIVE_WORKSPACE_RELOAD_MESSAGE } from "@/server/workspaceErrors";
 
 type WorkspaceExtras = Readonly<{ firstDayOfWeek: number; timezone: string }>;
 
@@ -58,8 +59,13 @@ export const PUT = async (request: Request): Promise<Response> =>
     { route: "/api/workspace-settings", method: "PUT", internalErrorMessage: "Database update failed" },
     async (): Promise<Response> => {
       const body = parseWorkspaceSettingsBody(await parseJsonBody(request, z.unknown()));
+      const workspaceId = isDemoModeFromRequest(request) ? null : extractWorkspaceId(request);
+      const expectedWorkspaceId = request.headers.get("X-Expected-Workspace-Id");
+      if (expectedWorkspaceId !== null && expectedWorkspaceId !== workspaceId) {
+        return new Response(ACTIVE_WORKSPACE_RELOAD_MESSAGE, { status: 409 });
+      }
 
-      if (isDemoModeFromRequest(request)) {
+      if (workspaceId === null) {
         const result: Record<string, unknown> = {};
         if (body.hasReportingCurrency) result.reportingCurrency = body.reportingCurrency;
         if (body.filteredModeEnabled !== undefined) result.filteredModeEnabled = body.filteredModeEnabled;
@@ -74,7 +80,6 @@ export const PUT = async (request: Request): Promise<Response> =>
       }
 
       const userId = extractUserId(request);
-      const workspaceId = extractWorkspaceId(request);
       const result: Record<string, unknown> = {};
 
       if (body.hasReportingCurrency) {

@@ -13,11 +13,18 @@ import { useCategoryLabel } from "@/ui/hooks/useCategoryLabel";
 import settingsStyles from "./SettingsForm.module.css";
 
 type Props = FilteredModeSettings & Readonly<{
+  workspaceId: string;
   allCategories: ReadonlyArray<string>;
 }>;
 
+const CATEGORY_WHITESPACE = /[\p{White_Space}\uFEFF]/gu;
+
+const formatWhitespaceCategory = (category: string): string =>
+  JSON.stringify(category).replace(CATEGORY_WHITESPACE, (character) =>
+    "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0"));
+
 export const FilteredCategorySettings = (props: Props): ReactElement => {
-  const { filteredModeEnabled, filteredCategories, allCategories } = props;
+  const { workspaceId, filteredModeEnabled, filteredCategories, allCategories } = props;
   const { t } = useTranslation();
   const router = useRouter();
   const categoryLabel = useCategoryLabel();
@@ -84,7 +91,10 @@ export const FilteredCategorySettings = (props: Props): ReactElement => {
     try {
       const response = await fetchWithCsrf("/api/workspace-settings", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-Expected-Workspace-Id": workspaceId,
+        },
         body: JSON.stringify(patch),
       });
       if (!response.ok) {
@@ -145,7 +155,9 @@ export const FilteredCategorySettings = (props: Props): ReactElement => {
                     checked={selected.has(category)}
                     onChange={(event) => updateSelection([[category, event.target.checked]])}
                   />
-                  {categoryLabel(category)}
+                  {category.replace(CATEGORY_WHITESPACE, "").length === 0 ? (
+                    <span>{t("txn.filterUncategorized")} <bdi dir="ltr">({formatWhitespaceCategory(category)})</bdi></span>
+                  ) : categoryLabel(category)}
                 </label>
               ))}
               {allCategories.length === 0 && (

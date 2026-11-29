@@ -64,7 +64,7 @@ The user may send text, voice, photos, screenshots, PDFs or CSVs. Each PDF page 
 ## Budget views
 
 All shows the workspace. Filtered shows selected budget categories. Demo shows sample data.
-For browser setup, leave Demo via All. Enable Filtered in Workspace Settings if needed and save only the categories to show. Select Filtered in the header once at least one category is saved.
+For browser setup, leave Demo via All. In Settings, open Filtered mode and enable it if needed. Save only the categories to show, then select Filtered in the header.
 For requested changes to saved categories, follow normal approval and verification. Say what was saved and how it applies in Filtered. The active browser view is unknown.
 
 ## Tool use
