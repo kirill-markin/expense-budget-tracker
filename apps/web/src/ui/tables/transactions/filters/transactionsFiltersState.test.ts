@@ -5,6 +5,7 @@ import { serializeFilterValues } from "./transactionsFiltersState";
 
 test("serializeFilterValues distinguishes empty array from nullable sentinel", (): void => {
   assert.notEqual(serializeFilterValues([]), serializeFilterValues([""]));
+  assert.notEqual(serializeFilterValues(null), serializeFilterValues([""]));
 });
 
 test("serializeFilterValues distinguishes nullable sentinel from mixed values", (): void => {

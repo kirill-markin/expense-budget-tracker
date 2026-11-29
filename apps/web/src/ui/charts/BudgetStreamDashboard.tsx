@@ -169,12 +169,13 @@ export const BudgetStreamDashboard = (props: Props): ReactElement => {
     });
   }, []);
 
-  const handleCellClick = useCallback((category: string): void => {
+  const handleCellClick = useCallback((category: string | null): void => {
     setDrillDownFilter({
       dateFrom: `${monthFrom}-01`,
       dateTo: lastDayOfMonth(monthTo),
       direction: "spend",
       category,
+      exactCategory: true,
       categories: null,
       businessPersonalTransfers: false,
     });

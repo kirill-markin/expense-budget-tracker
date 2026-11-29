@@ -3,6 +3,7 @@ export type DrillDownFilter = Readonly<{
   dateTo: string;
   direction: string | null;
   category: string | null;
+  exactCategory?: boolean;
   categories: ReadonlyArray<string> | null;
   businessPersonalTransfers: boolean;
 }>;

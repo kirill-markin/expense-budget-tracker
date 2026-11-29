@@ -141,6 +141,11 @@ export const parseTransactionsFilterQuery = (searchParams: URLSearchParams): Tra
   const kinds = parseRepeatedQueryParam(searchParams, "kinds", transactionKindSchema);
   const currencies = parseRepeatedQueryParam(searchParams, "currencies", currencySchema);
   const category = parseOptionalQueryParam(searchParams, "category", maxLengthParamSchema("category too long (max 200 chars)", 200));
+  const exactCategory = parseOptionalQueryParam(
+    searchParams,
+    "exactCategory",
+    booleanFlagSchema("exactCategory"),
+  ) ?? false;
   const categories = parseRepeatedQueryParam(searchParams, "categories", categoriesEntrySchema);
   const counterparties = parseRepeatedQueryParam(
     searchParams,
@@ -162,6 +167,7 @@ export const parseTransactionsFilterQuery = (searchParams: URLSearchParams): Tra
     kinds: kinds.length > 0 ? kinds : null,
     currencies: currencies.length > 0 ? currencies : null,
     category,
+    exactCategory,
     categories: categories.length > 0 ? categories : null,
     counterparties: counterparties.length > 0 ? counterparties : null,
     businessPersonalTransfers,
