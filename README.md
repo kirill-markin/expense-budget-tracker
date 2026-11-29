@@ -1,4 +1,4 @@
-# Expense Budget Tracker
+# Nentaf: Expense budget tracker
 
 Self-hosted open-source expense and budget tracker with balances, transfers, and multi-currency reporting on Postgres.
 

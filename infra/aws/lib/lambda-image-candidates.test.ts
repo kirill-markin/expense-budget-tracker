@@ -121,7 +121,7 @@ test("production image functions have isolated roles, preserved budgets and dire
     Environment: {
       Variables: {
         RESEND_FROM_EMAIL: "sender@example.com",
-        RESEND_FROM_NAME: '"Nentaf: expense budget tracker"',
+        RESEND_FROM_NAME: '"Nentaf: Expense budget tracker"',
       },
     },
   });

@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 
 export const metadata: Metadata = {
-  title: "Expense Budget Tracker",
+  title: "Nentaf: Expense budget tracker",
   description: "Personal finance tracker",
 };
 

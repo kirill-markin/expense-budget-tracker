@@ -40,7 +40,7 @@ test("the sender selects copy by the exact configured Cognito client ID for auth
       keyId: "key-id",
       resendApiKeySecretArn: "secret-arn",
       resendFromEmail: "auth@example.com",
-      resendFromName: '"Nentaf: expense budget tracker"',
+      resendFromName: '"Nentaf: Expense budget tracker"',
       localizedClientParameter: omitParameter ? undefined : "/test/client-ids",
     }, {
       decryptCode: async (code) => {
@@ -65,7 +65,7 @@ test("the sender selects copy by the exact configured Cognito client ID for auth
           subject: string;
           text: string;
         }>;
-        assert.equal(message.from, '"Nentaf: expense budget tracker" <auth@example.com>');
+        assert.equal(message.from, '"Nentaf: Expense budget tracker" <auth@example.com>');
         assert.ok(message.html.startsWith(`<div lang="${tag}" dir="ltr"`));
         assert.match(message.html, /12345678/u);
         assert.ok(message.html.includes(copy.headline));
@@ -92,7 +92,7 @@ test("a recovered locale lookup keeps the same Resend key and suppresses duplica
     keyId: "key-id",
     resendApiKeySecretArn: "secret-arn",
     resendFromEmail: "auth@example.com",
-    resendFromName: '"Nentaf: expense budget tracker"',
+    resendFromName: '"Nentaf: Expense budget tracker"',
     localizedClientParameter: "/test/client-ids",
   };
   const keys: Array<string | null> = [];
