@@ -1,11 +1,3 @@
-/**
- * Login page HTML template. Vanilla HTML + CSS + JS — no React, no bundler.
- *
- * CSS uses design tokens from globals.css (:root vars, monospace font, no border-radius).
- * JS implements the same two-step OTP flow as the old LoginForm.tsx.
- * On successful verification, auth service sets session cookies (Domain=COOKIE_DOMAIN)
- * and client JS redirects to redirect_uri.
- */
 import {
   AUTH_LOCALE_COOKIE,
   COMPACT_LOCALE_PICKER_LIMIT,
@@ -36,7 +28,8 @@ export const renderLoginPage = (
   websiteUrl: string,
   cookieDomain: string,
 ): string => {
-  const { tag: lang, direction: dir } = LOCALE_REGISTRY[locale];
+  const { tag: lang, direction: dir, label: currentLanguage } = LOCALE_REGISTRY[locale];
+  const languageLabel = t(locale, "language");
 
   return `<!DOCTYPE html>
 <html lang="${lang}" dir="${dir}">
@@ -156,49 +149,97 @@ export const renderLoginPage = (
     }
 
     .login-lang {
-      display: flex;
-      justify-content: flex-end;
-      margin-bottom: 16px;
+      position: relative;
+      margin-block-end: 16px;
     }
 
-    .login-lang select {
+    .login-lang-trigger {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      inline-size: fit-content;
+      max-inline-size: 100%;
+      min-block-size: 32px;
+      margin-inline-start: auto;
+      padding-block: 4px;
+      padding-inline: 12px;
       background: var(--bg);
       color: var(--text);
       border: 1px solid var(--panel-border);
-      font-family: inherit;
       font-size: 12px;
-      padding: 4px 6px;
       cursor: pointer;
+      list-style: none;
     }
 
-    .login-lang select:focus-visible,
-    .login-lang-search input:focus-visible {
+    .login-lang-trigger::-webkit-details-marker {
+      display: none;
+    }
+
+    .login-lang[open] .login-lang-chevron {
+      transform: rotate(180deg);
+    }
+
+    .login-lang-trigger:focus-visible,
+    .login-lang-menu input:focus-visible {
       outline: 2px solid var(--accent);
       outline-offset: 2px;
     }
 
-    .login-lang--searchable {
-      flex-direction: column;
-      align-items: flex-end;
-      gap: 6px;
+    .login-lang-menu {
+      position: absolute;
+      inset-block-start: calc(100% + 4px);
+      inset-inline-end: 0;
+      z-index: 1;
+      inline-size: min(100%, 19rem);
+      padding: 8px;
+      border: 1px solid var(--panel-border);
+      background: var(--panel);
     }
 
-    .login-lang--searchable select {
-      max-inline-size: 100%;
+    .login-lang-menu .login-input {
+      margin-block-end: 6px;
     }
 
-    .login-lang-search {
-      inline-size: 100%;
-    }
-
-    .login-lang-search .login-input {
-      margin-bottom: 0;
-    }
-
-    .login-lang-search .login-label,
+    .login-lang-menu .login-label,
     .login-lang-search-status {
       color: var(--text);
       font-size: 13px;
+    }
+
+    .login-lang-options {
+      margin: 0;
+      padding: 0;
+      max-block-size: min(17rem, 42vh);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      list-style: none;
+    }
+
+    .login-lang-option {
+      display: block;
+      inline-size: 100%;
+      min-block-size: 36px;
+      padding: 8px;
+      border: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: inherit;
+      font-size: 13px;
+      text-align: start;
+    }
+
+    .login-lang-options [aria-current="true"] .login-lang-option {
+      font-weight: 650;
+    }
+
+    button.login-lang-option {
+      cursor: pointer;
+    }
+
+    button.login-lang-option:hover,
+    button.login-lang-option:focus-visible {
+      background: var(--accent);
+      color: var(--bg);
     }
 
     .hidden { display: none; }
@@ -243,21 +284,27 @@ export const renderLoginPage = (
       <a href="${escapeHtml(websiteUrl)}">Expense Budget Tracker</a>
     </header>
     <div class="login-card">
-      <div class="login-lang${hasLocaleSearch ? " login-lang--searchable" : ""}">
-        ${hasLocaleSearch ? `<div class="login-lang-search">
-          <label class="login-label" for="lang-search">${escapeHtml(t(locale, "languageSearch"))}</label>
-          <input class="login-input" id="lang-search" type="search" autocomplete="off" dir="auto" aria-controls="lang-select">
-          <div id="lang-search-status" class="login-lang-search-status" role="status"></div>
-        </div>` : ""}
-        <select id="lang-select" aria-label="${escapeHtml(t(locale, "language"))}">
-          ${loginLocaleOptions.map(({ id, tag, direction, label, searchText }) => {
-            const searchAttributes = hasLocaleSearch
-              ? ` lang="${escapeHtml(tag)}" dir="${direction}" data-locale-search="${escapeHtml(searchText)}"`
-              : "";
-            return `<option value="${escapeHtml(id)}"${id === locale ? " selected" : ""}${searchAttributes}>${escapeHtml(label)}</option>`;
-          }).join("\n          ")}
-        </select>
-      </div>
+      <details class="login-lang" id="lang-picker">
+        <summary class="login-lang-trigger" id="lang-trigger" aria-label="${escapeHtml(`${languageLabel}: ${currentLanguage}`)}">
+          ${escapeHtml(currentLanguage)}
+          <span class="login-lang-chevron" aria-hidden="true">▾</span>
+        </summary>
+        <div class="login-lang-menu">
+          ${hasLocaleSearch ? `<label class="login-label" for="lang-search">${escapeHtml(t(locale, "languageSearch"))}</label>
+          <input class="login-input" id="lang-search" type="search" autocomplete="off" dir="auto" aria-controls="lang-list">
+          <div id="lang-search-status" class="login-lang-search-status" role="status"></div>` : ""}
+          <ul class="login-lang-options" id="lang-list" role="list" aria-label="${escapeHtml(languageLabel)}">
+            ${loginLocaleOptions.map(({ id, tag, direction, label, searchText }) => {
+              const searchAttribute = hasLocaleSearch ? ` data-locale-search="${escapeHtml(searchText)}"` : "";
+              const optionLabel = `<bdi lang="${escapeHtml(tag)}" dir="${direction}">${escapeHtml(label)}</bdi>`;
+              const option = id === locale
+                ? `<span class="login-lang-option">${optionLabel}</span>`
+                : `<button class="login-lang-option" type="button" value="${escapeHtml(id)}">${optionLabel}</button>`;
+              return `<li data-locale="${escapeHtml(id)}"${id === locale ? ' aria-current="true"' : ""}${searchAttribute}>${option}</li>`;
+            }).join("\n            ")}
+          </ul>
+        </div>
+      </details>
       <h1 class="login-title">${escapeHtml(t(locale, "title"))}</h1>
 
       <div id="step-email">
@@ -282,9 +329,30 @@ export const renderLoginPage = (
       var redirectUri = ${serializeScriptValue(redirectUri)};
       var timezoneCookieDomain = ${serializeScriptValue(cookieDomain)};
 
-      document.getElementById("lang-select").addEventListener("change", function() {
-        document.cookie = "${AUTH_LOCALE_COOKIE}=" + encodeURIComponent(this.value) + "; Path=/; Max-Age=31536000; Secure; SameSite=Lax";
-        window.location.href = "/login?redirect_uri=" + encodeURIComponent(redirectUri) + "&lang=" + encodeURIComponent(this.value);
+      var localePicker = document.getElementById("lang-picker");
+      var localeTrigger = document.getElementById("lang-trigger");
+      var localeList = document.getElementById("lang-list");
+
+      localeList.querySelectorAll("button").forEach(function(option) {
+        option.addEventListener("click", function() {
+          document.cookie = "${AUTH_LOCALE_COOKIE}=" + encodeURIComponent(this.value) + "; Path=/; Max-Age=31536000; Secure; SameSite=Lax";
+          window.location.href = "/login?redirect_uri=" + encodeURIComponent(redirectUri) + "&lang=" + encodeURIComponent(this.value);
+        });
+      });
+
+      function dismissLocalePicker(event) {
+        if (localePicker.open && !localePicker.contains(event.target)) {
+          localePicker.open = false;
+        }
+      }
+
+      document.addEventListener("click", dismissLocalePicker);
+      document.addEventListener("focusin", dismissLocalePicker);
+      localePicker.addEventListener("keydown", function(event) {
+        if (event.key !== "Escape" || event.isComposing || !localePicker.open) return;
+        event.preventDefault();
+        localePicker.open = false;
+        localeTrigger.focus();
       });
 
       var csrfToken = "";
@@ -413,7 +481,6 @@ export const renderLoginPage = (
                 }
                 document.cookie = cookieParts.join("; ");
               }
-              // Cookies set by server response — redirect to app
               window.location.href = redirectUri;
             });
           })
@@ -429,23 +496,19 @@ export const renderLoginPage = (
   </script>
   ${hasLocaleSearch ? `<script>
     (function() {
-      var select = document.getElementById("lang-select");
       var search = document.getElementById("lang-search");
       var status = document.getElementById("lang-search-status");
-      var options = Array.from(select.options);
+      var options = document.querySelectorAll("#lang-list [data-locale-search]");
       var noMatchesLabel = ${serializeScriptValue(t(locale, "noLanguageMatches"))};
 
       search.addEventListener("input", function() {
         var query = search.value.trim().normalize("NFKC").toLowerCase();
-        var selected = select.value;
         var hasMatches = false;
-        var visibleOptions = options.filter(function(option) {
+        options.forEach(function(option) {
           var matches = option.dataset.localeSearch.includes(query);
           hasMatches = hasMatches || matches;
-          return matches || option.value === selected;
+          option.hidden = !matches && !option.hasAttribute("aria-current");
         });
-        select.replaceChildren(...visibleOptions);
-        select.value = selected;
         var message = hasMatches ? "" : noMatchesLabel;
         if (status.textContent !== message) status.textContent = message;
       });
