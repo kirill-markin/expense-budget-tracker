@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
-# Provision the MCP Registry DNS ownership proof and GitHub Actions secret.
-
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CLOUDFLARE_ENV_FILE="${SCRIPT_DIR}/.env"
-DOMAIN="expense-budget-tracker.com"
+DOMAIN="nentaf.com"
 EXPECTED_REPO="kirill-markin/expense-budget-tracker"
-SECRET_NAME="MCP_PRIVATE_KEY"
+SECRET_NAME="NENTAF_MCP_PRIVATE_KEY"
 KEY_DIR=""
 KEY_FILE=""
 PRIVATE_KEY=""
@@ -18,7 +16,7 @@ if [[ $# -ne 0 ]]; then
 fi
 
 if [[ ! -f "$CLOUDFLARE_ENV_FILE" ]]; then
-  echo "ERROR: Missing ${CLOUDFLARE_ENV_FILE}. Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ZONE_ID to that gitignored file before running this script." >&2
+  echo "ERROR: Missing ${CLOUDFLARE_ENV_FILE}. Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_NENTAF_ZONE_ID to that gitignored file before running this script." >&2
   exit 1
 fi
 
@@ -47,7 +45,7 @@ require_command openssl
 require_command python3
 
 cloudflare_require_api_token
-: "${CLOUDFLARE_ZONE_ID:?Set CLOUDFLARE_ZONE_ID in scripts/cloudflare/.env}"
+: "${CLOUDFLARE_NENTAF_ZONE_ID:?Set CLOUDFLARE_NENTAF_ZONE_ID to the nentaf.com zone ID in scripts/cloudflare/.env}"
 cloudflare_prepare_curl_config
 
 cleanup() {
@@ -129,7 +127,7 @@ raise SystemExit(0 if any(
 fetch_root_txt_records() {
   cloudflare_read_all_dns_records \
     "read root TXT records for MCP Registry ownership" \
-    "/zones/${CLOUDFLARE_ZONE_ID}/dns_records?type=TXT&name=${DOMAIN}&per_page=100"
+    "/zones/${CLOUDFLARE_NENTAF_ZONE_ID}/dns_records?type=TXT&name=${DOMAIN}&per_page=100"
 }
 
 classify_mcp_txt_records() {
@@ -322,7 +320,7 @@ fi
 ZONE_RESPONSE="$(cloudflare_api_request \
   "read MCP Registry credential zone" \
   "GET" \
-  "/zones/${CLOUDFLARE_ZONE_ID}" \
+  "/zones/${CLOUDFLARE_NENTAF_ZONE_ID}" \
   "")"
 ZONE_NAME="$(printf '%s' "$ZONE_RESPONSE" | python3 -c '
 import json
@@ -337,7 +335,7 @@ if response.get("success") is not True or not isinstance(name, str) or not name:
 print(name.rstrip(".").lower())
 ')"
 if [[ "$ZONE_NAME" != "$DOMAIN" ]]; then
-  echo "ERROR: CLOUDFLARE_ZONE_ID resolves to ${ZONE_NAME}; expected ${DOMAIN}." >&2
+  echo "ERROR: CLOUDFLARE_NENTAF_ZONE_ID resolves to ${ZONE_NAME}; expected ${DOMAIN}." >&2
   echo "ACTION: Correct scripts/cloudflare/.env before provisioning the Registry credential." >&2
   exit 1
 fi
@@ -490,9 +488,9 @@ CREATE_STATUS=0
 if cloudflare_api_request \
   "create MCP Registry ownership TXT record for ${DOMAIN}" \
   "POST" \
-  "/zones/${CLOUDFLARE_ZONE_ID}/dns_records" \
+  "/zones/${CLOUDFLARE_NENTAF_ZONE_ID}/dns_records" \
   "$TXT_PAYLOAD" \
-  "/zones/${CLOUDFLARE_ZONE_ID}/dns_records?type=TXT&name=${DOMAIN}&per_page=100" >/dev/null; then
+  "/zones/${CLOUDFLARE_NENTAF_ZONE_ID}/dns_records?type=TXT&name=${DOMAIN}&per_page=100" >/dev/null; then
   :
 else
   CREATE_STATUS=$?

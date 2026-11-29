@@ -70,13 +70,13 @@ const OPERATIONAL_SOURCE_SURFACE_SPECS = [
   {
     file: OPENAI_DOSSIER_PATH,
     label: "G01 Registry lookup version",
-    prefix: "| G01 | Exact MCP Registry version, `GET` | `https://registry.modelcontextprotocol.io/v0.1/servers/com.expense-budget-tracker%2Fexpense-budget-tracker/versions/",
+    prefix: "| G01 | Exact MCP Registry version, `GET` | `https://registry.modelcontextprotocol.io/v0.1/servers/com.nentaf%2Fnentaf/versions/",
     suffix: "` |",
   },
   {
     file: OPENAI_DOSSIER_PATH,
     label: "G02 expected Registry record version",
-    prefix: "| G02 | MCP Registry latest search, `GET` | `https://registry.modelcontextprotocol.io/v0.1/servers?search=com.expense-budget-tracker%2Fexpense-budget-tracker&version=latest` | Final `200`, `application/json`, no redirect. Before publication it must not contain this name/version; after publication it must contain the exact `",
+    prefix: "| G02 | MCP Registry latest search, `GET` | `https://registry.modelcontextprotocol.io/v0.1/servers?search=com.nentaf%2Fnentaf&version=latest` | Final `200`, `application/json`, no redirect. Before publication, the results exclude the exact manifest name/version pair. After publication, they contain the exact `",
     suffix: "` record",
   },
   {
@@ -94,7 +94,7 @@ const OPERATIONAL_SOURCE_SURFACE_SPECS = [
   {
     file: OPENAI_DOSSIER_PATH,
     label: "Evidence record Registry manifest version",
-    prefix: "| Registry manifest identity/version | `com.expense-budget-tracker/expense-budget-tracker` / `",
+    prefix: "| Registry manifest identity/version | `com.nentaf/nentaf` / `",
     suffix: "` |",
   },
 ];

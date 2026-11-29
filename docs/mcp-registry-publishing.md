@@ -1,14 +1,17 @@
 # Publishing to the MCP Registry
 
-This is the canonical operator guide for publishing the hosted Expense Budget
-Tracker MCP server to the official MCP Registry. The Registry manifest is the
-root [`server.json`](../server.json). Publication is intentionally manual and
+This is the canonical operator guide for publishing the hosted Nentaf MCP
+server to the official MCP Registry. The Registry manifest is the root
+[`server.json`](../server.json). Publication is intentionally manual and
 independent of the ordinary application deploy.
 
-The server uses the DNS-owned Registry name
-`com.expense-budget-tracker/expense-budget-tracker` and the hosted Streamable
-HTTP endpoint `https://mcp.expense-budget-tracker.com/mcp`. The DNS namespace is
-authenticated by an Ed25519 ownership proof at `expense-budget-tracker.com`.
+The server uses the DNS-owned Registry name `com.nentaf/nentaf` and the hosted
+Streamable HTTP endpoint `https://mcp.nentaf.com/mcp`. The DNS namespace is
+authenticated by an Ed25519 ownership proof at `nentaf.com`.
+
+Keep `https://mcp.expense-budget-tracker.com/mcp` available to clients using the
+legacy Registry entry. Retain the legacy DNS proof and the `MCP_PRIVATE_KEY`
+Actions secret. [Legacy Registry record for `com.expense-budget-tracker/expense-budget-tracker` 1.7.0](https://registry.modelcontextprotocol.io/v0.1/servers/com.expense-budget-tracker%2Fexpense-budget-tracker/versions/1.7.0)
 
 The MCP Registry is preview software. Recheck the official
 [authentication](https://modelcontextprotocol.io/registry/authentication),
@@ -24,7 +27,7 @@ server and does not package or deploy application code. The manifest includes:
 - the domain-owned Registry name and shared product version;
 - the public GitHub repository and stable repository identifier;
 - the hosted Streamable HTTP MCP endpoint;
-- first-party website, [MCP connector guide](https://expense-budget-tracker.com/docs/mcp-connector/),
+- first-party website, [MCP connector guide](https://nentaf.com/docs/mcp-connector/),
   API documentation, support, privacy, and terms links;
 - SVG and PNG icons; and
 - publisher metadata describing categories, authentication, and the five tools.
@@ -38,7 +41,7 @@ expanding the manifest indefinitely.
 The required `PR Quality Gate` runs the shared version-alignment checker on
 every pull request. When `server.json` or either Registry workflow changes, the
 same required job also downloads the pinned 2025-12-11 schema and validates the
-manifest. These checks do not use `MCP_PRIVATE_KEY` and cannot publish.
+manifest. These checks do not use `NENTAF_MCP_PRIVATE_KEY` and cannot publish.
 
 Do not create a separate version checker or Registry validation workflow. Keep
 the shared version in `server.json` aligned by following
@@ -55,13 +58,14 @@ The setup operator needs:
 - repository-admin access through an authenticated GitHub CLI session;
 - `curl`, `dig`, `gh`, `openssl`, `python3`, and `base64`;
 - `scripts/cloudflare/.env` with `CLOUDFLARE_API_TOKEN` and
-  `CLOUDFLARE_ZONE_ID`; and
-- a Cloudflare token that can read the zone and create DNS records for
-  `expense-budget-tracker.com`.
+  `CLOUDFLARE_NENTAF_ZONE_ID` set to the Zone ID from the `nentaf.com` domain
+  overview in Cloudflare; and
+- a Cloudflare token that can read the `nentaf.com` zone and create DNS records
+  there.
 
 The setup script verifies that the current checkout resolves to
 `kirill-markin/expense-budget-tracker` and that the configured Cloudflare zone
-is exactly `expense-budget-tracker.com` before it writes anything.
+is exactly `nentaf.com` before it writes anything.
 
 ## One-time credential setup
 
@@ -73,13 +77,13 @@ bash scripts/cloudflare/setup-mcp-registry-credential.sh
 
 The script reads the existing gitignored Cloudflare credentials, inspects all
 root TXT records and the GitHub secret list, and changes state only when both the
-MCP ownership proof and `MCP_PRIVATE_KEY` are absent. It then:
+MCP ownership proof and `NENTAF_MCP_PRIVATE_KEY` are absent. It then:
 
 1. generates one Ed25519 keypair in a restricted temporary directory;
 2. adds one root TXT record in the form
    `v=MCPv1; k=ed25519; p=<PUBLIC_KEY>` without replacing unrelated TXT records;
 3. re-reads Cloudflare state and stores the 64-character private key as the
-   `MCP_PRIVATE_KEY` GitHub Actions secret;
+   `NENTAF_MCP_PRIVATE_KEY` GitHub Actions secret;
 4. verifies the exact proof through Cloudflare and Google public DNS resolvers;
    and
 5. removes local key material without printing the private key.
@@ -124,7 +128,7 @@ if not isinstance(version, str) or semver_pattern.fullmatch(version) is None:
 print(quote(version, safe=""))
 PY
 )" && curl -i \
-  "https://registry.modelcontextprotocol.io/v0.1/servers/com.expense-budget-tracker%2Fexpense-budget-tracker/versions/${encoded_server_version}"
+  "https://registry.modelcontextprotocol.io/v0.1/servers/com.nentaf%2Fnentaf/versions/${encoded_server_version}"
 ```
 
 HTTP 404 is the publishable state. HTTP 200 means the immutable version already
@@ -158,8 +162,8 @@ workflow downloads the official Linux ARM64 archive from the
 [release pinned in the publication workflow](../.github/workflows/mcp-registry-publish.yml)
 and verifies its independently pinned SHA-256 digest before extraction or
 execution. A publisher upgrade requires a reviewed tag and independently
-verified digest. The workflow exposes `MCP_PRIVATE_KEY` only to the verified
-publisher's DNS login step.
+verified digest. The workflow exposes `NENTAF_MCP_PRIVATE_KEY` only to the
+verified publisher's DNS login step.
 
 The publish command has a five-minute execution deadline. The workflow sends
 `TERM` at the deadline and `KILL` ten seconds later if the process has not
@@ -193,14 +197,14 @@ Read the exact published record:
 ```sh
 server_version="$(jq -r '.version' server.json)"
 curl -fsS \
-  "https://registry.modelcontextprotocol.io/v0.1/servers/com.expense-budget-tracker%2Fexpense-budget-tracker/versions/${server_version}"
+  "https://registry.modelcontextprotocol.io/v0.1/servers/com.nentaf%2Fnentaf/versions/${server_version}"
 ```
 
 Also check the Registry's latest search result:
 
 ```sh
 curl -fsS \
-  'https://registry.modelcontextprotocol.io/v0.1/servers?search=com.expense-budget-tracker%2Fexpense-budget-tracker&version=latest'
+  'https://registry.modelcontextprotocol.io/v0.1/servers?search=com.nentaf%2Fnentaf&version=latest'
 ```
 
 Confirm the returned name, version, remote URL, repository identity, website,
@@ -240,22 +244,23 @@ Application deployment does not publish Registry metadata automatically.
 
 ## Credential recovery and rotation
 
-The GitHub secret value cannot be read back. The setup script therefore refuses
-to guess whether a one-sided state matches and never rotates credentials
-silently.
+These steps apply to the `nentaf.com` proof and its dedicated Actions secret.
+The GitHub secret value cannot be read back. The setup script requires a
+complete credential pair before reusing an existing proof.
 
 - TXT proof present, secret missing: restore the original matching private key
-  as `MCP_PRIVATE_KEY`. If it is unavailable, remove only that MCP ownership TXT
-  record, verify its public disappearance, and rerun the setup script.
+  as `NENTAF_MCP_PRIVATE_KEY`. If it is unavailable, remove only that MCP
+  ownership TXT record, verify its public disappearance, and rerun the setup
+  script.
 - Secret present, TXT proof missing: restore the matching public proof if the
-  private key is recoverable. Otherwise delete `MCP_PRIVATE_KEY` and rerun after
-  confirming that no MCP ownership TXT record remains.
+  private key is recoverable. Otherwise delete `NENTAF_MCP_PRIVATE_KEY` and
+  rerun after confirming that no MCP ownership TXT record remains.
 - Multiple or malformed MCP proofs: determine which key is intended, then
   remove only the duplicate or malformed records beginning with `v=MCPv1;`.
   Preserve SPF, DKIM, site-verification, and every other unrelated TXT record.
-- Ambiguous GitHub secret update: inspect whether `MCP_PRIVATE_KEY` exists. For
-  a clean rotation, delete both the secret and only its matching MCP ownership
-  TXT proof before rerunning.
+- Ambiguous GitHub secret update: inspect whether `NENTAF_MCP_PRIVATE_KEY`
+  exists. For a clean rotation, delete both the secret and only its matching
+  MCP ownership TXT proof before rerunning.
 
 Credential deletion and DNS changes are deliberate operator actions. Perform
 them only with explicit approval and never as part of ordinary deployment or

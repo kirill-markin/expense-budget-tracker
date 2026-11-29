@@ -328,12 +328,12 @@ jobs:
 
       - name: Authenticate to MCP Registry with DNS
         env:
-          MCP_PRIVATE_KEY: ${{ secrets.MCP_PRIVATE_KEY }}
+          NENTAF_MCP_PRIVATE_KEY: ${{ secrets.NENTAF_MCP_PRIVATE_KEY }}
           MCP_PUBLISHER: ${{ steps.publisher.outputs.path }}
         run: |
           set -euo pipefail
-          if [ -z "${MCP_PRIVATE_KEY}" ]; then
-            echo "::error::MCP_PRIVATE_KEY is not configured. Run scripts/cloudflare/setup-mcp-registry-credential.sh as documented in docs/mcp-registry-publishing.md before dispatching this workflow."
+          if [ -z "${NENTAF_MCP_PRIVATE_KEY}" ]; then
+            echo "::error::NENTAF_MCP_PRIVATE_KEY is not configured. Run scripts/cloudflare/setup-mcp-registry-credential.sh as documented in docs/mcp-registry-publishing.md before dispatching this workflow."
             exit 1
           fi
           login_timeout_seconds=60
@@ -343,8 +343,8 @@ jobs:
             --kill-after="${PREPUBLICATION_KILL_AFTER_SECONDS}s" \
             "${login_timeout_seconds}s" \
             "${MCP_PUBLISHER}" login dns \
-            --domain expense-budget-tracker.com \
-            --private-key "${MCP_PRIVATE_KEY}"
+            --domain nentaf.com \
+            --private-key "${NENTAF_MCP_PRIVATE_KEY}"
           login_exit=$?
           set -e
           if [ "${login_exit}" -eq 124 ] || [ "${login_exit}" -eq 137 ]; then
