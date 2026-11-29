@@ -18,18 +18,18 @@ export const handler = async (_event, context) => {
       await entry.runSandboxSmoke(context);
       break;
     case "signup": {
-      const result = await entry.handler({ request: { userAttributes: { email: "probe@example.com" } }, response: {} });
+      const result = await entry.handler({ request: { userAttributes: { email: "probe@example.com" } }, response: {} }, context);
       assert.equal(result.response.autoConfirmUser, true);
       assert.equal(result.response.autoVerifyEmail, true);
       break;
     }
     case "authorizer": {
-      const result = await entry.handler({ authorizationToken: "", methodArn: "arn:aws:execute-api:eu-central-1:123456789012:probe/v1/GET/" });
+      const result = await entry.handler({ authorizationToken: "", methodArn: "arn:aws:execute-api:eu-central-1:123456789012:probe/v1/GET/" }, context);
       assert.equal(result.policyDocument.Statement[0].Effect, "Deny");
       break;
     }
     case "api": {
-      const result = await entry.handler({ httpMethod: "GET", path: "/v1/", headers: {}, requestContext: {} });
+      const result = await entry.handler({ httpMethod: "GET", path: "/v1/", headers: {}, requestContext: {} }, context);
       assert.equal(result.statusCode, 200);
       assert.ok(JSON.parse(result.body));
       break;
@@ -41,14 +41,14 @@ export const handler = async (_event, context) => {
         routeKey: "GET /.well-known/oauth-protected-resource/mcp",
         headers: { host: domainName }, isBase64Encoded: false,
         requestContext: { domainName, http: { method: "GET", path: "/.well-known/oauth-protected-resource/mcp" } },
-      });
+      }, context);
       assert.equal(result.statusCode, 200);
       assert.equal(JSON.parse(result.body).resource, process.env.OAUTH_RESOURCE);
       break;
     }
     case "admin-reader":
       // Validation runs before any database access, so this probe reads nothing.
-      await assert.rejects(entry.handler({ action: "probe" }), /Invalid admin-reader event/u);
+      await assert.rejects(entry.handler({ action: "probe" }, context), /Invalid admin-reader event/u);
       break;
     case "fx":
     case "email":

@@ -25,8 +25,7 @@ WORKDIR /workspace
 
 COPY --from=deps /workspace/node_modules ./node_modules
 COPY . .
-RUN npm run build:shared
-RUN cd apps/auth && ../../node_modules/.bin/tsc -p tsconfig.json
+RUN npm run build --workspace expense-tracker-auth
 
 FROM npm AS prod-deps
 

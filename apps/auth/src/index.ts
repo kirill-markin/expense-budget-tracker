@@ -10,10 +10,11 @@
 import { serve } from "@hono/node-server";
 import { createDefaultAuthApp } from "./server/app.js";
 import { validateAuthEnvironment } from "./server/config.js";
+import { initAuthSentry } from "./server/sentry.js";
 
 validateAuthEnvironment();
 
-const app = createDefaultAuthApp();
+const app = createDefaultAuthApp(await initAuthSentry());
 
 const port = parseInt(process.env.PORT ?? "8081", 10);
 
