@@ -4,4 +4,4 @@ import { initNextBrowserSentry } from "./sentryBrowser";
 import { readBrowserSentryConfig } from "./sentryBrowserConfig";
 
 const config = readBrowserSentryConfig();
-if (config) initNextBrowserSentry(config, window.location.origin, makeFetchTransport);
+if (config) initNextBrowserSentry(config, window, makeFetchTransport);

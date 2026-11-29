@@ -1,6 +1,8 @@
 import {
   annotateSentryExceptionCodes,
   createSentryErrorTransport,
+  getSentryPageRoute,
+  isSentryUserId,
   type SentryArtifact,
   type SentryArtifactInventory,
   type SentryConfig,
@@ -9,8 +11,11 @@ import {
 import { getFilenameToDebugIdMap } from "@sentry/core";
 import * as Sentry from "@sentry/nextjs";
 
+import { SENTRY_SESSION_PATH, SENTRY_SESSION_USER_ID_HEADER } from "./sentrySession";
+
 export { captureLoggedError, captureLoggedWarning } from "@expense-budget-tracker/sentry-policy";
 
+const SESSION_VERIFICATION_TIMEOUT_MS = 500;
 const CHUNK_PATH = /^\/_next\/static\/chunks\/(?:[a-z0-9_.@~()[\]$-]+\/)*[a-z0-9_.@~()[\]$-]+\.js$/iu;
 const DEBUG_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 
@@ -44,12 +49,43 @@ function isNextServerError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "digest" in error && typeof error.digest === "string";
 }
 
+function getBrowserPageRoute(pathname: string): ReturnType<typeof getSentryPageRoute> {
+  const route = /^\/share\/monthly\/[^/]+$/u.test(pathname) ? "/share/monthly/[token]" : pathname;
+  return getSentryPageRoute(route);
+}
+
+async function confirmBrowserSession(browser: Pick<Window, "fetch" | "location">, userId: string): Promise<boolean> {
+  const controller = new AbortController();
+  const deadline = performance.now() + SESSION_VERIFICATION_TIMEOUT_MS;
+  const timeout = setTimeout(() => controller.abort(), SESSION_VERIFICATION_TIMEOUT_MS);
+
+  try {
+    const response = await browser.fetch(new URL(SENTRY_SESSION_PATH, browser.location.origin), {
+      method: "HEAD",
+      mode: "same-origin",
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+      signal: controller.signal,
+    });
+    return performance.now() < deadline && !controller.signal.aborted && !response.redirected
+      && response.status === 204 && response.headers.get(SENTRY_SESSION_USER_ID_HEADER) === userId;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export function initNextBrowserSentry(
   config: SentryConfig,
-  origin: string,
+  browser: Pick<Window, "document" | "fetch" | "location">,
   transport: typeof Sentry.makeFetchTransport,
 ): void {
-  const policy: SentryEventPolicyOptions = { service: "web", metadata: config, artifacts: nextBrowserArtifacts(origin) };
+  const policy: SentryEventPolicyOptions = {
+    service: "web", metadata: config, artifacts: nextBrowserArtifacts(browser.location.origin),
+  };
 
   Sentry.init({
     ...config,
@@ -74,9 +110,32 @@ export function initNextBrowserSentry(
     replaysSessionSampleRate: 0,
     replaysOnErrorSampleRate: 0,
     maxBreadcrumbs: 0,
-    beforeSend: (event, hint) => isNextServerError(hint.originalException)
-      ? null
-      : annotateSentryExceptionCodes(event, hint.originalException),
+    beforeSend: (event, hint) => {
+      if (isNextServerError(hint.originalException)) return null;
+
+      const anonymousEvent = {
+        ...annotateSentryExceptionCodes(event, hint.originalException),
+        user: undefined,
+        transaction: undefined,
+      };
+      const { document } = browser;
+      const root = document.documentElement;
+      if (root === null || root.inert) return anonymousEvent;
+
+      const transaction = getBrowserPageRoute(browser.location.pathname);
+      const userId = root.dataset.sentryUserId;
+      if (!isSentryUserId(userId)) return { ...anonymousEvent, transaction };
+
+      return confirmBrowserSession(browser, userId).then((confirmed) => {
+        // Tracker history can make a document inert while the request is in flight.
+        if (browser.document !== document || document.documentElement !== root || root.inert) return anonymousEvent;
+        return {
+          ...anonymousEvent,
+          user: confirmed && root.dataset.sentryUserId === userId ? { id: userId } : undefined,
+          transaction,
+        };
+      });
+    },
     transport: createSentryErrorTransport(transport, policy),
   });
 }

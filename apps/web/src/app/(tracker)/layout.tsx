@@ -1,3 +1,4 @@
+import { isSentryUserId } from "@expense-budget-tracker/sentry-policy";
 import { headers } from "next/headers";
 import { redirect, unstable_rethrow } from "next/navigation";
 
@@ -68,6 +69,10 @@ export default async function RootLayout(props: Readonly<{ children: React.React
   // workspace must be resolved against it. AUTH_MODE=none has a single fixed one.
   const authMode = process.env.AUTH_MODE;
   const authEnabled = authMode !== "none";
+  const sentryUserId = process.env.NEXT_PUBLIC_SENTRY_DSN
+    && (authMode === "cognito" || authMode === "proxy_jwt") && isSentryUserId(currentUserId)
+    ? currentUserId
+    : undefined;
   // Demo mode serves shared sample data and AUTH_MODE=none has no real account,
   // so neither names an address worth showing.
   const accountEmail = authEnabled && !demo ? readAccountEmail(headersList) : "";
@@ -145,6 +150,7 @@ export default async function RootLayout(props: Readonly<{ children: React.React
       lang={LOCALE_REGISTRY[locale].tag}
       dir={LOCALE_REGISTRY[locale].direction}
       data-lowercase={String(lowercase)}
+      data-sentry-user-id={sentryUserId}
       data-theme={theme === "system" ? undefined : theme}
       suppressHydrationWarning
     >
