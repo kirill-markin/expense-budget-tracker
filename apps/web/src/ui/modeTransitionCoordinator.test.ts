@@ -254,3 +254,29 @@ test("recovery signals join an active transition without double settlement", asy
   assert.equal(settlementCount, 1);
   assert.equal(commitCount, 1);
 });
+
+test("losing Filtered availability cancels active and retryable Filtered transitions", async (): Promise<void> => {
+  const request: ModeTransitionRequest = { target: "filtered", source: "automatic" };
+  const settlement = createDeferred<boolean>();
+  let attempt = 0;
+  const modes = createModeTransitionCoordinator({
+    settleEditors: (): Promise<boolean> => attempt++ === 0 ? settlement.promise : Promise.resolve(false),
+    commitTransition: (): void => {
+      assert.fail("Canceled Filtered transition committed");
+    },
+    handleSettlementFailure: (): void => {},
+    handleSettlementError: (_request, error): void => {
+      throw error;
+    },
+  });
+
+  const inFlight = modes.requestTransition(request);
+  modes.cancelPendingTransition("filtered");
+  settlement.resolve(true);
+  assert.equal(await inFlight, false);
+  assert.equal(modes.retryPendingTransition(), null);
+
+  assert.equal(await modes.requestTransition(request), false);
+  modes.cancelPendingTransition("filtered");
+  assert.equal(modes.retryPendingTransition(), null);
+});

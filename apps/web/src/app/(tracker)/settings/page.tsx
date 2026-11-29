@@ -12,13 +12,11 @@ import { isDemoMode } from "@/lib/demoMode";
 import { DEFAULT_USER_SETTINGS, type SupportedLocale } from "@/lib/locale";
 import { getDemoLocalePreference, getLocaleCookie } from "@/lib/localeCookie";
 import { t } from "@/i18n/serverT";
-import { getDemoCategories } from "@/server/demo/data";
-import { getFilteredCategories } from "@/server/filteredCategories";
+import { getFilteredModeCategories, getFilteredModeSettings } from "@/server/filteredModeSettings";
 import { getAvailableCurrencies } from "@/server/getAvailableCurrencies";
 import { getConfiguredAuthMode } from "@/server/authMode";
 import { getReportCurrency } from "@/server/reportCurrency";
 import { extractUserEmailFromHeaders, extractUserIdFromHeaders, extractWorkspaceIdFromHeaders } from "@/server/userId";
-import { getCategories } from "@/server/transactions/getTransactions";
 import { getUserSettings } from "@/server/userSettings";
 import { queryAs } from "@/server/db";
 import { listAgentConnections } from "@/server/agent/connections";
@@ -31,6 +29,9 @@ import { UserSettingsForm } from "@/ui/settings/UserSettingsForm";
 import { WorkspaceSettings } from "@/ui/settings/WorkspaceSettings";
 import { LoadingIndicator } from "@/ui/LoadingIndicator";
 import settingsStyles from "@/ui/settings/SettingsForm.module.css";
+
+import { loadTrackerFilteredModeSettings } from "../trackerFilteredModeSettings";
+import { WorkspaceLoadError } from "../WorkspaceLoadError";
 
 export const dynamic = "force-dynamic";
 
@@ -108,22 +109,16 @@ async function SettingsData() {
 }
 
 async function FilteredCategoriesData() {
-  const demo = await isDemoMode();
-
-  if (demo) {
-    return <FilteredCategorySettings filteredCategories={null} allCategories={getDemoCategories()} />;
-  }
-
   const headersList = await headers();
   const userId = extractUserIdFromHeaders(headersList);
   const workspaceId = extractWorkspaceIdFromHeaders(headersList);
 
-  const [filteredCategories, allCategories] = await Promise.all([
-    getFilteredCategories(userId, workspaceId),
-    getCategories(userId, workspaceId),
+  const [filteredModeSettings, allCategories] = await Promise.all([
+    getFilteredModeSettings(userId, workspaceId),
+    getFilteredModeCategories(userId, workspaceId),
   ]);
 
-  return <FilteredCategorySettings filteredCategories={filteredCategories} allCategories={allCategories} />;
+  return <FilteredCategorySettings key={workspaceId} workspaceId={workspaceId} {...filteredModeSettings} allCategories={allCategories} />;
 }
 
 async function AgentConnectionsData() {
@@ -151,6 +146,8 @@ async function AgentConnectionsData() {
 export default async function SettingsPage({
   searchParams,
 }: Readonly<{ searchParams: Promise<{ [ACCOUNT_DELETION_QUERY_PARAM]?: string | string[] }> }>) {
+  if (await loadTrackerFilteredModeSettings() === null) return <WorkspaceLoadError />;
+
   const headersList = await headers();
   const demo = await isDemoMode();
   const params = await searchParams;
@@ -187,12 +184,14 @@ export default async function SettingsPage({
         </Suspense>
       </section>
 
-      <section className="panel">
-        <h1 className="title">{t(locale, "settings.filteredCategories")}</h1>
-        <Suspense fallback={<LoadingIndicator />}>
-          <FilteredCategoriesData />
-        </Suspense>
-      </section>
+      {!demo && (
+        <section className="panel" data-testid="filtered-mode-settings">
+          <h1 className="title">{t(locale, "settings.filteredMode")}</h1>
+          <Suspense fallback={<LoadingIndicator />}>
+            <FilteredCategoriesData />
+          </Suspense>
+        </section>
+      )}
 
       <section className={cn("panel", settingsStyles.dangerPanel)}>
         <p className={settingsStyles.dangerKicker}>{t(locale, "publicShare.dangerZone")}</p>

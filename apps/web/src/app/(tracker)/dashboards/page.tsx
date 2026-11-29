@@ -16,6 +16,9 @@ import { getDemoBudgetGrid } from "@/server/demo/data";
 import { BudgetStreamDashboard } from "@/ui/charts/BudgetStreamDashboard";
 import { LoadingIndicator } from "@/ui/LoadingIndicator";
 
+import { loadTrackerFilteredModeSettings } from "../trackerFilteredModeSettings";
+import { WorkspaceLoadError } from "../WorkspaceLoadError";
+
 export const dynamic = "force-dynamic";
 
 const INITIAL_PAST_MONTHS = 12;
@@ -75,6 +78,8 @@ async function BudgetStreamData() {
 }
 
 export default async function DashboardPage() {
+  if (await loadTrackerFilteredModeSettings() === null) return <WorkspaceLoadError />;
+
   const demo = await isDemoMode();
   let locale = DEFAULT_USER_SETTINGS.locale;
   if (demo) {

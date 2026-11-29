@@ -24,6 +24,9 @@ import {
 } from "@/ui/tables/budget/budgetTableLogic";
 import { LoadingIndicator } from "@/ui/LoadingIndicator";
 
+import { loadTrackerFilteredModeSettings } from "../trackerFilteredModeSettings";
+import { WorkspaceLoadError } from "../WorkspaceLoadError";
+
 export const dynamic = "force-dynamic";
 
 const INITIAL_PAST_MONTHS = 6;
@@ -149,6 +152,8 @@ async function BudgetData({ plansMode }: Readonly<{ plansMode: BudgetPlansMode }
 }
 
 export default async function BudgetDashboardPage({ searchParams }: BudgetDashboardPageProps) {
+  if (await loadTrackerFilteredModeSettings() === null) return <WorkspaceLoadError />;
+
   const demo = await isDemoMode();
   const plansMode = await readBudgetPlansMode(await searchParams);
   let locale = DEFAULT_USER_SETTINGS.locale;

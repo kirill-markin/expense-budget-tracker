@@ -941,19 +941,7 @@ test("keeps cross-year totals and Demo adjustment state coherent across reloads 
   ).toHaveValue("Cross-year persisted");
   await page.keyboard.press("Escape");
 
-  const filteredModeReload = await captureModeReload(page);
-  await page.getByTestId("mode-filtered").click();
-  await filteredModeReload.started;
-  await expect(page.getByTestId("mode-transition-complete")).toHaveCount(1);
-  expect(await getCookieValue(
-    page,
-    baseURL,
-    "demo_budget_adjustments",
-  )).toBe(sessionCookieBeforeTransitions);
-
-  await page.unroute("**/budget");
-  await setDemoCookies(page, baseURL, "en");
-  await gotoBudgetAndWaitForGrid(page);
+  await expect(page.getByTestId("mode-filtered")).toHaveCount(0);
   await page.getByTestId(`budget-plan-open-${currentEditorId}`).click();
   await expect(
     page.getByTestId(`budget-adjustment-row-${deletedSeedId}`),
@@ -1440,21 +1428,21 @@ test("keeps invalid Base visible until a retried mode transition settles once", 
   const popover = page.getByTestId(`budget-plan-popover-${editorId}`);
   const baseInput = page.getByTestId(`budget-plan-base-input-${editorId}`);
   const baseError = page.getByTestId(`budget-plan-base-error-${editorId}`);
-  const filteredMode = page.getByTestId("mode-filtered");
+  const allMode = page.getByTestId("mode-all");
   const demoMode = page.getByTestId("mode-demo");
   const modeReload = await captureModeReload(page);
 
   await page.getByTestId(`budget-plan-open-${editorId}`).click();
   const originalBase = Number(await baseInput.inputValue());
   await baseInput.fill("invalid");
-  await filteredMode.click();
+  await allMode.click();
 
   await expect(popover).toBeVisible();
   await expect(baseInput).toBeFocused();
   await expect(baseInput).toHaveAttribute("aria-invalid", "true");
   await expect(baseError).toBeVisible();
   await expect(demoMode).toHaveAttribute("aria-pressed", "true");
-  await expect(filteredMode).toHaveAttribute("aria-pressed", "false");
+  await expect(allMode).toHaveAttribute("aria-pressed", "false");
   expect(modeReload.getRequestCount()).toBe(0);
   expect((await page.context().cookies(baseURL)).some(
     (cookie): boolean => cookie.name === "demo" && cookie.value === "true",
@@ -1468,7 +1456,7 @@ test("keeps invalid Base visible until a retried mode transition settles once", 
   expect(modeReload.getRequestCount()).toBe(1);
   expect(await page.evaluate((): string | null => (
     localStorage.getItem("expense-tracker-visibility-mode")
-  ))).toBe("filtered");
+  ))).toBe("all");
   expect((await page.context().cookies(baseURL)).some(
     (cookie): boolean => cookie.name === "demo",
   )).toBe(false);

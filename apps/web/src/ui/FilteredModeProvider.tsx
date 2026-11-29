@@ -1,12 +1,14 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 
 import type { AutoFilterDelayMinutes } from "@/lib/locale";
 import { parseLocaleHint, reloadWithoutLocaleHint } from "@/lib/localeHint";
+import type { FilteredModeSettings } from "@/server/filteredModeSettings";
 import {
   getAutoFilterDelayMs,
   parseStoredLastActiveAt,
+  parseStoredVisibilityMode,
   resolveAutoFilterSettlementFailureTimerDecision,
   resolveManualModeTimerDecision,
   resolvePolicyChangeTimerDecision,
@@ -24,16 +26,14 @@ import { useTableEditorTransition } from "@/ui/tables/shared/TableEditorActivati
 
 type FilteredModeContextValue = Readonly<{
   isDemoMode: boolean;
+  filteredModeAvailable: boolean;
   visibilityMode: VisibilityMode;
   autoFilterDelayMinutes: AutoFilterDelayMinutes;
   modeTransitionPending: boolean;
   requestModeTransition: (mode: ApplicationMode) => Promise<boolean>;
   resumePendingModeTransition: () => Promise<boolean> | null;
   updateAutoFilterDelayMinutes: (autoFilterDelayMinutes: AutoFilterDelayMinutes) => void;
-  allowedCategories: ReadonlySet<string>;
   effectiveAllowlist: ReadonlySet<string> | null;
-  allCategories: ReadonlyArray<string>;
-  categoriesLoading: boolean;
 }>;
 
 const STORAGE_MODE_KEY = "expense-tracker-visibility-mode";
@@ -44,20 +44,28 @@ const FilteredModeContext = createContext<FilteredModeContextValue | null>(null)
 type ProviderProps = Readonly<{
   isDemoMode: boolean;
   autoFilterDelayMinutes: AutoFilterDelayMinutes;
+  filteredModeSettings: FilteredModeSettings;
   children: ReactNode;
 }>;
 
 export const FilteredModeProvider = (props: ProviderProps): ReactElement => {
-  const { isDemoMode, autoFilterDelayMinutes: initialAutoFilterDelayMinutes, children } = props;
+  const { isDemoMode, autoFilterDelayMinutes: initialAutoFilterDelayMinutes, filteredModeSettings, children } = props;
   const { requestEditorTransition } = useTableEditorTransition();
 
-  const initialVisibilityMode: VisibilityMode = isDemoMode ? "all" : "filtered";
-  const [visibilityMode, setVisibilityModeState] = useState<VisibilityMode>(initialVisibilityMode);
+  const { filteredModeEnabled, filteredCategories } = filteredModeSettings;
+  const allowedCategories = useMemo(() => new Set(filteredCategories), [filteredCategories]);
+  const filteredModeAvailable = !isDemoMode && filteredModeEnabled && allowedCategories.size > 0;
+  const initialVisibilityMode: VisibilityMode = filteredModeAvailable ? "filtered" : "all";
+  const [preferredVisibilityMode, setPreferredVisibilityMode] = useState<VisibilityMode>(initialVisibilityMode);
+  const visibilityMode = filteredModeAvailable ? preferredVisibilityMode : "all";
   const [autoFilterDelayMinutes, setAutoFilterDelayMinutesState] = useState<AutoFilterDelayMinutes>(
     initialAutoFilterDelayMinutes,
   );
   const [modeTransitionPending, setModeTransitionPending] = useState<boolean>(false);
-  const visibilityModeRef = useRef<VisibilityMode>(initialVisibilityMode);
+  const hasRestoredModeRef = useRef<boolean>(false);
+  const isDemoModeRef = useRef<boolean>(isDemoMode);
+  const filteredModeAvailableRef = useRef<boolean>(filteredModeAvailable);
+  const preferredVisibilityModeRef = useRef<VisibilityMode>(initialVisibilityMode);
   const autoFilterDelayMinutesRef = useRef<AutoFilterDelayMinutes>(initialAutoFilterDelayMinutes);
   const inactivityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const timerGenerationRef = useRef<number>(0);
@@ -67,14 +75,10 @@ export const FilteredModeProvider = (props: ProviderProps): ReactElement => {
     new Error("Mode transition coordinator is not initialized"),
   ));
 
-  const setVisibilityModeAndRef = useCallback((mode: VisibilityMode): void => {
-    visibilityModeRef.current = mode;
-    setVisibilityModeState(mode);
+  const setPreferredModeAndRef = useCallback((mode: VisibilityMode): void => {
+    preferredVisibilityModeRef.current = mode;
+    setPreferredVisibilityMode(mode);
   }, []);
-
-  const [allowedCategories, setAllowedCategories] = useState<ReadonlySet<string>>(new Set());
-  const [allCategories, setAllCategories] = useState<ReadonlyArray<string>>([]);
-  const [categoriesLoading, setCategoriesLoading] = useState<boolean>(true);
 
   const clearInactivityTimer = useCallback((): void => {
     if (inactivityTimerRef.current !== null) {
@@ -96,7 +100,7 @@ export const FilteredModeProvider = (props: ProviderProps): ReactElement => {
       inactivityTimerRef.current = null;
       const decision = resolveVisibleTimerDecision({
         autoFilterDelayMinutes: autoFilterDelayMinutesRef.current,
-        visibilityMode: visibilityModeRef.current,
+        visibilityMode: preferredVisibilityModeRef.current,
         lastActiveAt: parseStoredLastActiveAt(localStorage.getItem(STORAGE_LAST_ACTIVE_KEY)),
         nowMs: Date.now(),
       });
@@ -116,7 +120,7 @@ export const FilteredModeProvider = (props: ProviderProps): ReactElement => {
   }, [clearInactivityTimer]);
 
   const applyTimerDecision = useCallback((decision: TimerDecision): void => {
-    if (decision.kind === "cancel") {
+    if (!filteredModeAvailableRef.current || decision.kind === "cancel") {
       clearInactivityTimer();
       return;
     }
@@ -133,18 +137,36 @@ export const FilteredModeProvider = (props: ProviderProps): ReactElement => {
     armInactivityTimer(decision.delayMs);
   }, [armInactivityTimer, clearInactivityTimer]);
 
-  // Restore saved mode from validated localStorage after hydration.
   useEffect(() => {
-    if (isDemoMode) return;
+    if (isDemoMode) {
+      hasRestoredModeRef.current = false;
+      return;
+    }
 
     const nowMs = Date.now();
+    if (hasRestoredModeRef.current) {
+      applyTimerDecision(resolvePolicyChangeTimerDecision({
+        autoFilterDelayMinutes: autoFilterDelayMinutesRef.current,
+        visibilityMode: preferredVisibilityModeRef.current,
+        nowMs,
+      }));
+      return;
+    }
+
+    hasRestoredModeRef.current = true;
+    const storedMode = localStorage.getItem(STORAGE_MODE_KEY);
+    if (!filteredModeAvailable) {
+      setPreferredModeAndRef(parseStoredVisibilityMode(storedMode) ?? "all");
+      return;
+    }
+
     const restoredMode = resolveStoredVisibilityMode({
-      storedMode: localStorage.getItem(STORAGE_MODE_KEY),
+      storedMode,
       storedLastActiveAt: localStorage.getItem(STORAGE_LAST_ACTIVE_KEY),
       autoFilterDelayMinutes: autoFilterDelayMinutesRef.current,
       nowMs,
     });
-    setVisibilityModeAndRef(restoredMode);
+    setPreferredModeAndRef(restoredMode);
     localStorage.setItem(STORAGE_MODE_KEY, restoredMode);
 
     const decision = resolveVisibleTimerDecision({
@@ -154,32 +176,7 @@ export const FilteredModeProvider = (props: ProviderProps): ReactElement => {
       nowMs,
     });
     applyTimerDecision(decision);
-  }, [applyTimerDecision, isDemoMode, setVisibilityModeAndRef]);
-
-  useEffect(() => {
-    fetch("/api/categories")
-      .then((res) => {
-        if (!res.ok) throw new Error(`Categories API: ${res.status}`);
-        return res.json() as Promise<{ categories: ReadonlyArray<string> }>;
-      })
-      .then((data) => setAllCategories(data.categories))
-      .catch((err: unknown) => console.error("Failed to fetch categories:", err));
-  }, []);
-
-  useEffect(() => {
-    fetch("/api/workspace-settings")
-      .then((res) => {
-        if (!res.ok) throw new Error(`Workspace settings API: ${res.status}`);
-        return res.json() as Promise<{ filteredCategories: ReadonlyArray<string> | null }>;
-      })
-      .then((data) => {
-        if (data.filteredCategories !== null) {
-          setAllowedCategories(new Set(data.filteredCategories));
-        }
-      })
-      .catch((err: unknown) => console.error("Failed to fetch filtered categories:", err))
-      .finally(() => setCategoriesLoading(false));
-  }, []);
+  }, [applyTimerDecision, filteredModeAvailable, isDemoMode, setPreferredModeAndRef]);
 
   const commitVisibilityMode = useCallback((mode: VisibilityMode): void => {
     const decision = resolveManualModeTimerDecision({
@@ -187,10 +184,10 @@ export const FilteredModeProvider = (props: ProviderProps): ReactElement => {
       visibilityMode: mode,
       nowMs: Date.now(),
     });
-    setVisibilityModeAndRef(mode);
+    setPreferredModeAndRef(mode);
     localStorage.setItem(STORAGE_MODE_KEY, mode);
     applyTimerDecision(decision);
-  }, [applyTimerDecision, setVisibilityModeAndRef]);
+  }, [applyTimerDecision, setPreferredModeAndRef]);
 
   const commitModeTransition = useCallback((
     request: ModeTransitionRequest,
@@ -201,8 +198,9 @@ export const FilteredModeProvider = (props: ProviderProps): ReactElement => {
       return;
     }
 
-    if (isDemoMode) {
+    if (isDemoModeRef.current) {
       localStorage.setItem(STORAGE_MODE_KEY, request.target);
+      localStorage.setItem(STORAGE_LAST_ACTIVE_KEY, String(Date.now()));
       document.cookie = "demo=; path=/; max-age=0";
       const url = new URL(window.location.href);
       if (parseLocaleHint(url.searchParams) !== null) {
@@ -214,7 +212,7 @@ export const FilteredModeProvider = (props: ProviderProps): ReactElement => {
     }
 
     commitVisibilityMode(request.target);
-  }, [commitVisibilityMode, isDemoMode]);
+  }, [commitVisibilityMode]);
 
   const handleModeSettlementFailure = useCallback((
     request: ModeTransitionRequest,
@@ -222,7 +220,7 @@ export const FilteredModeProvider = (props: ProviderProps): ReactElement => {
     if (request.source !== "automatic") return;
     applyTimerDecision(resolveAutoFilterSettlementFailureTimerDecision({
       autoFilterDelayMinutes: autoFilterDelayMinutesRef.current,
-      visibilityMode: visibilityModeRef.current,
+      visibilityMode: preferredVisibilityModeRef.current,
       nowMs: Date.now(),
     }));
   }, [applyTimerDecision]);
@@ -252,9 +250,22 @@ export const FilteredModeProvider = (props: ProviderProps): ReactElement => {
       requestEditorTransition,
     ],
   );
+
+  useLayoutEffect(() => {
+    isDemoModeRef.current = isDemoMode;
+    filteredModeAvailableRef.current = filteredModeAvailable;
+    if (!filteredModeAvailable) {
+      clearInactivityTimer();
+      modeTransitionCoordinator.cancelPendingTransition("filtered");
+    }
+  }, [clearInactivityTimer, filteredModeAvailable, isDemoMode, modeTransitionCoordinator]);
+
   const requestTransition = useCallback((
     request: ModeTransitionRequest,
   ): Promise<boolean> => {
+    if (request.target === "filtered" && !filteredModeAvailableRef.current) {
+      return Promise.resolve(false);
+    }
     setModeTransitionPending(true);
     return modeTransitionCoordinator.requestTransition(request)
       .finally((): void => {
@@ -286,29 +297,21 @@ export const FilteredModeProvider = (props: ProviderProps): ReactElement => {
     setAutoFilterDelayMinutesState(nextAutoFilterDelayMinutes);
     autoFilterDelayMinutesRef.current = nextAutoFilterDelayMinutes;
 
-    if (isDemoMode) {
-      clearInactivityTimer();
-      return;
-    }
-
     const decision = resolvePolicyChangeTimerDecision({
       autoFilterDelayMinutes: nextAutoFilterDelayMinutes,
-      visibilityMode: visibilityModeRef.current,
+      visibilityMode: preferredVisibilityModeRef.current,
       nowMs: Date.now(),
     });
     applyTimerDecision(decision);
-  }, [applyTimerDecision, clearInactivityTimer, isDemoMode]);
+  }, [applyTimerDecision]);
 
   useEffect(() => {
-    if (isDemoMode) {
-      clearInactivityTimer();
-      return;
-    }
+    if (!filteredModeAvailable) return;
 
     const resetInactivityTimer = (): void => {
-      if (document.hidden) return;
+      if (document.hidden || !filteredModeAvailableRef.current) return;
       if (autoFilterDelayMinutesRef.current === null) return;
-      if (visibilityModeRef.current !== "all") return;
+      if (preferredVisibilityModeRef.current !== "all") return;
 
       const lastActiveAt = Date.now();
       localStorage.setItem(STORAGE_LAST_ACTIVE_KEY, String(lastActiveAt));
@@ -316,10 +319,10 @@ export const FilteredModeProvider = (props: ProviderProps): ReactElement => {
     };
 
     const handleVisibilityChange = (): void => {
-      if (autoFilterDelayMinutesRef.current === null) return;
+      if (autoFilterDelayMinutesRef.current === null || !filteredModeAvailableRef.current) return;
 
       if (document.hidden) {
-        if (visibilityModeRef.current === "all") {
+        if (preferredVisibilityModeRef.current === "all") {
           localStorage.setItem(STORAGE_LAST_ACTIVE_KEY, String(Date.now()));
         }
         clearInactivityTimer();
@@ -328,7 +331,7 @@ export const FilteredModeProvider = (props: ProviderProps): ReactElement => {
 
       const decision = resolveVisibleTimerDecision({
         autoFilterDelayMinutes: autoFilterDelayMinutesRef.current,
-        visibilityMode: visibilityModeRef.current,
+        visibilityMode: preferredVisibilityModeRef.current,
         lastActiveAt: parseStoredLastActiveAt(localStorage.getItem(STORAGE_LAST_ACTIVE_KEY)),
         nowMs: Date.now(),
       });
@@ -347,23 +350,21 @@ export const FilteredModeProvider = (props: ProviderProps): ReactElement => {
       ACTIVITY_EVENTS.forEach((evt) => document.removeEventListener(evt, resetInactivityTimer));
       clearInactivityTimer();
     };
-  }, [applyTimerDecision, armInactivityTimer, clearInactivityTimer, isDemoMode]);
+  }, [applyTimerDecision, armInactivityTimer, clearInactivityTimer, filteredModeAvailable]);
 
   const effectiveAllowlist: ReadonlySet<string> | null =
-    !isDemoMode && visibilityMode === "filtered" ? allowedCategories : null;
+    visibilityMode === "filtered" ? allowedCategories : null;
 
   const value: FilteredModeContextValue = {
     isDemoMode,
-    visibilityMode: isDemoMode ? "all" : visibilityMode,
+    filteredModeAvailable,
+    visibilityMode,
     autoFilterDelayMinutes,
     modeTransitionPending,
     requestModeTransition,
     resumePendingModeTransition,
     updateAutoFilterDelayMinutes,
-    allowedCategories,
     effectiveAllowlist,
-    allCategories,
-    categoriesLoading,
   };
 
   return (

@@ -15,6 +15,7 @@ import { THEME_PREFERENCES, type ThemePreference } from "@/lib/theme";
 import { INVALID_TIMEZONE_MESSAGE, parseTimezone } from "@/lib/timezone";
 import { createBadRequestError } from "@/server/api/errors";
 import { integerRangeSchema, parseWithSchema } from "@/server/api/validation";
+import type { FilteredCategoryChanges } from "@/server/filteredModeSettings";
 
 type ParsedUserSettingsBody = Readonly<{
   locale?: SupportedLocale;
@@ -33,7 +34,9 @@ type ParsedUserSettingsBody = Readonly<{
 
 type ParsedWorkspaceSettingsBody = Readonly<{
   reportingCurrency?: string;
+  filteredModeEnabled?: boolean;
   filteredCategories?: ReadonlyArray<string> | null;
+  filteredCategoryChanges?: FilteredCategoryChanges;
   firstDayOfWeek?: number;
   timezone?: string;
   hasReportingCurrency: boolean;
@@ -98,6 +101,19 @@ const filteredCategoriesSchema = z.unknown().superRefine((value, ctx) => {
   }
 }).transform((value): ReadonlyArray<string> | null => value as ReadonlyArray<string> | null);
 
+const filteredCategoryChangesSchema = z.object({
+  add: z.array(z.string()),
+  remove: z.array(z.string()),
+}).superRefine(({ add, remove }, ctx) => {
+  if (add.length === 0 && remove.length === 0) {
+    ctx.addIssue({ code: "custom", message: "filteredCategoryChanges must add or remove at least one category" });
+  }
+  const removed = new Set(remove);
+  if (add.some((category) => removed.has(category))) {
+    ctx.addIssue({ code: "custom", message: "filteredCategoryChanges cannot add and remove the same category" });
+  }
+});
+
 const timezoneSchema = z.unknown().superRefine((value, ctx) => {
   if (typeof value !== "string" || parseTimezone(value) === null) {
     ctx.addIssue({ code: "custom", message: INVALID_TIMEZONE_MESSAGE });
@@ -160,7 +176,9 @@ export const parseUserSettingsBody = (input: unknown): ParsedUserSettingsBody =>
 export const parseWorkspaceSettingsBody = (input: unknown): ParsedWorkspaceSettingsBody => {
   const parsed = parseWithSchema(input, z.object({
     reportingCurrency: reportingCurrencySchema.optional(),
+    filteredModeEnabled: z.boolean().optional(),
     filteredCategories: filteredCategoriesSchema.optional(),
+    filteredCategoryChanges: filteredCategoryChangesSchema.optional(),
     firstDayOfWeek: integerRangeSchema("firstDayOfWeek", 1, 7).optional(),
     timezone: timezoneSchema.optional(),
   }));
@@ -170,13 +188,19 @@ export const parseWorkspaceSettingsBody = (input: unknown): ParsedWorkspaceSetti
   const hasFirstDayOfWeek = parsed.firstDayOfWeek !== undefined;
   const hasTimezone = parsed.timezone !== undefined;
 
-  if (!hasReportingCurrency && !hasFilteredCategories && !hasFirstDayOfWeek && !hasTimezone) {
+  if (hasFilteredCategories && parsed.filteredCategoryChanges !== undefined) {
+    throw createBadRequestError("Provide either filteredCategories or filteredCategoryChanges");
+  }
+  if (!hasReportingCurrency && parsed.filteredModeEnabled === undefined && !hasFilteredCategories &&
+      parsed.filteredCategoryChanges === undefined && !hasFirstDayOfWeek && !hasTimezone) {
     throw createBadRequestError("No fields to update");
   }
 
   return {
     reportingCurrency: parsed.reportingCurrency,
+    filteredModeEnabled: parsed.filteredModeEnabled,
     filteredCategories: parsed.filteredCategories,
+    filteredCategoryChanges: parsed.filteredCategoryChanges,
     firstDayOfWeek: parsed.firstDayOfWeek,
     timezone: parsed.timezone,
     hasReportingCurrency,

@@ -1,117 +1,186 @@
 "use client";
 
-import { type ReactElement, useCallback, useState } from "react";
+import { useState, useTransition, type ReactElement } from "react";
+import { useRouter } from "next/navigation";
 import { useTranslation } from "react-i18next";
 
 import { fetchWithCsrf } from "@/lib/csrf";
 import { cn } from "@/lib/cn";
-
-import { useCategoryLabel } from "@/ui/hooks/useCategoryLabel";
+import type { FilteredCategoryChanges, FilteredModeSettings } from "@/server/filteredModeSettings";
 import controlStyles from "@/ui/Controls.module.css";
+import { useCategoryLabel } from "@/ui/hooks/useCategoryLabel";
+
 import settingsStyles from "./SettingsForm.module.css";
 
-type Props = Readonly<{
-  filteredCategories: ReadonlyArray<string> | null;
+type Props = FilteredModeSettings & Readonly<{
+  workspaceId: string;
   allCategories: ReadonlyArray<string>;
 }>;
 
+const CATEGORY_WHITESPACE = /[\p{White_Space}\uFEFF]/gu;
+
+const formatWhitespaceCategory = (category: string): string =>
+  JSON.stringify(category).replace(CATEGORY_WHITESPACE, (character) =>
+    "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0"));
+
 export const FilteredCategorySettings = (props: Props): ReactElement => {
-  const { filteredCategories, allCategories } = props;
+  const { workspaceId, filteredModeEnabled, filteredCategories, allCategories } = props;
   const { t } = useTranslation();
+  const router = useRouter();
   const categoryLabel = useCategoryLabel();
-  const [selected, setSelected] = useState<ReadonlySet<string>>(
-    new Set(filteredCategories ?? []),
-  );
+  const [draftEnabled, setDraftEnabled] = useState<boolean | undefined>();
+  const [categoryEdits, setCategoryEdits] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [saving, setSaving] = useState<boolean>(false);
+  const [refreshing, startRefresh] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<boolean>(false);
 
-  const initial = new Set(filteredCategories ?? []);
-  const dirty = selected.size !== initial.size || [...selected].some((c) => !initial.has(c));
-
-  const toggle = (cat: string): void => {
-    const next = new Set(selected);
-    if (next.has(cat)) {
-      next.delete(cat);
+  const savedSelection = new Set(filteredCategories);
+  const enabled = draftEnabled ?? filteredModeEnabled;
+  const selected = new Set(savedSelection);
+  const add: Array<string> = [];
+  const remove: Array<string> = [];
+  for (const [category, checked] of categoryEdits) {
+    if (savedSelection.has(category) === checked) continue;
+    if (checked) {
+      selected.add(category);
+      add.push(category);
     } else {
-      next.add(cat);
+      selected.delete(category);
+      remove.push(category);
     }
-    setSelected(next);
+  }
+  const enabledChanged = enabled !== filteredModeEnabled;
+  const selectionChanged = enabled && (add.length > 0 || remove.length > 0);
+  const busy = saving || refreshing;
+
+  const updateSelection = (edits: Iterable<readonly [string, boolean]>): void => {
+    setCategoryEdits((previous) => {
+      const next = new Map(previous);
+      for (const [category, checked] of edits) {
+        if (savedSelection.has(category) === checked) {
+          next.delete(category);
+        } else {
+          next.set(category, checked);
+        }
+      }
+      return next;
+    });
     setSaved(false);
   };
 
   const selectAll = (): void => {
-    setSelected(new Set(allCategories));
-    setSaved(false);
+    const edits = new Map<string, boolean>();
+    for (const category of selected) edits.set(category, false);
+    for (const category of allCategories) edits.set(category, true);
+    updateSelection(edits);
   };
 
-  const clearAll = (): void => {
-    setSelected(new Set());
-    setSaved(false);
-  };
-
-  const handleSave = useCallback(async (): Promise<void> => {
+  const handleSave = async (): Promise<void> => {
     setSaving(true);
     setError(null);
     setSaved(false);
-    const payload = selected.size === 0 ? null : [...selected];
-    const response = await fetchWithCsrf("/api/workspace-settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filteredCategories: payload }),
-    });
-    if (!response.ok) {
-      const text = await response.text();
-      setError(text);
+    const patch: Readonly<{
+      filteredModeEnabled?: boolean;
+      filteredCategoryChanges?: FilteredCategoryChanges;
+    }> = {
+      ...(enabledChanged && { filteredModeEnabled: enabled }),
+      ...(selectionChanged && { filteredCategoryChanges: { add, remove } }),
+    };
+
+    try {
+      const response = await fetchWithCsrf("/api/workspace-settings", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Expected-Workspace-Id": workspaceId,
+        },
+        body: JSON.stringify(patch),
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+      }
+      startRefresh(() => {
+        router.refresh();
+        setDraftEnabled(undefined);
+        setCategoryEdits(new Map());
+        setSaved(true);
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
       setSaving(false);
-      return;
     }
-    setSaving(false);
-    setSaved(true);
-  }, [selected]);
+  };
 
   return (
     <div className={settingsStyles.form}>
       <div className={cn(settingsStyles.row, settingsStyles.rowWide)}>
-        <label className={settingsStyles.label}>
-          {t("settings.filteredCategoriesLabel")}
+        <label className={settingsStyles.checkboxLabel}>
+          <input
+            type="checkbox"
+            role="switch"
+            className={settingsStyles.filteredModeSwitch}
+            data-testid="filtered-mode-enabled"
+            aria-describedby="filtered-mode-sharing"
+            checked={enabled}
+            disabled={busy}
+            onChange={(event) => {
+              const checked = event.target.checked;
+              setDraftEnabled(checked !== filteredModeEnabled ? checked : undefined);
+              setSaved(false);
+            }}
+          />
+          {t("settings.filteredModeEnabled")}
         </label>
-        <p className={settingsStyles.label} style={{ margin: 0 }}>
-          {t("settings.filteredCategoriesHint")}
+        <p id="filtered-mode-sharing" className={settingsStyles.accessText}>
+          {t("settings.filteredModeSharing")}
         </p>
-        <div className={settingsStyles.filteredActions}>
-          <button type="button" className={controlStyles.segment} onClick={selectAll}>{t("settings.selectAll")}</button>
-          <button type="button" className={controlStyles.segment} onClick={clearAll}>{t("settings.clear")}</button>
-        </div>
-        <div className={settingsStyles.filteredList}>
-          {allCategories.map((cat) => (
-            <label key={cat} className={settingsStyles.filteredItem}>
-              <input
-                type="checkbox"
-                checked={selected.has(cat)}
-                onChange={() => toggle(cat)}
-              />
-              {categoryLabel(cat)}
-            </label>
-          ))}
-          {allCategories.length === 0 && (
-            <span className={settingsStyles.label}>{t("settings.noCategories")}</span>
-          )}
-        </div>
+        {enabled && (
+          <fieldset className={settingsStyles.filteredCategoryGroup} disabled={busy} aria-describedby="filtered-mode-categories-hint">
+            <legend className={settingsStyles.label}>{t("settings.filteredCategoriesLabel")}</legend>
+            <p id="filtered-mode-categories-hint" className={settingsStyles.accessText}>
+              {t("settings.filteredCategoriesHint")}
+            </p>
+            <div className={settingsStyles.filteredActions}>
+              <button type="button" className={controlStyles.segment} data-testid="filtered-mode-select-all" onClick={selectAll}>{t("settings.selectAll")}</button>
+              <button type="button" className={controlStyles.segment} data-testid="filtered-mode-clear" onClick={() => updateSelection(Array.from(selected, (category) => [category, false] as const))}>{t("settings.clear")}</button>
+            </div>
+            <div className={settingsStyles.filteredList}>
+              {allCategories.map((category) => (
+                <label key={category} className={settingsStyles.filteredItem}>
+                  <input
+                    type="checkbox"
+                    data-testid={`filtered-mode-category-${category}`}
+                    checked={selected.has(category)}
+                    onChange={(event) => updateSelection([[category, event.target.checked]])}
+                  />
+                  {category.replace(CATEGORY_WHITESPACE, "").length === 0 ? (
+                    <span>{t("txn.filterUncategorized")} <bdi dir="ltr">({formatWhitespaceCategory(category)})</bdi></span>
+                  ) : categoryLabel(category)}
+                </label>
+              ))}
+              {allCategories.length === 0 && (
+                <span className={settingsStyles.label}>{t("settings.noCategories")}</span>
+              )}
+            </div>
+          </fieldset>
+        )}
         <div className={settingsStyles.control}>
           <button
             className={settingsStyles.save}
             type="button"
+            data-testid="filtered-mode-save"
             onClick={handleSave}
-            disabled={saving || !dirty}
+            disabled={busy || (!enabledChanged && !selectionChanged)}
           >
-            {saving ? t("common.saving") : t("common.save")}
+            {busy ? t("common.saving") : t("common.save")}
           </button>
         </div>
         {error !== null && (
           <div className={settingsStyles.error} role="alert"><strong>{t("common.saveFailed")}</strong> {error}</div>
         )}
-        {saved && <div className={settingsStyles.saved}>{t("common.saved")}</div>}
+        {saved && <div className={settingsStyles.saved} role="status">{t("common.saved")}</div>}
       </div>
     </div>
   );

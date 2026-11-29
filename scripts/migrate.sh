@@ -81,7 +81,26 @@ if [ "$TRACKING_EXISTS" != "1" ]; then
       BASENAME=$(basename "$f")
       # The workspaces table does not establish that these migrations ran.
       case "$BASENAME" in
-        0094_product_events.sql|0095_product_event_coverage_control.sql|0096_workspace_filtered_mode.sql) continue ;;
+        0094_product_events.sql)
+          HAS_PRODUCT_EVENTS=$(run_psql -tAc "SELECT to_regclass('analytics.product_events') IS NOT NULL")
+          if [[ "$HAS_PRODUCT_EVENTS" != "t" ]]; then continue; fi
+          ;;
+        0095_product_event_coverage_control.sql)
+          HAS_COVERAGE_CONTROL=$(run_psql -tAc "
+            SELECT to_regprocedure('analytics.control_product_event_coverage(text,timestamptz,timestamptz)') IS NOT NULL
+          ")
+          if [[ "$HAS_COVERAGE_CONTROL" != "t" ]]; then continue; fi
+          ;;
+        0097_activate_workspace_filtered_mode.sql) continue ;;
+        0096_workspace_filtered_mode.sql)
+          HAS_FILTERED_MODE_COLUMN=$(run_psql -tAc "
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'workspace_settings'
+              AND column_name = 'filtered_mode_enabled'
+          ")
+          if [ "$HAS_FILTERED_MODE_COLUMN" != "1" ]; then continue; fi
+          ;;
       esac
       echo "INSERT INTO schema_migrations (filename) VALUES (:'fname') ON CONFLICT DO NOTHING" \
         | run_psql -v "fname=$BASENAME"

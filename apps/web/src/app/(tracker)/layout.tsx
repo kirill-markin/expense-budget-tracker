@@ -14,6 +14,8 @@ import { I18nProvider } from "@/i18n/I18nProvider";
 import { getMessages, t } from "@/i18n/serverT";
 import { BROWSER_SIGN_IN_MARKER_HEADER } from "@/server/cookies";
 import { buildRequestIdentity } from "@/server/db/requestIdentity";
+import type { FilteredModeSettings } from "@/server/filteredModeSettings";
+import { log } from "@/server/logger";
 import { listWorkspaces, type WorkspaceSummary } from "@/server/workspaces";
 import { getReportCurrency } from "@/server/reportCurrency";
 import { getUserSettings } from "@/server/userSettings";
@@ -36,6 +38,8 @@ import { Navigation } from "@/ui/Navigation";
 import { TableEditorActivationProvider } from "@/ui/tables/shared/TableEditorActivationProvider";
 import { ThemeProvider } from "@/ui/ThemeProvider";
 
+import { loadTrackerFilteredModeSettings, unavailableFilteredModeSettings } from "./trackerFilteredModeSettings";
+import { WorkspaceLoadError } from "./WorkspaceLoadError";
 import "../globals.css";
 
 export { metadata, viewport } from "../documentMetadata";
@@ -69,7 +73,8 @@ export default async function RootLayout(props: Readonly<{ children: React.React
   const accountEmail = authEnabled && !demo ? readAccountEmail(headersList) : "";
   let reportingCurrency = "USD";
   let workspaces: ReadonlyArray<WorkspaceSummary> = [];
-  let currentWorkspaceId = "";
+  const currentWorkspaceId = demo ? "" : extractWorkspaceIdFromHeaders(headersList);
+  let filteredModeSettings: FilteredModeSettings | null = demo ? unavailableFilteredModeSettings : null;
   let locale: SupportedLocale = "en";
   let numberFormat = DEFAULT_USER_SETTINGS.numberFormat;
   let dateFormat = DEFAULT_USER_SETTINGS.dateFormat;
@@ -82,16 +87,11 @@ export default async function RootLayout(props: Readonly<{ children: React.React
   // no PUT can confirm that the account holds a preference.
   let themeFromAccount = false;
 
-  if (demo) {
-    locale = await getLocaleCookie();
-    theme = await getThemeCookie();
-    lowercase = await getLowercaseCookie();
-  } else {
+  if (!demo) {
     try {
-      const workspaceId = extractWorkspaceIdFromHeaders(headersList);
+      const workspaceId = currentWorkspaceId;
       const initialLocale = getInitialLocale(headersList, requestPath);
       const workspaceBootstrapPath = `/api/workspaces/bootstrap?returnTo=${encodeURIComponent(requestPath || "/")}`;
-      currentWorkspaceId = workspaceId;
       if (authEnabled) {
         const resolvedWorkspace = await resolveWorkspaceForCurrentRequestIdentity(
           buildRequestIdentity(headersList),
@@ -102,28 +102,38 @@ export default async function RootLayout(props: Readonly<{ children: React.React
           redirect(workspaceBootstrapPath);
         }
       }
-      reportingCurrency = await getReportCurrency(currentUserId, workspaceId);
-      if (authEnabled) {
-        workspaces = await listWorkspaces(currentUserId, workspaceId);
+      filteredModeSettings = await loadTrackerFilteredModeSettings();
+      if (filteredModeSettings !== null) {
+        reportingCurrency = await getReportCurrency(currentUserId, workspaceId);
+        if (authEnabled) {
+          workspaces = await listWorkspaces(currentUserId, workspaceId);
+        }
+        const userSettings = await getUserSettings(currentUserId, workspaceId, initialLocale);
+        locale = userSettings.locale;
+        if (authEnabled && readAppLocaleCookie(headersList) !== locale) {
+          redirect(workspaceBootstrapPath);
+        }
+        numberFormat = userSettings.numberFormat;
+        dateFormat = userSettings.dateFormat;
+        autoFilterDelayMinutes = userSettings.autoFilterDelayMinutes;
+        theme = userSettings.theme;
+        lowercase = userSettings.lowercase;
+        themeFromAccount = true;
       }
-      const userSettings = await getUserSettings(currentUserId, workspaceId, initialLocale);
-      locale = userSettings.locale;
-      if (authEnabled && readAppLocaleCookie(headersList) !== locale) {
-        redirect(workspaceBootstrapPath);
-      }
-      numberFormat = userSettings.numberFormat;
-      dateFormat = userSettings.dateFormat;
-      autoFilterDelayMinutes = userSettings.autoFilterDelayMinutes;
-      theme = userSettings.theme;
-      lowercase = userSettings.lowercase;
-      themeFromAccount = true;
     } catch (err) {
       unstable_rethrow(err);
-      console.error("Layout DB unavailable, using defaults: %s", err instanceof Error ? err.message : String(err));
-      locale = await getLocaleCookie();
-      theme = await getThemeCookie();
-      lowercase = await getLowercaseCookie();
+      log({
+        domain: "tracker",
+        action: filteredModeSettings === null ? "workspace_load_failed" : "workspace_preferences_unavailable",
+        workspaceId: currentWorkspaceId,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
+  }
+  if (!themeFromAccount) {
+    locale = await getLocaleCookie();
+    theme = await getThemeCookie();
+    lowercase = await getLowercaseCookie();
   }
 
   const chatDraftScope: ChatDraftScope = demo
@@ -157,43 +167,49 @@ export default async function RootLayout(props: Readonly<{ children: React.React
             <I18nProvider locale={locale} messages={getMessages(locale)}>
               <FormatProvider numberFormat={numberFormat} dateFormat={dateFormat}>
                 <TableEditorActivationProvider>
-                  <FilteredModeProvider isDemoMode={demo} autoFilterDelayMinutes={autoFilterDelayMinutes}>
-                    <ChatLayoutProvider
-                      initialChatOpen={chatOpen}
-                      initialChatWidth={chatWidth}
-                      draftScope={chatDraftScope}
-                    >
-                      <div className="header-sticky">
-                        {demo && (
-                          <div className="demo-banner">
-                            {t(locale, "demo.banner")}<span className="demo-banner-detail"> {t(locale, "demo.bannerDetail")}</span>
-                          </div>
-                        )}
-                        <FilteredBanner />
-                        <header className="topbar">
-                          <a href="https://nentaf.com/" className="topbar-brand" lang="en" dir="ltr">
-                            <span className="brand-full">Nentaf: Expense budget tracker</span>
-                            <span className="brand-short">Nentaf</span>
-                          </a>
-                          <div className="topbar-controls">
-                            <ModeToggle isDemoMode={demo} />
-                            <div className="topbar-actions topbar-end">
-                              <CurrencySelector initialCurrency={reportingCurrency} titleText={t(locale, "currency.title")} />
-                              <AccountMenu
-                                authEnabled={authEnabled}
-                                accountEmail={accountEmail}
-                                workspaces={workspaces}
-                                currentWorkspaceId={currentWorkspaceId}
-                              />
+                  <FilteredModeProvider
+                    isDemoMode={demo}
+                    autoFilterDelayMinutes={autoFilterDelayMinutes}
+                    filteredModeSettings={filteredModeSettings ?? unavailableFilteredModeSettings}
+                  >
+                    {filteredModeSettings === null ? <WorkspaceLoadError /> : (
+                      <ChatLayoutProvider
+                        initialChatOpen={chatOpen}
+                        initialChatWidth={chatWidth}
+                        draftScope={chatDraftScope}
+                      >
+                        <div className="header-sticky">
+                          {demo && (
+                            <div className="demo-banner">
+                              {t(locale, "demo.banner")}<span className="demo-banner-detail"> {t(locale, "demo.bannerDetail")}</span>
                             </div>
-                          </div>
-                        </header>
-                        <Navigation />
-                      </div>
-                      <ChatLayoutShell workspaceId={currentWorkspaceId}>
-                        {children}
-                      </ChatLayoutShell>
-                    </ChatLayoutProvider>
+                          )}
+                          <FilteredBanner />
+                          <header className="topbar">
+                            <a href="https://nentaf.com/" className="topbar-brand" lang="en" dir="ltr">
+                              <span className="brand-full">Nentaf: Expense budget tracker</span>
+                              <span className="brand-short">Nentaf</span>
+                            </a>
+                            <div className="topbar-controls">
+                              <ModeToggle isDemoMode={demo} />
+                              <div className="topbar-actions topbar-end">
+                                <CurrencySelector initialCurrency={reportingCurrency} titleText={t(locale, "currency.title")} />
+                                <AccountMenu
+                                  authEnabled={authEnabled}
+                                  accountEmail={accountEmail}
+                                  workspaces={workspaces}
+                                  currentWorkspaceId={currentWorkspaceId}
+                                />
+                              </div>
+                            </div>
+                          </header>
+                          <Navigation />
+                        </div>
+                        <ChatLayoutShell workspaceId={currentWorkspaceId}>
+                          {children}
+                        </ChatLayoutShell>
+                      </ChatLayoutProvider>
+                    )}
                   </FilteredModeProvider>
                 </TableEditorActivationProvider>
               </FormatProvider>

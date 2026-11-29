@@ -3,7 +3,12 @@ import { headers } from "next/headers";
 import { extractWorkspaceIdFromHeaders } from "@/server/userId";
 import { ChatPanel } from "@/ui/chat";
 
+import { loadTrackerFilteredModeSettings } from "../trackerFilteredModeSettings";
+import { WorkspaceLoadError } from "../WorkspaceLoadError";
+
 export default async function ChatPage() {
+  if (await loadTrackerFilteredModeSettings() === null) return <WorkspaceLoadError />;
+
   const headersList = await headers();
   const workspaceId = extractWorkspaceIdFromHeaders(headersList);
 

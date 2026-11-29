@@ -152,6 +152,7 @@ export const AccountMenu = (props: Props): ReactElement | null => {
         ref={buttonRef}
         className={styles.button}
         type="button"
+        data-testid="account-menu-toggle"
         onClick={toggle}
         aria-label={t("account.menu")}
         aria-expanded={isOpen}
@@ -170,6 +171,7 @@ export const AccountMenu = (props: Props): ReactElement | null => {
                   key={ws.workspaceId}
                   className={cn(styles.item, ws.workspaceId === currentWorkspaceId ? styles.itemActive : "")}
                   type="button"
+                  data-testid={`account-workspace-${ws.workspaceId}`}
                   onClick={() => handleSwitch(ws.workspaceId)}
                 >
                   {ws.name}

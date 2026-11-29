@@ -17,6 +17,7 @@ export const ModeToggle = (props: Props): ReactElement => {
   const { isDemoMode } = props;
   const modeRef = useRef<HTMLDivElement>(null);
   const {
+    filteredModeAvailable,
     visibilityMode,
     modeTransitionPending,
     requestModeTransition,
@@ -62,7 +63,7 @@ export const ModeToggle = (props: Props): ReactElement => {
       observer.disconnect();
       media.removeEventListener("change", fit);
     };
-  }, [visibilityMode, isDemoMode]);
+  }, [filteredModeAvailable, visibilityMode, isDemoMode]);
 
   const switchTo = (target: "all" | "filtered" | "demo"): void => {
     if (target === activeMode) return;
@@ -87,16 +88,18 @@ export const ModeToggle = (props: Props): ReactElement => {
         >
           {t("mode.all")}
         </button>
-        <button
-          className={cn(styles.segment, activeMode === "filtered" ? styles.segmentActive : "")}
-          type="button"
-          data-testid="mode-filtered"
-          aria-pressed={activeMode === "filtered"}
-          disabled={modeTransitionPending}
-          onClick={() => switchTo("filtered")}
-        >
-          {t("mode.filtered")}
-        </button>
+        {filteredModeAvailable && (
+          <button
+            className={cn(styles.segment, activeMode === "filtered" ? styles.segmentActive : "")}
+            type="button"
+            data-testid="mode-filtered"
+            aria-pressed={activeMode === "filtered"}
+            disabled={modeTransitionPending}
+            onClick={() => switchTo("filtered")}
+          >
+            {t("mode.filtered")}
+          </button>
+        )}
         <button
           className={cn(styles.segment, activeMode === "demo" ? styles.segmentActive : "")}
           type="button"

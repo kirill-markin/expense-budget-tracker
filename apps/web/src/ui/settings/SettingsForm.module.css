@@ -311,10 +311,55 @@ button.inlineLink:disabled {
   background: var(--hover-bg);
 }
 
+.checkboxLabel .filteredModeSwitch {
+  appearance: none;
+  inline-size: 32px;
+  block-size: 18px;
+  position: relative;
+  border: 1px solid var(--muted);
+  border-radius: 999px;
+  background: var(--panel-border);
+  cursor: inherit;
+}
+
+.filteredModeSwitch::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-start: 2px;
+  inline-size: 12px;
+  block-size: 12px;
+  border-radius: 50%;
+  background: var(--text);
+}
+
+.checkboxLabel .filteredModeSwitch:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.filteredModeSwitch:checked::before {
+  inset-inline-start: auto;
+  inset-inline-end: 2px;
+  background: var(--bg);
+}
+
+.filteredCategoryGroup {
+  min-inline-size: 0;
+  margin: 4px 0;
+  padding: 0;
+  border: 0;
+}
+
+.filteredCategoryGroup legend {
+  padding: 0;
+  margin-block-end: 4px;
+}
+
 .filteredActions {
   display: flex;
   gap: 8px;
-  margin-bottom: 4px;
+  margin-block: 6px 4px;
 }
 
 .filteredList {

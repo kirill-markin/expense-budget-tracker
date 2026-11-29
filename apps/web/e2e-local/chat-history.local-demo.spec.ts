@@ -7,6 +7,8 @@ import {
   type Route,
 } from "@playwright/test";
 
+import { readWorkspaceSettingsFixture } from "./fixtures/workspaceSettings";
+
 type CatalogStatus = "idle" | "running" | "interrupted";
 
 type CatalogSession = Readonly<{
@@ -183,7 +185,7 @@ const fulfillSnapshot = async (
   });
 };
 
-test("activates accessible history, local New, and fullscreen navigation without stopping another run", async ({
+test("activates accessible history, local New, and fullscreen navigation without stopping another run", { tag: "@workspace" }, async ({
   page,
   context,
   baseURL,
@@ -486,7 +488,7 @@ test("uses an anchored non-modal desktop popover and a fullscreen mobile surface
   expect(rtlDialogBounds.x + rtlDialogBounds.width).toBeLessThanOrEqual(1272);
 });
 
-test("keeps intentional outside focus and repairs focus when an owned control is removed", async ({
+test("keeps intentional outside focus and repairs focus when an owned control is removed", { tag: "@workspace" }, async ({
   page,
   context,
   baseURL,
@@ -594,7 +596,7 @@ test("keeps intentional outside focus and repairs focus when an owned control is
   await expect(dialog).toBeVisible();
 });
 
-test("a successful catalog retry restores an eligible automatic session after bootstrap failure", async ({
+test("a successful catalog retry restores an eligible automatic session after bootstrap failure", { tag: "@workspace" }, async ({
   page,
   context,
   baseURL,
@@ -674,7 +676,7 @@ test("a successful catalog retry restores an eligible automatic session after bo
   await page.getByTestId("chat-history-close").click();
 });
 
-test("an explicit New selection fences an in-flight catalog recovery", async ({
+test("an explicit New selection fences an in-flight catalog recovery", { tag: "@workspace" }, async ({
   page,
   context,
   baseURL,
@@ -743,7 +745,7 @@ test("an explicit New selection fences an in-flight catalog recovery", async ({
   await page.getByTestId("chat-history-close").click();
 });
 
-test("polls a closed catalog only while background sessions run and invalidates once per version", async ({
+test("polls a closed catalog only while background sessions run and invalidates once per version", { tag: "@workspace" }, async ({
   page,
   context,
   baseURL,
@@ -867,10 +869,26 @@ test("polls a closed catalog only while background sessions run and invalidates 
   )).toEqual([1]);
 });
 
-test("visibility return rolls an old automatic idle session to a draft and keeps RTL badge placement", async ({
+const rtlWorkspaceTest = test.extend<{ rtlWorkspaceLocale: void }>({
+  rtlWorkspaceLocale: async ({ request, baseURL }, use): Promise<void> => {
+    if (baseURL === undefined) {
+      throw new Error("Local Demo Playwright baseURL is required");
+    }
+    const { initial, save } = await readWorkspaceSettingsFixture(request, baseURL, "/api/user-settings");
+    const { locale } = await initial.json() as Readonly<{ locale: string }>;
+    await save({ locale: "ar" });
+    try {
+      await use();
+    } finally {
+      await save({ locale });
+    }
+  },
+});
+
+rtlWorkspaceTest("visibility return rolls an old automatic idle session to a draft and keeps RTL badge placement", { tag: "@workspace" }, async ({
   page,
-  context,
   baseURL,
+  rtlWorkspaceLocale: _rtlWorkspaceLocale,
 }) => {
   if (baseURL === undefined) {
     throw new Error("Local Demo Playwright baseURL is required");
@@ -882,6 +900,7 @@ test("visibility return rolls an old automatic idle session to a draft and keeps
   ).toISOString();
   let catalogRequestCount = 0;
   let createRequestCount = 0;
+  let catalogStatus: CatalogStatus = "running";
 
   await installVisibilityControl(page, "visible");
   await mockWorkspaceDependencies(page);
@@ -897,7 +916,7 @@ test("visibility return rolls an old automatic idle session to a draft and keeps
       sessionId,
       title: "Visibility policy",
       lastMessageAt: oldActivity,
-      status: catalogRequestCount === 1 ? "running" : "idle",
+      status: catalogStatus,
       mainContentInvalidationVersion: 0,
     }]);
   });
@@ -908,7 +927,6 @@ test("visibility return rolls an old automatic idle session to a draft and keeps
     },
   );
 
-  await setWorkspaceCookies(context, baseURL, "ar");
   await page.goto("/chat", { waitUntil: "domcontentloaded" });
   await expect(page.getByTestId("chat-composer-input")).toBeEditable();
   await expect(page.getByTestId("chat-history-running-count")).toHaveText("1");
@@ -938,10 +956,12 @@ test("visibility return rolls an old automatic idle session to a draft and keeps
     badgePlacement.buttonCenter,
   );
 
+  const initialCatalogRequestCount = catalogRequestCount;
+  catalogStatus = "idle";
   await setTestVisibility(page, "hidden");
   await setTestVisibility(page, "visible");
 
-  await expect.poll((): number => catalogRequestCount).toBe(2);
+  await expect.poll((): number => catalogRequestCount).toBe(initialCatalogRequestCount + 1);
   await expect(page).toHaveURL(
     (url) => url.pathname === "/chat"
       && !url.searchParams.has("session"),
@@ -951,7 +971,7 @@ test("visibility return rolls an old automatic idle session to a draft and keeps
   expect(createRequestCount).toBe(0);
 });
 
-test("surfaces an unauthorized explicit session and resolves to a safe catalog row", async ({
+test("surfaces an unauthorized explicit session and resolves to a safe catalog row", { tag: "@workspace" }, async ({
   page,
   context,
   baseURL,
