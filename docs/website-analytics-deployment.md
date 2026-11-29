@@ -10,11 +10,14 @@ Keep the website's product analytics switch off. Deploy from `main` using [Deplo
 | --- | --- | --- |
 | `CDK_WEBSITE_ANALYTICS_ENABLED` | `websiteAnalyticsEnabled` | `false` or unset |
 | `CDK_WEBSITE_ANALYTICS_RETENTION_ENABLED` | `websiteAnalyticsRetentionEnabled` | `false` or unset |
+| `CDK_WEBSITE_ANALYTICS_VISITOR_POLICY` | `websiteAnalyticsVisitorPolicy` | `configured` or unset |
 | `CDK_WEBSITE_ANALYTICS_CONSENT_EXEMPT_COUNTRIES` | `websiteAnalyticsConsentExemptCountries` | Empty |
 | `CDK_WEBSITE_ANALYTICS_DAILY_HASH_COUNTRIES` | `websiteAnalyticsDailyHashCountries` | Empty |
 | `CDK_WEBSITE_ANALYTICS_AGGREGATE_COUNTRIES` | `websiteAnalyticsAggregateCountries` | Empty |
 
 The country settings accept comma-separated uppercase ISO alpha-2 codes. Keep daily-hash and aggregate lists disjoint. Approve any future country entry for its specific mode before configuring it. The initial policy requires consent for a persistent token and leaves cookieless collection off. Product opt-out and privacy signals apply independently of these lists.
+
+The `flashcards` policy requires all three country lists to be empty. Keep `configured` for the initial activation checks. Enable `flashcards` only after the per-day key lifecycle is deployed.
 
 Read the stack outputs after migration finishes.
 

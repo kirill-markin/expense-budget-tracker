@@ -8,6 +8,7 @@ import * as sns from "aws-cdk-lib/aws-sns";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import { Construct } from "constructs";
 import { apiGateway } from "./api-gateway";
+import { applyLocalContext } from "./local-context";
 import { readCloudflareCidrs } from "./cloudflare-cidrs";
 import { readNentafDomains } from "./nentaf-domains";
 import { readWebsiteAnalyticsSettings, websiteAnalytics, websiteAnalyticsDbSecrets } from "./website-analytics";
@@ -16,7 +17,7 @@ import { websiteAnalyticsMonitoring } from "./website-analytics-monitoring";
 const edgeCidrs = readCloudflareCidrs();
 const certificateArn = "arn:aws:acm:eu-central-1:123456789012:certificate/00000000-0000-0000-0000-000000000000";
 
-function fixture(context: Readonly<Record<string, string>>) {
+function fixture(context: Readonly<Record<string, string | boolean>>) {
   const stack = new cdk.Stack(new cdk.App({ context: {
     nentafDomainName: "nentaf.com",
     nentafCertificateArn: certificateArn,
@@ -169,6 +170,7 @@ test("collector can publish but has no VPC or database access, private functions
   };
   const collectorEnv = fnProperties(collector).Environment.Variables;
   assert.equal(collectorEnv.ANALYTICS_ENABLED, "false");
+  assert.equal(collectorEnv.ANALYTICS_VISITOR_POLICY, "configured");
   assert.equal(collectorEnv.ANALYTICS_CONSENT_EXEMPT_COUNTRIES, "");
   assert.equal(collectorEnv.ANALYTICS_DAILY_HASH_COUNTRIES, "");
   assert.equal(collectorEnv.ANALYTICS_AGGREGATE_COUNTRIES, "");
@@ -282,4 +284,26 @@ test("collector activation requires separately enabled retention and disjoint mo
   assert.throws(() => fixture({ websiteAnalyticsEnabled: "true" }), /requires retention/u);
   assert.throws(() => fixture({ websiteAnalyticsConsentExemptCountries: "ZZ" }), /ISO 3166-1/u);
   assert.throws(() => fixture({ websiteAnalyticsDailyHashCountries: "US, GB", websiteAnalyticsAggregateCountries: "GB" }), /disjoint/u);
+});
+
+test("CDK passes the selected Flashcards policy to the collector and rejects incompatible settings", () => {
+  const { template } = fixture({ websiteAnalyticsVisitorPolicy: "flashcards" });
+  template.hasResourceProperties("AWS::Lambda::Function", {
+    Environment: { Variables: { ANALYTICS_VISITOR_POLICY: "flashcards", ANALYTICS_ENABLED: "false" } },
+  });
+  assert.throws(() => fixture({ websiteAnalyticsVisitorPolicy: false }), /websiteAnalyticsVisitorPolicy must be a string/u);
+  assert.throws(() => fixture({ websiteAnalyticsVisitorPolicy: "unknown" }), /must be configured or flashcards/u);
+  for (const key of ["websiteAnalyticsConsentExemptCountries", "websiteAnalyticsDailyHashCountries", "websiteAnalyticsAggregateCountries"]) {
+    assert.throws(() => fixture({ websiteAnalyticsVisitorPolicy: "flashcards", [key]: "US" }), /requires empty country allowlists/u);
+  }
+});
+
+test("the local context rejects invalid policy values before dropping falsy settings", () => {
+  const app = new cdk.App();
+  for (const invalid of [false, 0, null]) {
+    const context = JSON.stringify({ websiteAnalyticsVisitorPolicy: invalid });
+    assert.throws(() => applyLocalContext(app, context), /websiteAnalyticsVisitorPolicy must be a string/u);
+  }
+  applyLocalContext(app, '{"websiteAnalyticsVisitorPolicy":"flashcards"}');
+  assert.equal(readWebsiteAnalyticsSettings(app).visitorPolicy, "flashcards");
 });

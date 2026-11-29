@@ -1,4 +1,4 @@
-import { EDGE_PROOF_HEADER } from "@expense-budget-tracker/agent-shared/website-analytics-policy";
+import { EDGE_PROOF_HEADER, type PolicyRules } from "@expense-budget-tracker/agent-shared/website-analytics-policy";
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import { createCatalogLoader, isRegisteredEvent } from "./catalog.js";
 import {
@@ -7,7 +7,7 @@ import {
 } from "./contracts.js";
 import {
   dailyHashInput, edgeProofMatches, parseSecretKey, permitsIdentity, privacyOptOut,
-  requestHeaders, resolveVisitorPolicy, singleHeader, type PolicyRules, type VisitorPolicy,
+  requestHeaders, resolveVisitorPolicy, singleHeader, type VisitorPolicy,
 } from "./edge.js";
 import { dailySubject, mintVisitor, verifyVisitor } from "./identity.js";
 

@@ -1,4 +1,4 @@
-import { parseCountryAllowlist } from "@expense-budget-tracker/agent-shared/website-analytics-policy";
+import { parseVisitorPolicyRules } from "@expense-budget-tracker/agent-shared/website-analytics-policy";
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { z } from "zod";
 import { createCollector } from "./websiteAnalytics/collector.js";
@@ -16,6 +16,11 @@ const parseKey = (value: string): Buffer => {
 const signingSecret = z.strictObject({ visitorSigningKey: z.string(), dailyHashKey: z.string() });
 
 const createRuntime = (env: NodeJS.ProcessEnv) => {
+  const rules = parseVisitorPolicyRules(env.ANALYTICS_VISITOR_POLICY, {
+    consentExempt: env.ANALYTICS_CONSENT_EXEMPT_COUNTRIES,
+    dailyHash: env.ANALYTICS_DAILY_HASH_COUNTRIES,
+    aggregate: env.ANALYTICS_AGGREGATE_COUNTRIES,
+  });
   const cidrs = requireSetting(env, "ANALYTICS_EDGE_CIDRS").split(",").map((cidr) => cidr.trim());
   const allowEdgePeer = trustedEdgePeer(cidrs);
   const getEdgeProof = createCachedSecret(requireSetting(env, "ANALYTICS_EDGE_SECRET_ARN"), parseKey);
@@ -24,15 +29,6 @@ const createRuntime = (env: NodeJS.ProcessEnv) => {
     if (visitorSigningKey === dailyHashKey) throw new Error("Analytics signing and daily hash keys must be distinct");
     return { visitor: parseKey(visitorSigningKey), dailyHash: parseKey(dailyHashKey) };
   });
-  const rules = {
-    consentExempt: parseCountryAllowlist(env.ANALYTICS_CONSENT_EXEMPT_COUNTRIES),
-    dailyHash: parseCountryAllowlist(env.ANALYTICS_DAILY_HASH_COUNTRIES),
-    aggregate: parseCountryAllowlist(env.ANALYTICS_AGGREGATE_COUNTRIES),
-  };
-  for (const country of rules.aggregate) {
-    if (rules.dailyHash.has(country)) throw new Error("Analytics cookieless country modes must be disjoint");
-  }
-
   const queueUrl = requireSetting(env, "ANALYTICS_QUEUE_URL");
   const sqs = new SQSClient({});
   const publish = async (fact: StoredFact): Promise<void> => {

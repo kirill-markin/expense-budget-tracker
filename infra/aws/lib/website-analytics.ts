@@ -9,7 +9,7 @@ import * as logs from "aws-cdk-lib/aws-logs";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import * as sqs from "aws-cdk-lib/aws-sqs";
 import { Construct } from "constructs";
-import { parseCountryAllowlist } from "@expense-budget-tracker/agent-shared/website-analytics-policy";
+import { parseVisitorPolicyRules, type VisitorPolicyMode } from "@expense-budget-tracker/agent-shared/website-analytics-policy";
 import type { LambdaImageCodeFactory } from "./lambda-image-candidates";
 
 export const EDGE_SECRET_NAME = "expense-tracker/website-analytics-edge-proof";
@@ -19,6 +19,7 @@ const COLLECTOR_CONCURRENCY = 12;
 export type WebsiteAnalyticsSettings = Readonly<{
   enabled: boolean;
   retentionEnabled: boolean;
+  visitorPolicy: VisitorPolicyMode;
   consentExempt: string;
   dailyHash: string;
   aggregate: string;
@@ -29,10 +30,10 @@ export function readWebsiteAnalyticsSettings(scope: Construct): WebsiteAnalytics
     const value: unknown = scope.node.tryGetContext(key);
     if (value === undefined) return "";
     if (typeof value !== "string") throw new Error(`CDK context ${key} must be a string`);
-    return value.trim();
+    return value;
   };
   const toggle = (key: string): boolean => {
-    const value = read(key);
+    const value = read(key).trim();
     if (value === "" || value === "false") return false;
     if (value === "true") return true;
     throw new Error(`CDK context ${key} must be true or false`);
@@ -41,16 +42,12 @@ export function readWebsiteAnalyticsSettings(scope: Construct): WebsiteAnalytics
   const retentionEnabled = toggle("websiteAnalyticsRetentionEnabled");
   if (enabled && !retentionEnabled) throw new Error("Website analytics collection requires retention to be enabled");
 
-  const consentExempt = read("websiteAnalyticsConsentExemptCountries");
-  const dailyHash = read("websiteAnalyticsDailyHashCountries");
-  const aggregate = read("websiteAnalyticsAggregateCountries");
-  parseCountryAllowlist(consentExempt);
-  const daily = parseCountryAllowlist(dailyHash);
-  if (Array.from(parseCountryAllowlist(aggregate)).some((country) => daily.has(country))) {
-    throw new Error("Website analytics daily hash and aggregate country lists must be disjoint");
-  }
+  const consentExempt = read("websiteAnalyticsConsentExemptCountries").trim();
+  const dailyHash = read("websiteAnalyticsDailyHashCountries").trim();
+  const aggregate = read("websiteAnalyticsAggregateCountries").trim();
+  const { mode: visitorPolicy } = parseVisitorPolicyRules(read("websiteAnalyticsVisitorPolicy"), { consentExempt, dailyHash, aggregate });
 
-  return { enabled, retentionEnabled, consentExempt, dailyHash, aggregate };
+  return { enabled, retentionEnabled, visitorPolicy, consentExempt, dailyHash, aggregate };
 }
 
 type DbUse = "writer" | "retention" | "coverage";
@@ -143,6 +140,7 @@ export function websiteAnalytics(
       ANALYTICS_EDGE_SECRET_ARN: stack.formatArn({ service: "secretsmanager", resource: "secret", resourceName: EDGE_SECRET_NAME, arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME }),
       ANALYTICS_SIGNING_SECRET_ARN: stack.formatArn({ service: "secretsmanager", resource: "secret", resourceName: SIGNING_SECRET_NAME, arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME }),
       ANALYTICS_QUEUE_URL: queue.queueUrl,
+      ANALYTICS_VISITOR_POLICY: settings.visitorPolicy,
       ANALYTICS_CONSENT_EXEMPT_COUNTRIES: settings.consentExempt,
       ANALYTICS_DAILY_HASH_COUNTRIES: settings.dailyHash,
       ANALYTICS_AGGREGATE_COUNTRIES: settings.aggregate,
