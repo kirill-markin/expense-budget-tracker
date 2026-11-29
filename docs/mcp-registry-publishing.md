@@ -9,6 +9,8 @@ The server uses the DNS-owned Registry name `com.nentaf/nentaf` and the hosted
 Streamable HTTP endpoint `https://mcp.nentaf.com/mcp`. The DNS namespace is
 authenticated by an Ed25519 ownership proof at `nentaf.com`.
 
+See the [published Registry record for `com.nentaf/nentaf` 1.8.0](https://registry.modelcontextprotocol.io/v0.1/servers/com.nentaf%2Fnentaf/versions/1.8.0).
+
 Keep `https://mcp.expense-budget-tracker.com/mcp` available to clients using the
 legacy Registry entry. Retain the legacy DNS proof and the `MCP_PRIVATE_KEY`
 Actions secret. [Legacy Registry record for `com.expense-budget-tracker/expense-budget-tracker` 1.7.0](https://registry.modelcontextprotocol.io/v0.1/servers/com.expense-budget-tracker%2Fexpense-budget-tracker/versions/1.7.0)

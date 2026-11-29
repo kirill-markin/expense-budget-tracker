@@ -7,18 +7,24 @@
 #
 # Required env vars:
 #   CLOUDFLARE_API_TOKEN  — API token with Zone:DNS:Edit
-#   CLOUDFLARE_ZONE_ID    — Zone ID from Cloudflare
+#   CLOUDFLARE_ZONE_ID    — Cloudflare zone ID for --domain
 #   AWS_PROFILE           — AWS CLI profile for the target account
 #
-# Usage from the repository root; the parent shell never receives the token:
+# Nentaf REST certificate example from the repository root:
 #   (
 #     set -euo pipefail
 #     set -a
 #     source scripts/cloudflare/.env
 #     set +a
 #     export AWS_PROFILE=expense-tracker
-#     bash scripts/cloudflare/setup-api-domain.sh --domain expense-budget-tracker.com --region eu-central-1
+#     CLOUDFLARE_ZONE_ID="${CLOUDFLARE_NENTAF_ZONE_ID:?Set the nentaf.com zone ID in scripts/cloudflare/.env}" \
+#       bash scripts/cloudflare/setup-api-domain.sh --domain nentaf.com --region eu-central-1
 #   )
+# For Nentaf, take only the ARN from the script's output. The remaining
+# deployment instructions apply to the primary domain.
+# Set nentafApiCertificateArn for local CDK or CDK_NENTAF_API_CERTIFICATE_ARN
+# in GitHub Actions. Use the NentafApiCustomDomain DNS target from the
+# Parallel Nentaf hosts section in docs/deployment.md.
 
 set -euo pipefail
 

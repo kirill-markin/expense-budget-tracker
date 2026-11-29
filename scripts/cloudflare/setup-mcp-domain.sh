@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Create and validate the public ACM certificate required by the regional MCP API domain.
+# --domain must match the primary CDK context domainName and Cloudflare zone.
+# For the parallel Nentaf MCP host, see docs/deployment.md.
 # Requires CLOUDFLARE_API_TOKEN, CLOUDFLARE_ZONE_ID, AWS_PROFILE, and AWS_REGION.
 # Usage from the repository root; the parent shell never receives the token:
 #   (
