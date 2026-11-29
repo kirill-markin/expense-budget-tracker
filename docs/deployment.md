@@ -49,6 +49,7 @@ To run the whole product on your own machine behind an edge proxy that authentic
 
 Full AWS deployment guide is in [`infra/aws/README.md`](../infra/aws/README.md).
 Chat telemetry is documented in [`docs/llm-telemetry.md`](./llm-telemetry.md).
+Use the [login incident runbook](./auth-incident-response.md) to diagnose auth failures on either domain.
 
 We recommend deploying into a **dedicated AWS account** (the AWS equivalent of a GCP project) for complete isolation of resources, billing, and IAM. See step 1 in the AWS README for setup instructions.
 
