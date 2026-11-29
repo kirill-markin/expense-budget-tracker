@@ -29,6 +29,7 @@ export type LambdaImageCandidateName =
   | "email";
 type WebsiteAnalyticsImage =
   | "website-analytics-collector"
+  | "website-analytics-daily-key-expiry"
   | "website-analytics-writer"
   | "website-analytics-retention"
   | "website-analytics-coverage";
@@ -38,10 +39,17 @@ export type LambdaImageCandidates = Readonly<Record<LambdaImageCandidateName, la
 // Apply after root .env example negations so CDK can prune output directories.
 export const LAMBDA_IMAGE_ASSET_EXCLUDES: ReadonlyArray<string> = ["**/cdk.out", "**/cdk.out/**"];
 
+const websiteAnalyticsImageOverrides = {
+  "website-analytics-retention": { target: "website-analytics-writer", command: "index.retentionHandler" },
+  "website-analytics-daily-key-expiry": { target: "website-analytics-collector", command: "index.dailyKeyExpiryHandler" },
+} satisfies Partial<Record<WebsiteAnalyticsImage, { target: WebsiteAnalyticsImage; command: string }>>;
+
 export function lambdaImageCode(sentry: SentryDeployment["backend"]): LambdaImageCodeFactory {
   return (name) => {
     const arm = name === "sandbox";
-    const retention = name === "website-analytics-retention";
+    const { target, command } = name === "website-analytics-retention" || name === "website-analytics-daily-key-expiry"
+      ? websiteAnalyticsImageOverrides[name]
+      : { target: name, command: "index.handler" };
     return lambda.DockerImageCode.fromImageAsset(path.join(__dirname, "../../.."), {
       ...sentry.image,
       file: "infra/aws/lambda-images/Dockerfile",
@@ -49,9 +57,9 @@ export function lambdaImageCode(sentry: SentryDeployment["backend"]): LambdaImag
       buildArgs: {
         ...sentry.image.buildArgs,
         AWS_NODE_BASE: LAMBDA_NODE_IMAGE_BASES[arm ? "arm64" : "amd64"],
-        FUNCTION: retention ? "website-analytics-writer" : name,
+        FUNCTION: target,
       },
-      cmd: [retention ? "index.retentionHandler" : "index.handler"],
+      cmd: [command],
       ignoreMode: cdk.IgnoreMode.DOCKER,
       exclude: [...LAMBDA_IMAGE_ASSET_EXCLUDES],
     });

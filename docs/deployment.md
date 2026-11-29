@@ -79,7 +79,9 @@ The chat runtime now keeps all conversation state in Postgres and the app proces
 
 ### Sentry errors and source maps
 
-The hosted `main` deployment uses the GitHub Actions variable `SENTRY_WEB_DSN` for the browser and web server (`nentaf-web`) and the encrypted secret `SENTRY_BACKEND_DSN` for admin, auth and Lambda (`nentaf-backend`). Omit a DSN to disable that project's reporting and uploads. When either project is enabled, the encrypted `SENTRY_AUTH_TOKEN` is required. BuildKit supplies it to the image upload steps. CI checks each DSN against the project ID in the EU Sentry release. The release links to the exact GitHub deployment commit and is finalized after web readiness. Each Lambda image embeds its own release SHA.
+The hosted `main` deployment uses the GitHub Actions variable `SENTRY_WEB_DSN` for the browser and web server (`nentaf-web`). For admin, auth and Lambda (`nentaf-backend`), store the raw DSN in an AWS Secrets Manager secret in the deployment account and region. Set the GitHub Actions variable `SENTRY_BACKEND_DSN_SECRET_ARN` to its full ARN and the GitHub Actions secret `SENTRY_BACKEND_DSN` to the same DSN for project routing validation. The CloudFormation execution role needs `secretsmanager:GetSecretValue` on the secret. Keep both DSN values in sync on rotation and deploy a new image release to refresh running services and Lambdas. Remove both backend settings to disable backend reporting and uploads.
+
+When either project is enabled, the encrypted `SENTRY_AUTH_TOKEN` is required. BuildKit supplies it to the image upload steps. CI checks each DSN against the project ID in the EU Sentry release. The release links to the exact GitHub deployment commit and is finalized after web readiness. Each Lambda image embeds its own release SHA.
 
 The website analytics writer, retention and coverage functions have outbound access restricted to Postgres and Secrets Manager, so direct Sentry delivery is unavailable from those functions. Their existing CloudWatch monitoring covers production failures.
 

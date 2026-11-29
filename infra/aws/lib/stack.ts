@@ -22,7 +22,7 @@ import { WEBSITE_ANALYTICS_API_DOMAIN } from "./website-analytics-gateway";
 import { websiteAnalyticsMonitoring } from "./website-analytics-monitoring";
 import { readCloudflareCidrs } from "./cloudflare-cidrs";
 import { readNentafDomains } from "./nentaf-domains";
-import { readSentryDeployment } from "./sentry-deployment";
+import { bindSentryBackend, readSentryDeployment } from "./sentry-deployment";
 
 function getOptionalContextValue(stack: cdk.Stack, key: string): string | undefined {
   const value = stack.node.tryGetContext(key);
@@ -38,6 +38,7 @@ export class ExpenseBudgetTrackerStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
     super(scope, id, props);
     const sentry = readSentryDeployment(process.env);
+    const sentryBackend = bindSentryBackend(this, sentry.backend);
     const createLambdaImage = lambdaImageCode(sentry.backend);
 
     // --- Context parameters (domainName, certificateArn, region, natAmiId validated in bin/app.ts) ---
@@ -81,7 +82,7 @@ export class ExpenseBudgetTrackerStack extends cdk.Stack {
     const analyticsDbSecrets = analyticsScope === undefined ? undefined : websiteAnalyticsDbSecrets(analyticsScope);
     const analytics = analyticsScope === undefined || analyticsDbSecrets === undefined ? undefined : websiteAnalytics(
       analyticsScope, {
-        sentryEnvironment: sentry.lambdaRuntime,
+        sentryEnvironment: sentryBackend.lambdaEnvironment,
         vpc: net.vpc,
         dbSecurityGroup: net.dbSg,
         dbHost: dbResult.db.dbInstanceEndpointAddress,
@@ -101,7 +102,7 @@ export class ExpenseBudgetTrackerStack extends cdk.Stack {
     }
     const senderKey = customEmailSenderKey(this, resendApiKeySecretArn);
     const images = lambdaImageCandidates(this, {
-      sentryEnvironment: sentry.lambdaRuntime,
+      sentryEnvironment: sentryBackend.lambdaEnvironment,
       vpc: net.vpc,
       lambdaSg: net.lambdaSg,
       db: dbResult.db,
@@ -122,6 +123,7 @@ export class ExpenseBudgetTrackerStack extends cdk.Stack {
     });
     const comp = compute(this, {
       sentry,
+      sentryBackendDsnSecret: sentryBackend.dsnSecret,
       vpc: net.vpc,
       ecsSg: net.ecsSg,
       db: dbResult.db,

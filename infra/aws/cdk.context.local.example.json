@@ -11,6 +11,7 @@
   "nentafLegacyBrowserLoginCutover": "",
   "websiteAnalyticsEnabled": "false",
   "websiteAnalyticsRetentionEnabled": "false",
+  "websiteAnalyticsVisitorPolicy": "configured",
   "websiteAnalyticsConsentExemptCountries": "",
   "websiteAnalyticsDailyHashCountries": "",
   "websiteAnalyticsAggregateCountries": "",

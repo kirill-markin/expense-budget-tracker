@@ -17,6 +17,7 @@ import { WEBSITE_ANALYTICS_API_DOMAIN } from "./website-analytics-gateway";
 
 export interface ComputeProps extends BrowserDomains {
   sentry: SentryDeployment;
+  sentryBackendDsnSecret: cdk.aws_secretsmanager.ISecret | undefined;
   vpc: ec2.Vpc;
   ecsSg: ec2.SecurityGroup;
   db: rds.DatabaseInstance;
@@ -363,6 +364,9 @@ function createBrowserServices(
   resources: BrowserResources,
 ): BrowserServices {
   const { cluster, webImage, authImage, adminImage, webLogGroup, authLogGroup, adminLogGroup } = resources;
+  const backendSentrySecrets: Readonly<Record<string, ecs.Secret>> = props.sentryBackendDsnSecret === undefined ? {} : {
+    SENTRY_DSN: ecs.Secret.fromSecretsManager(props.sentryBackendDsnSecret),
+  };
   const poolLimits = domains.apiDomain === undefined ? undefined : NENTAF_DATABASE_POOL_LIMITS;
   const baseDomain = domains.appDomain.slice("app.".length);
   const cookieDomain = `.${baseDomain}`;
@@ -517,6 +521,7 @@ function createBrowserServices(
       DB_PASSWORD: ecs.Secret.fromSecretsManager(props.authDbSecret, "password"),
       SESSION_ENCRYPTION_KEY: ecs.Secret.fromSecretsManager(props.sessionEncryptionKeySecret),
       ...(props.demoPasswordSecret !== null ? { DEMO_PASSWORD_DOSTIP: ecs.Secret.fromSecretsManager(props.demoPasswordSecret) } : {}),
+      ...backendSentrySecrets,
     },
     logging: ecs.LogDrivers.awsLogs({
       logGroup: authLogGroup,
@@ -549,6 +554,8 @@ function createBrowserServices(
     securityGroups: [props.ecsSg],
     ...serviceDeploymentProps,
   });
+
+  authService.node.addDependency(authTaskDef.obtainExecutionRole());
 
   // --- Admin Service ---
   const adminTaskDef = new ecs.FargateTaskDefinition(scope, "AdminTask", {
@@ -586,6 +593,7 @@ function createBrowserServices(
     },
     secrets: {
       DB_PASSWORD: ecs.Secret.fromSecretsManager(props.adminAnalyticsDbSecret, "password"),
+      ...backendSentrySecrets,
     },
     logging: ecs.LogDrivers.awsLogs({
       logGroup: adminLogGroup,
@@ -609,6 +617,8 @@ function createBrowserServices(
     securityGroups: [props.ecsSg],
     ...serviceDeploymentProps,
   });
+
+  adminService.node.addDependency(adminTaskDef.obtainExecutionRole());
 
   return { webService, webContainer, authService, adminService };
 }

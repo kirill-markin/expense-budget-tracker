@@ -22,6 +22,7 @@ if (!Object.hasOwn(entries, functionName)) {
 }
 const sandbox = functionName === "sandbox";
 const writer = functionName === "website-analytics-writer";
+const collector = functionName === "website-analytics-collector";
 await mkdir("/output", { recursive: true });
 await build({
   stdin: {
@@ -32,6 +33,7 @@ await build({
       const wrap = createLambdaSentryWrapper(${JSON.stringify(functionName)}, new URL("./sentry-debug-id", import.meta.url));
       export const handler = wrap(appHandler);
       ${writer ? "export const retentionHandler = wrap(appRetentionHandler);" : ""}
+      ${collector ? `export { dailyKeyExpiryHandler } from "./${entries[functionName]}";` : ""}
       ${sandbox ? 'export { runSandboxSmoke } from "./infra/aws/lambda-images/sandbox-smoke.ts";' : ""}
     `,
     resolveDir: process.cwd(),
