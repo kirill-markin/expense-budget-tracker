@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-secrets-manager": "^3.1177.0",
+    "@aws-sdk/client-sqs": "^3.1179.0",
     "@expense-budget-tracker/agent-shared": "1.8.0",
     "@hono/node-server": "^2.1.11",
     "@modelcontextprotocol/sdk": "^1.32.2",

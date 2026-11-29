@@ -1,0 +1,87 @@
+.chart {
+  margin: 0;
+}
+
+.chartCaption,
+.dates,
+.pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+}
+
+.chartCaption span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
+.engagedSwatch,
+.notEngagedSwatch {
+  inline-size: 10px;
+  block-size: 10px;
+}
+
+.engagedSwatch {
+  background: var(--chart-new);
+}
+
+.notEngagedSwatch {
+  background: var(--chart-returning);
+}
+
+.plot {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  margin-block-start: 10px;
+  direction: ltr;
+}
+
+.axis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: end;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 0;
+}
+
+.plot svg {
+  inline-size: 100%;
+  block-size: 160px;
+  overflow: visible;
+}
+
+.dates {
+  grid-column: 2;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 0.8em;
+}
+
+.zero {
+  position: absolute;
+  inset-block-start: 72px;
+  inset-inline: 32px 8px;
+  color: var(--muted);
+  font-size: 0.9em;
+  text-align: center;
+}
+
+.section {
+  margin-block: 24px;
+}
+
+.section h2 {
+  margin-block-end: 8px;
+}
+
+.pagination {
+  margin-block-start: 12px;
+}

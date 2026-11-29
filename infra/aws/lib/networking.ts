@@ -2,11 +2,10 @@ import * as cdk from "aws-cdk-lib";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
 import { Construct } from "constructs";
 import { createHash } from "crypto";
-import * as path from "path";
-import * as fs from "fs";
 
 export interface NetworkingProps {
   natAmiId: string;
+  cloudflareCidrs: readonly string[];
 }
 
 export interface NetworkingResult {
@@ -110,14 +109,11 @@ export function networking(scope: Construct, props: NetworkingProps): Networking
   // --- Security Groups ---
   // ALB only accepts traffic from Cloudflare edge servers.
   // IPs loaded from cloudflare-ips.json — run scripts/update-cloudflare-ips.sh to refresh.
-  const cfIpsPath = path.join(__dirname, "../cloudflare-ips.json");
-  const cfIpsData = JSON.parse(fs.readFileSync(cfIpsPath, "utf8")) as { ipv4_cidrs: string[] };
-  const cloudflareCidrs = cfIpsData.ipv4_cidrs;
   const albSg = new ec2.SecurityGroup(scope, "AlbSg", {
     vpc,
     description: "ALB: allow HTTP/HTTPS from Cloudflare only",
   });
-  for (const cidr of cloudflareCidrs) {
+  for (const cidr of props.cloudflareCidrs) {
     albSg.addIngressRule(ec2.Peer.ipv4(cidr), ec2.Port.tcp(80), `CF ${cidr}`);
     albSg.addIngressRule(ec2.Peer.ipv4(cidr), ec2.Port.tcp(443), `CF ${cidr}`);
   }

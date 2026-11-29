@@ -15,7 +15,9 @@ type DbEvent =
   | Readonly<{ domain: "db"; action: "query"; name: string; durationMs: number; rowCount: number }>
   | Readonly<{ domain: "db"; action: "query_error"; name: string; durationMs: number; error: string }>;
 
-type LogEvent = AdminAuthEvent | DbEvent;
+type AdminReportEvent = Readonly<{ domain: "admin_report"; action: "website_overview_failed"; error: string }>;
+
+type LogEvent = AdminAuthEvent | AdminReportEvent | DbEvent;
 
 export const log = (event: LogEvent): void => {
   console.log(JSON.stringify(event));

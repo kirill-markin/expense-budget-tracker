@@ -17,6 +17,10 @@ import { ciCd } from "./ci-cd";
 import { backupPlan } from "./backup";
 import { outputs } from "./outputs";
 import { lambdaImageCandidates, lambdaImageCode } from "./lambda-image-candidates";
+import { readWebsiteAnalyticsSettings, websiteAnalytics, websiteAnalyticsDbSecrets } from "./website-analytics";
+import { WEBSITE_ANALYTICS_API_DOMAIN } from "./website-analytics-gateway";
+import { websiteAnalyticsMonitoring } from "./website-analytics-monitoring";
+import { readCloudflareCidrs } from "./cloudflare-cidrs";
 import { readNentafDomains } from "./nentaf-domains";
 
 function getOptionalContextValue(stack: cdk.Stack, key: string): string | undefined {
@@ -60,9 +64,28 @@ export class ExpenseBudgetTrackerStack extends cdk.Stack {
       this, "Certificate", certificateArn,
     );
 
-    const net = networking(this, { natAmiId });
+    const edgeCidrs = readCloudflareCidrs();
+    const net = networking(this, { natAmiId, cloudflareCidrs: edgeCidrs.v4 });
     const dbResult = database(this, { vpc: net.vpc, dbSg: net.dbSg });
     const sec = secrets(this);
+    const analyticsSettings = readWebsiteAnalyticsSettings(this);
+    const analyticsScope = nentaf?.apiDomain === WEBSITE_ANALYTICS_API_DOMAIN
+      ? new Construct(this, "WebsiteAnalytics")
+      : undefined;
+    if (analyticsScope === undefined && (analyticsSettings.enabled || analyticsSettings.retentionEnabled)) {
+      throw new Error(`Website analytics requires ${WEBSITE_ANALYTICS_API_DOMAIN}`);
+    }
+    const analyticsDbSecrets = analyticsScope === undefined ? undefined : websiteAnalyticsDbSecrets(analyticsScope);
+    const analytics = analyticsScope === undefined || analyticsDbSecrets === undefined ? undefined : websiteAnalytics(
+      analyticsScope, {
+        vpc: net.vpc,
+        dbSecurityGroup: net.dbSg,
+        dbHost: dbResult.db.dbInstanceEndpointAddress,
+        dbSecrets: analyticsDbSecrets,
+        settings: analyticsSettings,
+        edgeCidrs: [...edgeCidrs.v4, ...edgeCidrs.v6],
+      }, lambdaImageCode,
+    );
     const chatFiles = chatFilesBucket(this, {
       appOrigins: [appDomain, ...(nentaf === undefined ? [] : [nentaf.appDomain])].map((host) => `https://${host}`),
     });
@@ -103,6 +126,7 @@ export class ExpenseBudgetTrackerStack extends cdk.Stack {
       workerDbSecret: dbResult.workerDbSecret,
       adminReaderDbSecret: dbResult.adminReaderDbSecret,
       adminAnalyticsDbSecret: dbResult.adminAnalyticsDbSecret,
+      analyticsDbSecrets,
       sessionEncryptionKeySecret: sec.sessionEncryptionKeySecret,
       openaiApiKeySecret: sec.openaiApiKeySecret,
       chatSandboxBridgeSecret: sec.chatSandboxBridgeSecret,
@@ -142,6 +166,8 @@ export class ExpenseBudgetTrackerStack extends cdk.Stack {
       baseDomain,
       apiCertificateArn,
       nentaf,
+      websiteAnalytics: analytics === undefined
+        ? undefined : { collector: analytics.collector, edgeCidrs, enabled: analyticsSettings.enabled },
     });
     const mcp = mcpGateway(this, {
       mcpFn: images.mcp,
@@ -169,6 +195,10 @@ export class ExpenseBudgetTrackerStack extends cdk.Stack {
       chatSandboxFn: images.sandbox,
       customEmailSenderFn: images.email,
     });
+    if (analyticsScope !== undefined && analytics !== undefined) {
+      if (api.analyticsAccessLog === undefined) throw new Error("Website analytics access log was not provisioned");
+      websiteAnalyticsMonitoring(analyticsScope, analytics, api.analyticsAccessLog, analyticsSettings.retentionEnabled, mon.alertTopic);
+    }
     ciCd(this, {
       stackId: this.stackId,
       webService: comp.webService,

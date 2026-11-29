@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { ReactElement } from "react";
 
+import { log } from "@/server/logger";
 import { loadWhoOpenedBuckets, loadWhoTrackedBuckets } from "@/server/reports/newReturning";
 import {
   defaultDateRange,
@@ -10,11 +11,19 @@ import {
   type ReportPeriod,
 } from "@/server/reports/period";
 import { ACTIVITY_SURFACES, type ActivitySurface } from "@/server/reports/usersList";
+import { loadWebsiteBuckets, loadWebsiteReportStatus } from "@/server/reports/websiteAnalytics";
 import { FilterBar, SURFACES_SET_PARAM } from "@/ui/FilterBar";
 import { MetricCard, MetricEmptyState, NewReturningDataTable } from "@/ui/MetricCard";
 import { NewReturningBarChart } from "@/ui/NewReturningBarChart";
 
 import styles from "./level1.module.css";
+import {
+  WEBSITE_ENGAGEMENT,
+  WEBSITE_UNITS,
+  WebsiteBucketsTable,
+  WebsiteEmptyState,
+  WebsiteEngagementChart,
+} from "./websiteMetrics";
 
 const PAGE_PATH = "/analytics/level-1-metrics";
 
@@ -137,16 +146,31 @@ export default async function Level1MetricsPage(
   }
 
   const { range, period, surfaces } = parsed.value;
-  const [openedBuckets, trackedBuckets] = await Promise.all([
+  const websiteReport = loadWebsiteReportStatus().then(async (status) => ({
+    status,
+    buckets: status === "ready" ? await loadWebsiteBuckets(range, period) : [],
+  })).catch((error: unknown) => {
+    log({
+      domain: "admin_report",
+      action: "website_overview_failed",
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { status: "failed", buckets: [] } as const;
+  });
+  const [openedBuckets, trackedBuckets, { status: websiteStatus, buckets: websiteBuckets }] = await Promise.all([
     loadWhoOpenedBuckets(range, period, surfaces),
     loadWhoTrackedBuckets(range, period),
+    websiteReport,
   ]);
+  const hasWebsiteCoverage = websiteBuckets.some((bucket): boolean => bucket.coverage !== "none");
+  const detailsQuery = new URLSearchParams({ from: range.from, to: range.to, period });
+  for (const surface of surfaces) detailsQuery.append("surface", surface);
 
   return (
     <>
       <h1 className={styles.title}>Level 1 metrics</h1>
       <p className={styles.summary}>
-        Unique people per bar, from the last funnel stage to the first. {range.from} – {range.to}, UTC.
+        Funnel stages from last to first. {range.from} – {range.to}, UTC.
       </p>
       <FilterBar range={range} period={period} surfaces={surfaces} today={today} resetHref={PAGE_PATH} />
       <div className={styles.grid}>
@@ -177,8 +201,24 @@ export default async function Level1MetricsPage(
           <NewReturningBarChart title="Who opened the app" period={period} buckets={openedBuckets} />
           <NewReturningDataTable period={period} buckets={openedBuckets} />
         </MetricCard>
-        <MetricCard title="Who saw us" testId="metric-who-saw-us" notes={[]}>
-          <MetricEmptyState message="Website visitor tracking is not collected yet, so there is nothing to count." />
+        <MetricCard
+          title="Who saw us"
+          testId="metric-who-saw-us"
+          notes={hasWebsiteCoverage ? [
+            WEBSITE_ENGAGEMENT,
+            WEBSITE_UNITS,
+            "Blank periods have no coverage. Faded marks show partial coverage or a period still in progress.",
+          ] : []}
+        >
+          {hasWebsiteCoverage ? (
+            <>
+              <WebsiteEngagementChart period={period} buckets={websiteBuckets} />
+              <WebsiteBucketsTable period={period} buckets={websiteBuckets} />
+            </>
+          ) : websiteStatus === "failed" ? (
+            <p role="alert">The website report failed to load. Refresh to retry.</p>
+          ) : <WebsiteEmptyState status={websiteStatus} />}
+          <a href={`${PAGE_PATH}/website?${detailsQuery}`} data-testid="website-details-link">Details</a>
         </MetricCard>
       </div>
     </>

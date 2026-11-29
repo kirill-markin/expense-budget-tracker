@@ -50,6 +50,23 @@ export const handler = async (_event, context) => {
       // Validation runs before any database access, so this probe reads nothing.
       await assert.rejects(entry.handler({ action: "probe" }, context), /Invalid admin-reader event/u);
       break;
+    case "website-analytics-collector": {
+      const result = await entry.handler({
+        headers: { Origin: "https://nentaf.com" },
+        multiValueHeaders: {},
+        requestContext: { domainName: "api.nentaf.com" },
+      });
+      assert.equal(result.statusCode, 503);
+      assert.equal(JSON.parse(result.body).code, "analytics_disabled");
+      break;
+    }
+    case "website-analytics-writer":
+      assert.equal(typeof entry.retentionHandler, "function");
+      assert.deepEqual(await entry.handler({ Records: [] }), { batchItemFailures: [] });
+      break;
+    case "website-analytics-coverage":
+      await assert.rejects(entry.handler({ action: "probe" }), /invalid_website_analytics_coverage_command/u);
+      break;
     case "fx":
     case "email":
       // Importing initializes real SDK clients; invoking would fetch data or send mail.
