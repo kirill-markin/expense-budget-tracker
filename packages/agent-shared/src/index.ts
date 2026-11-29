@@ -169,7 +169,7 @@ const AGENT_SCHEMA_HINTS: Readonly<Record<AllowedRelationName, AgentSchemaHints>
     primaryKey: ["entry_id"],
     notes: [
       "One row per account movement, where a negative amount is money out and a positive amount is money in.",
-      "event_id groups related rows: a transfer is two rows sharing one event_id with opposite signs and category NULL.",
+      "event_id groups related rows. A complete transfer has two rows sharing one event_id with opposite signs. A confirmed transfer may have one row while the other leg is unknown. Transfer rows have category NULL.",
       "category is free-form text shared with budget_lines; reuse an existing spelling from history exactly instead of inventing a variant.",
       "external_id carries the source identifier used for deduplication.",
       "workspace_id must be set explicitly on every INSERT; read it from workspace_settings.",
