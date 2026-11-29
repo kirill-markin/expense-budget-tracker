@@ -18,6 +18,7 @@ type ModeTransitionCoordinatorDependencies = Readonly<{
 export type ModeTransitionCoordinator = Readonly<{
   requestTransition: (request: ModeTransitionRequest) => Promise<boolean>;
   retryPendingTransition: () => Promise<boolean> | null;
+  cancelPendingTransition: (target: ApplicationMode) => void;
 }>;
 
 export const createModeTransitionCoordinator = (
@@ -33,14 +34,12 @@ export const createModeTransitionCoordinator = (
     }
 
     let transition: Promise<boolean>;
-    let transitionRequest: ModeTransitionRequest | null = null;
+    let transitionRequest: ModeTransitionRequest = pendingRequest;
     transition = Promise.resolve()
       .then(dependencies.settleEditors)
       .then((settled): boolean => {
         const completedRequest = pendingRequest;
-        if (completedRequest === null) {
-          throw new Error("Mode transition settled without a pending request");
-        }
+        if (completedRequest === null) return false;
         transitionRequest = completedRequest;
         if (settled) {
           pendingRequest = null;
@@ -53,9 +52,6 @@ export const createModeTransitionCoordinator = (
       .catch((error: unknown): boolean => {
         const failedRequest = pendingRequest ?? transitionRequest;
         pendingRequest = null;
-        if (failedRequest === null) {
-          throw error;
-        }
         dependencies.handleSettlementError(failedRequest, error);
         return false;
       })
@@ -77,5 +73,9 @@ export const createModeTransitionCoordinator = (
     pendingRequest === null ? null : startPendingTransition()
   );
 
-  return { requestTransition, retryPendingTransition };
+  const cancelPendingTransition = (target: ApplicationMode): void => {
+    if (pendingRequest?.target === target) pendingRequest = null;
+  };
+
+  return { requestTransition, retryPendingTransition, cancelPendingTransition };
 };

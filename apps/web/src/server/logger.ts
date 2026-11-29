@@ -774,6 +774,13 @@ type AccountDeletionEvent = Readonly<{
  */
 type DbEvent = Readonly<{ domain: "db"; action: "pool_error"; error: string }>;
 
+type TrackerEvent = Readonly<{
+  domain: "tracker";
+  action: "workspace_load_failed" | "workspace_preferences_unavailable";
+  workspaceId: string;
+  error: string;
+}>;
+
 /**
  * A span could not be started, or the exporter could not store spans in
  * llm_telemetry_spans. Spans are best-effort data and a failure is dropped
@@ -809,6 +816,7 @@ type LogEvent =
   | AuthEvent
   | AccountDeletionEvent
   | DbEvent
+  | TrackerEvent
   | TelemetryEvent;
 
 export const log = (event: LogEvent): void => {

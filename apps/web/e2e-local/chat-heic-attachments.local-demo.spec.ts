@@ -522,7 +522,7 @@ test("detached terminal disposal wins over delayed attachment preprocessing", as
   await expect(composer).toHaveValue("");
 });
 
-test("retains delayed attachment preprocessing across history selection changes", async ({
+test("retains delayed attachment preprocessing across history selection changes", { tag: "@workspace" }, async ({
   page,
   context,
   baseURL,
@@ -628,7 +628,7 @@ test("retains delayed attachment preprocessing across history selection changes"
   );
 });
 
-test("isolates delayed attachment preprocessing across provider scopes", async ({
+test("isolates delayed attachment preprocessing across provider scopes", { tag: "@workspace" }, async ({
   page,
   context,
   baseURL,
@@ -1121,7 +1121,7 @@ test("preprocesses a dropped HEIC and focuses the composer after success", async
   await expect(composer).toBeFocused();
 });
 
-test("delayed dropped-file completion does not focus another selected chat", async ({
+test("delayed dropped-file completion does not focus another selected chat", { tag: "@workspace" }, async ({
   page,
   context,
   baseURL,

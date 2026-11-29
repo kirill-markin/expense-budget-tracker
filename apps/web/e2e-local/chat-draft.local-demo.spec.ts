@@ -348,7 +348,7 @@ test("keeps an unsent chat draft within one tab", async ({ page, baseURL, contex
   expect(catalogRequests).toEqual([]);
 });
 
-test("reopens the same unsent draft after reloading a selected session", async ({
+test("reopens the same unsent draft after reloading a selected session", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -452,7 +452,7 @@ test("reopens the same unsent draft after reloading a selected session", async (
   )).toBe(draftIdBeforeReload);
 });
 
-test("reevaluates an automatic draft on reload but restores an explicit draft", async ({
+test("reevaluates an automatic draft on reload but restores an explicit draft", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -700,7 +700,7 @@ test("reevaluates an automatic draft on reload but restores an explicit draft", 
   expect(snapshotRequestCount).toBe(3);
 });
 
-test("keeps an edited automatic draft selected while History refreshes", async ({
+test("keeps an edited automatic draft selected while History refreshes", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -779,7 +779,7 @@ test("keeps an edited automatic draft selected while History refreshes", async (
   expect(snapshotRequestCount).toBe(0);
 });
 
-test("keeps History selection unchanged when explicit persistence fails", async ({
+test("keeps History selection unchanged when explicit persistence fails", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -893,7 +893,7 @@ test("keeps History selection unchanged when explicit persistence fails", async 
   expect(pageErrors).toHaveLength(1);
 });
 
-test("does not promote a recovered automatic target from stale dictation", async ({
+test("does not promote a recovered automatic target from stale dictation", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -1035,7 +1035,7 @@ test("does not promote a recovered automatic target from stale dictation", async
   )).toBeNull();
 });
 
-test("cancels pending dictation after a batched session round trip", async ({
+test("cancels pending dictation after a batched session round trip", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -1253,7 +1253,7 @@ test("focuses the new composer from the header and History dialog", async ({
   await expect(composer).toBeFocused();
 });
 
-test("retains New focus until slow workspace bootstrap enables the composer", async ({
+test("retains New focus until slow workspace bootstrap enables the composer", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -1280,7 +1280,7 @@ test("retains New focus until slow workspace bootstrap enables the composer", as
   await expect(composer).toBeFocused();
 });
 
-test("restores a failed first submission without overwriting follow-up edits", async ({
+test("restores a failed first submission without overwriting follow-up edits", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -2179,7 +2179,7 @@ test("retains detached terminal state after storage failure and disposes it on N
   expect(pageErrors).toHaveLength(1);
 });
 
-test("adopts a delayed first send in the background after selecting another chat", async ({
+test("adopts a delayed first send in the background after selecting another chat", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -2309,7 +2309,7 @@ test("adopts a delayed first send in the background after selecting another chat
   expect(createRequestCount).toBe(1);
 });
 
-test("settles the exact pending submission after a delayed A to B to A create", async ({
+test("settles the exact pending submission after a delayed A to B to A create", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -2706,7 +2706,7 @@ test("protects a live delayed create across sidebar remount and New", async ({
   expect(createRequestCount).toBe(1);
 });
 
-test("fences a delayed create after the provider scope changes", async ({
+test("fences a delayed create after the provider scope changes", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -2938,7 +2938,7 @@ test("fences a delayed create after the provider scope changes", async ({
   await expect(composer).toHaveValue("new demo scope remains selected");
 });
 
-test("fences delayed controller catalog work after the provider scope changes", async ({
+test("fences delayed controller catalog work after the provider scope changes", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -3144,7 +3144,7 @@ test("fences delayed controller catalog work after the provider scope changes", 
   await expect(page.getByTestId("chat-history-empty")).toBeVisible();
 });
 
-test("keeps the newest session popstate during a slow catalog bootstrap", async ({
+test("keeps the newest session popstate during a slow catalog bootstrap", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -3195,7 +3195,7 @@ test("keeps the newest session popstate during a slow catalog bootstrap", async 
   );
 });
 
-test("keeps a newer draft popstate over an older bootstrap session", async ({
+test("keeps a newer draft popstate over an older bootstrap session", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -3245,7 +3245,7 @@ test("keeps a newer draft popstate over an older bootstrap session", async ({
   );
 });
 
-test("loads additional history pages without overlap and preserves rows on retry", async ({
+test("loads additional history pages without overlap and preserves rows on retry", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -3356,7 +3356,7 @@ test("loads additional history pages without overlap and preserves rows on retry
   expect(nextPageRequestCount).toBe(2);
 });
 
-test("repairs an unavailable sidebar history selection outside fullscreen chat", async ({
+test("repairs an unavailable sidebar history selection outside fullscreen chat", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -3554,7 +3554,7 @@ test("repairs an unavailable sidebar history selection outside fullscreen chat",
   )).toBeNull();
 });
 
-test("switches between running sessions without aborting bootstrap or leaking Stop state", async ({
+test("switches between running sessions without aborting bootstrap or leaking Stop state", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -3845,7 +3845,7 @@ const adoptionStorageFailureCases: ReadonlyArray<
 ];
 
 for (const failureCase of adoptionStorageFailureCases) {
-  test(`rolls back ${failureCase.name} failure during draft adoption`, async ({
+  test(`rolls back ${failureCase.name} failure during draft adoption`, { tag: "@workspace" }, async ({
     page,
     baseURL,
     context,
@@ -4095,7 +4095,7 @@ for (const failureCase of adoptionStorageFailureCases) {
   });
 }
 
-test("preserves an edited destination when delayed draft adoption collides", async ({
+test("preserves an edited destination when delayed draft adoption collides", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,
@@ -4430,7 +4430,7 @@ test("atomically adopts remounted composer work before the first session header"
   );
 });
 
-test("preserves composer focus caret and mention state only across exact adoption", async ({
+test("preserves composer focus caret and mention state only across exact adoption", { tag: "@workspace" }, async ({
   page,
   baseURL,
   context,

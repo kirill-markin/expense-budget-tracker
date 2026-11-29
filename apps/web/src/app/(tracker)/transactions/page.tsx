@@ -12,6 +12,9 @@ import { getDemoFieldHints, getDemoTransactionsFilterOptions } from "@/server/de
 import { TransactionsRawTable } from "@/ui/tables/transactions/TransactionsRawTable";
 import { LoadingIndicator } from "@/ui/LoadingIndicator";
 
+import { loadTrackerFilteredModeSettings } from "../trackerFilteredModeSettings";
+import { WorkspaceLoadError } from "../WorkspaceLoadError";
+
 export const dynamic = "force-dynamic";
 
 async function TransactionsData() {
@@ -38,6 +41,8 @@ async function TransactionsData() {
 }
 
 export default async function TransactionsDashboardPage() {
+  if (await loadTrackerFilteredModeSettings() === null) return <WorkspaceLoadError />;
+
   const demo = await isDemoMode();
   let locale = DEFAULT_USER_SETTINGS.locale;
   if (demo) {

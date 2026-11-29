@@ -1,10 +1,13 @@
 import { defineConfig } from "@playwright/test";
 
 const localBaseUrl = "http://localhost:3210";
+// Use a disposable local database initialized by scripts/migrate.sh for workspace tests.
+const workspaceDatabaseUrl = process.env.PLAYWRIGHT_WORKSPACE_DATABASE_URL || undefined;
 
 export default defineConfig({
   testDir: "./e2e-local",
   testMatch: "**/*.local-demo.spec.ts",
+  grepInvert: workspaceDatabaseUrl === undefined ? /@workspace\b/ : /@no-database\b/,
   timeout: 60_000,
   fullyParallel: false,
   workers: 1,
@@ -21,8 +24,7 @@ export default defineConfig({
   webServer: {
     command: `AUTH_MODE=none CORS_ORIGIN=${localBaseUrl} npm run dev -- -H 127.0.0.1 -p 3210`,
     env: {
-      // Avoid an aggregate connection error when workspace mode checks Postgres.
-      DATABASE_URL: "postgresql://unused:unused@127.0.0.1:1/unused",
+      DATABASE_URL: workspaceDatabaseUrl ?? "postgresql://unused:unused@127.0.0.1:1/unused",
     },
     url: `${localBaseUrl}/api/live`,
     reuseExistingServer: false,

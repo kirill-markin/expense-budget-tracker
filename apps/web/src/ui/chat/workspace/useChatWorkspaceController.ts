@@ -941,10 +941,10 @@ export const useChatWorkspaceController = (
       sourceId: invalidationSourceIdRef.current,
       emittedAt,
     });
-    if (window.location.pathname !== "/chat") {
+    if (scope.mode === "workspace" || window.location.pathname !== "/chat") {
       router.refresh();
     }
-  }, [router, workspaceId]);
+  }, [router, scope.mode, workspaceId]);
 
   const publishCatalogPageInvalidations = useCallback((
     currentState: ChatWorkspaceState,

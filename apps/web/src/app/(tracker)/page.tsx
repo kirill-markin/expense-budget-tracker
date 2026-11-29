@@ -8,7 +8,12 @@ import { getUserSettings } from "@/server/userSettings";
 import { DemoLocaleLink } from "@/ui/DemoLocaleLink";
 import { headers } from "next/headers";
 
+import { loadTrackerFilteredModeSettings } from "./trackerFilteredModeSettings";
+import { WorkspaceLoadError } from "./WorkspaceLoadError";
+
 export default async function HomePage() {
+  if (await loadTrackerFilteredModeSettings() === null) return <WorkspaceLoadError />;
+
   const demo = await isDemoMode();
   let locale = DEFAULT_USER_SETTINGS.locale;
   if (demo) {

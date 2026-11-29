@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { ApiRouteError } from "@/server/api/errors";
-import { parseUserSettingsBody } from "@/server/api/settings";
+import { parseUserSettingsBody, parseWorkspaceSettingsBody } from "@/server/api/settings";
 
 test("parseUserSettingsBody accepts enabling and disabling lowercase", (): void => {
   for (const lowercase of [true, false]) {
@@ -115,4 +115,47 @@ test("parseUserSettingsBody rejects unregistered regional preferences", (): void
       return true;
     },
   );
+});
+
+test("workspace Filtered opt-in and category selection can be updated independently", (): void => {
+  for (const filteredModeEnabled of [true, false]) {
+    const result = parseWorkspaceSettingsBody({ filteredModeEnabled });
+    assert.equal(result.filteredModeEnabled, filteredModeEnabled);
+    assert.equal(result.hasFilteredCategories, false);
+  }
+
+  for (const filteredCategories of [["Groceries"], [], null]) {
+    const result = parseWorkspaceSettingsBody({ filteredCategories });
+    assert.equal(result.filteredModeEnabled, undefined);
+    assert.equal(result.hasFilteredCategories, true);
+    assert.deepEqual(result.filteredCategories, filteredCategories);
+  }
+
+  for (const filteredModeEnabled of ["false", null]) {
+    assert.throws(
+      () => parseWorkspaceSettingsBody({ filteredModeEnabled }),
+      (error: unknown): boolean => error instanceof ApiRouteError && error.status === 400,
+    );
+  }
+});
+
+test("workspace Filtered category edits accept a change without replacing the selection", (): void => {
+  const filteredCategoryChanges = { add: ["Dining"], remove: ["Groceries"] };
+  const result = parseWorkspaceSettingsBody({ filteredModeEnabled: true, filteredCategoryChanges });
+
+  assert.equal(result.filteredModeEnabled, true);
+  assert.equal(result.hasFilteredCategories, false);
+  assert.deepEqual(result.filteredCategoryChanges, filteredCategoryChanges);
+
+  for (const input of [
+    { filteredCategoryChanges, filteredCategories: null },
+    { filteredCategoryChanges: { add: [], remove: [] } },
+    { filteredCategoryChanges: { add: ["Dining"], remove: ["Dining"] } },
+    { filteredCategoryChanges: { add: [null], remove: [] } },
+  ]) {
+    assert.throws(
+      () => parseWorkspaceSettingsBody(input),
+      (error: unknown): boolean => error instanceof ApiRouteError && error.status === 400,
+    );
+  }
 });

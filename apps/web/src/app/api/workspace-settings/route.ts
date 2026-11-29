@@ -5,7 +5,7 @@ import { handleRoute } from "@/server/api/handleRoute";
 import { parseWorkspaceSettingsBody } from "@/server/api/settings";
 import { parseJsonBody } from "@/server/api/validation";
 import { queryAs } from "@/server/db";
-import { getFilteredCategories, updateFilteredCategories } from "@/server/filteredCategories";
+import { getFilteredModeSettings, updateFilteredModeSettings } from "@/server/filteredModeSettings";
 import { getAvailableCurrencies } from "@/server/getAvailableCurrencies";
 import { getReportCurrency } from "@/server/reportCurrency";
 import { updateReportCurrency } from "@/server/updateReportCurrency";
@@ -34,6 +34,7 @@ export const GET = async (request: Request): Promise<Response> =>
         return Response.json({
           reportingCurrency: "USD",
           availableCurrencies: ["EUR", "GBP", "USD"],
+          filteredModeEnabled: false,
           filteredCategories: null,
           firstDayOfWeek: 1,
           timezone: "UTC",
@@ -42,13 +43,13 @@ export const GET = async (request: Request): Promise<Response> =>
 
       const userId = extractUserId(request);
       const workspaceId = extractWorkspaceId(request);
-      const [reportingCurrency, availableCurrencies, filteredCategories, extras] = await Promise.all([
+      const [reportingCurrency, availableCurrencies, filteredMode, extras] = await Promise.all([
         getReportCurrency(userId, workspaceId),
         getAvailableCurrencies(),
-        getFilteredCategories(userId, workspaceId),
+        getFilteredModeSettings(userId, workspaceId),
         getWorkspaceExtras(userId, workspaceId),
       ]);
-      return Response.json({ reportingCurrency, availableCurrencies, filteredCategories, ...extras });
+      return Response.json({ reportingCurrency, availableCurrencies, ...filteredMode, ...extras });
     },
   );
 
@@ -61,7 +62,12 @@ export const PUT = async (request: Request): Promise<Response> =>
       if (isDemoModeFromRequest(request)) {
         const result: Record<string, unknown> = {};
         if (body.hasReportingCurrency) result.reportingCurrency = body.reportingCurrency;
+        if (body.filteredModeEnabled !== undefined) result.filteredModeEnabled = body.filteredModeEnabled;
         if (body.hasFilteredCategories) result.filteredCategories = body.filteredCategories;
+        if (body.filteredCategoryChanges !== undefined) {
+          const added = [...new Set(body.filteredCategoryChanges.add)];
+          result.filteredCategories = added.length === 0 ? null : added;
+        }
         if (body.hasFirstDayOfWeek) result.firstDayOfWeek = body.firstDayOfWeek;
         if (body.hasTimezone) result.timezone = body.timezone;
         return Response.json(result);
@@ -75,12 +81,15 @@ export const PUT = async (request: Request): Promise<Response> =>
         result.reportingCurrency = await updateReportCurrency(userId, workspaceId, body.reportingCurrency as string);
       }
 
-      if (body.hasFilteredCategories) {
-        result.filteredCategories = await updateFilteredCategories(
-          userId,
-          workspaceId,
-          body.filteredCategories as ReadonlyArray<string> | null,
-        );
+      const categoriesChanged = body.hasFilteredCategories || body.filteredCategoryChanges !== undefined;
+      if (body.filteredModeEnabled !== undefined || categoriesChanged) {
+        const updated = await updateFilteredModeSettings(userId, workspaceId, {
+          filteredModeEnabled: body.filteredModeEnabled,
+          filteredCategories: body.filteredCategories,
+          filteredCategoryChanges: body.filteredCategoryChanges,
+        });
+        if (body.filteredModeEnabled !== undefined) result.filteredModeEnabled = updated.filteredModeEnabled;
+        if (categoriesChanged) result.filteredCategories = updated.filteredCategories;
       }
 
       if (body.hasFirstDayOfWeek || body.hasTimezone) {

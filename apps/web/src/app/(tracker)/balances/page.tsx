@@ -13,6 +13,9 @@ import { getDemoBalancesSummary } from "@/server/demo/data";
 import { BalancesTable } from "@/ui/tables/balances/BalancesTable";
 import { LoadingIndicator } from "@/ui/LoadingIndicator";
 
+import { loadTrackerFilteredModeSettings } from "../trackerFilteredModeSettings";
+import { WorkspaceLoadError } from "../WorkspaceLoadError";
+
 export const dynamic = "force-dynamic";
 
 async function BalancesData() {
@@ -38,6 +41,8 @@ async function BalancesData() {
 }
 
 export default async function BalancesDashboardPage() {
+  if (await loadTrackerFilteredModeSettings() === null) return <WorkspaceLoadError />;
+
   const demo = await isDemoMode();
   let locale = DEFAULT_USER_SETTINGS.locale;
   if (demo) {
