@@ -103,14 +103,18 @@ const WRITE_PROGRESS_GUIDE = `### Progress and resuming
 
 Keep an explicit progress ledger for every multi-batch change. Track source row indices or ranges internally when available, otherwise stable source markers such as timestamps, external IDs, or account-specific ordered chunks. In user-facing progress updates, describe checkpoints with batch counts and human-readable boundaries such as dates, descriptions, and amounts instead of raw row numbers or internal IDs.
 After each successful probe or batch, state which checkpoint is completed and which one is next pending. Never claim a checkpoint as completed before its call succeeded.
-On a later message such as "continue", do not restart planning. Resume from the last explicitly completed checkpoint recorded in the same session unless a fresh read proves that checkpoint is wrong. After an interruption, reconcile the last completed checkpoint from earlier results and your own progress notes first, then continue from the next unfinished checkpoint.`;
+On a later message such as "continue", do not restart planning. Resume from the last explicitly completed checkpoint recorded in the same session unless a fresh read proves that checkpoint is wrong. After an interruption, reconcile the last completed checkpoint from earlier results and your own progress notes first, then continue from the next unfinished checkpoint.
+
+Before resuming an interrupted write for an approved two-sided transfer, run a fresh read of ledger_entries in the affected workspace. Use the original write's event_id or an entry_id captured from that write to identify the transfer and check which approved legs committed. Insert only approved legs confirmed missing, reusing the committed leg's event_id when completing a partial pair. If it is unclear whether a matching row belongs to the approved transfer, pause for clarification. Leave deliberately unpaired transfers alone.`;
 
 const WRITE_FINAL_VERIFICATION_GUIDE = `### Final verification
 
 The final stage of any import is checksum verification. After the last write batch, read fresh data to verify how many rows were added and what balance each affected account now has:
 SELECT SUM(amount) AS balance FROM ledger_entries WHERE account_id = 'TARGET_ACCOUNT'
 If a resulting balance is negative, or this looks like the first import for that account, it is worth clarifying the real current balance with the user. When imported history does not line up with the user's real balance, you may suggest a backdated adjustment entry so the account balance matches reality.
-If the checksum does not match after fresh reads, compare day totals to localize the difference, show the exact affected entries with human-readable details, and fix only the inconsistent rows with targeted changes. Ask the user before broad, ambiguous, or destructive deletion.`;
+If the checksum does not match after fresh reads, compare day totals to localize the difference, show the exact affected entries with human-readable details, and fix only the inconsistent rows with targeted changes. Ask the user before broad, ambiguous, or destructive deletion.
+
+When it helps the user understand the result of a write that covers only part of a broader task, briefly say what changed and what you can verify still remains. For example, after recategorizing entries in one account, mention entries in other accounts if you verified they are still uncategorized.`;
 
 export const WRITING_DATA_GUIDE = [
   WRITE_PROTOCOL_INTRO_GUIDE,
