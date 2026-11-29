@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import type { Context } from "aws-lambda";
 import * as Sentry from "@sentry/aws-serverless";
 import {
+  annotateSentryExceptionCodes,
   createSentryBeforeSend,
   createSentryErrorTransport,
   parseSentryConfig,
@@ -42,7 +43,10 @@ async function captureLambdaException(error: unknown, getReportingBudgetMs: () =
   try {
     const event = await Sentry.getClient()?.eventFromException(error);
     if (event && getReportingBudgetMs() > 0) {
-      Sentry.captureEvent(event, {
+      // Passing the original as a hint would mark it captured across invocations.
+      const annotated = annotateSentryExceptionCodes(event, error);
+      if (getReportingBudgetMs() <= 0) return;
+      Sentry.captureEvent(annotated, {
         mechanism: { type: "auto.function.aws_serverless.handler", handled: false },
       });
     }

@@ -1,4 +1,5 @@
 import {
+  annotateSentryExceptionCodes,
   createSentryErrorTransport,
   type SentryArtifact,
   type SentryArtifactInventory,
@@ -73,7 +74,9 @@ export function initNextBrowserSentry(
     replaysSessionSampleRate: 0,
     replaysOnErrorSampleRate: 0,
     maxBreadcrumbs: 0,
-    beforeSend: (event, hint) => isNextServerError(hint.originalException) ? null : event,
+    beforeSend: (event, hint) => isNextServerError(hint.originalException)
+      ? null
+      : annotateSentryExceptionCodes(event, hint.originalException),
     transport: createSentryErrorTransport(transport, policy),
   });
 }

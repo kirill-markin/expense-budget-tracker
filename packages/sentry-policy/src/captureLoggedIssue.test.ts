@@ -29,8 +29,8 @@ test("scoped capture reconstructs issue metadata at both SDK privacy passes", as
     dsn: DSN,
     stackParser: createStackParser(nodeStackLineParser(undefined)),
     integrations: [dedupeIntegration()],
-    beforeSend: (event) => {
-      const filtered = beforeSend(event);
+    beforeSend: (event, hint) => {
+      const filtered = beforeSend(event, hint);
       if (filtered) prepared.push(structuredClone(filtered));
       return filtered;
     },
@@ -53,7 +53,7 @@ test("scoped capture reconstructs issue metadata at both SDK privacy passes", as
     client.init();
     try {
       captureLoggedWarning({ issue: WARNING, error: null });
-      captureLoggedWarning({ issue: WARNING, error: makeError(SECRET) });
+      captureLoggedWarning({ issue: WARNING, error: Object.assign(makeError(SECRET), { code: "ETIMEDOUT" }) });
       captureLoggedError({ issue: ERROR, error: makeError(SECRET) });
       captureLoggedError({ issue: "web.api.unexpected", error: makeError(SECRET) });
       const stackless = new Error(SECRET);
@@ -78,14 +78,19 @@ test("scoped capture reconstructs issue metadata at both SDK privacy passes", as
     assert.deepEqual(event.fingerprint, [WARNING]);
   }
   assert.equal(warning.exception, undefined);
-  for (const event of [warningWithStack, error, otherIssue]) {
+  for (const [event, description] of [
+    [warningWithStack, "A network operation timed out."],
+    [error, "An operation received an incompatible value."],
+    [otherIssue, "An operation received an incompatible value."],
+  ] as const) {
     assert.deepEqual(event.exception?.values?.[0].stacktrace?.frames, [
       { filename: CODE_FILE, abs_path: undefined, lineno: 1, colno: 8, in_app: true },
     ]);
-    assert.equal(event.exception?.values?.[0].value, "Error details withheld");
+    assert.equal(event.exception?.values?.[0].value, description);
     assert.deepEqual(event.debug_meta?.images, [{ type: "sourcemap", code_file: CODE_FILE, debug_id: DEBUG_ID }]);
     assert.equal(event.release, POLICY.metadata.release);
   }
+  assert.deepEqual(warningWithStack.exception?.values?.[0].mechanism?.data, { code: "ETIMEDOUT" });
   assert.equal(error.level, "error");
   assert.deepEqual(error.tags, { service: "web", app_issue: ERROR });
   assert.deepEqual(error.fingerprint, ["{{ default }}", ERROR]);
@@ -95,7 +100,7 @@ test("scoped capture reconstructs issue metadata at both SDK privacy passes", as
   assert.deepEqual(ordinary.tags, { service: "web" });
   assert.equal(ordinary.level, "error");
   assert.equal(ordinary.fingerprint, undefined);
-  assert.equal(ordinary.message, "Error details withheld");
+  assert.equal(ordinary.message, "An application error occurred.");
 });
 
 test("the transport strips unregistered issue markers even when the SDK skips beforeSend", async () => {
@@ -128,7 +133,7 @@ test("the transport strips unregistered issue markers even when the SDK skips be
     assert.deepEqual(sent.at(-1)?.[1][0][1], filtered);
     assert.deepEqual(filtered.tags, { service: "web" });
     assert.equal(filtered.fingerprint, undefined);
-    assert.equal(filtered.message, "Error details withheld");
+    assert.equal(filtered.message, "An application error occurred.");
   }
   assert.equal(sent.length, 4);
   assert.ok(!JSON.stringify(sent).includes(SECRET));
@@ -164,7 +169,8 @@ test("reused errors stay pristine and a throwing stack accessor leaves the clien
   Object.defineProperty(unreadable, "stack", {
     get() { throw new Error(SECRET); },
   });
-  const reused = Object.assign(new Error(SECRET, { cause: new TypeError(SECRET) }), { digest: "test-digest" });
+  const cause = Object.assign(new TypeError(SECRET), { code: "23505" });
+  const reused = Object.assign(new Error(SECRET, { cause }), { digest: "test-digest" });
   const originalKeys = Reflect.ownKeys(reused);
   const sent: Envelope[] = [];
   const beforeSend = createSentryBeforeSend(POLICY);
@@ -176,7 +182,7 @@ test("reused errors stay pristine and a throwing stack accessor leaves the clien
       const error = hint.originalException;
       assert.ok(error && typeof error === "object" && "digest" in error);
       assert.equal(error.digest, reused.digest);
-      return beforeSend(event);
+      return beforeSend(event, hint);
     },
     transport: createSentryErrorTransport((): Transport => ({
       send: async (envelope) => {
@@ -210,6 +216,7 @@ test("reused errors stay pristine and a throwing stack accessor leaves the clien
     const event = envelope[1][0][1] as Event;
     assert.deepEqual(event.tags, { service: "web", app_issue: ERROR });
     assert.deepEqual(event.exception?.values?.map((value) => value.type), ["TypeError", "Error"]);
+    assert.deepEqual(event.exception?.values?.[0].mechanism?.data, { code: "23505" });
   }
   assert.ok(!JSON.stringify(sent).includes(SECRET));
 });

@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, request, type IncomingMessage } from "node:http";
+import https from "node:https";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
+import { compileFunction } from "node:vm";
 import type { Context } from "aws-lambda";
 import * as Sentry from "@sentry/aws-serverless";
 import { captureLoggedError } from "@expense-budget-tracker/sentry-policy";
 
 import { createLambdaSentryWrapper } from "../lambda/sentry";
+
+const DEBUG_ID = "12345678-abcd-1234-abcd-123456789abc";
 
 function sentryDebugIdFile(t: TestContext): URL {
   const directory: string = mkdtempSync(join(__dirname, ".sentry-test-"));
@@ -20,7 +27,7 @@ function sentryDebugIdFile(t: TestContext): URL {
     }
   });
   const file: string = join(directory, "sentry-debug-id");
-  writeFileSync(file, "12345678-abcd-1234-abcd-123456789abc\n");
+  writeFileSync(file, `${DEBUG_ID}\n`);
 
   const settings = {
     SENTRY_DSN: "https://0123456789abcdef0123456789abcdef@example.invalid/123",
@@ -43,10 +50,16 @@ function lambdaContext(getRemainingTimeInMillis: () => number): Context {
   return { callbackWaitsForEmptyEventLoop: true, getRemainingTimeInMillis } as Context;
 }
 
-test("checks the response reserve before and after exception conversion", async (t) => {
+test("checks the response reserve before conversion and after diagnostic annotation", async (t) => {
   let remainingMs: number = 2_000;
   let remainingAfterFailure: number = 50;
-  const fault = new Error("synthetic invocation fault");
+  let exhaustDuringConversion: boolean = true;
+  const fault = new Proxy(Object.assign(new Error("synthetic invocation fault"), { code: "ETIMEDOUT" }), {
+    getOwnPropertyDescriptor(target, property) {
+      if (property === "code") remainingMs = 50;
+      return Reflect.getOwnPropertyDescriptor(target, property);
+    },
+  });
   const response = { statusCode: 200 };
   const handler = createLambdaSentryWrapper("api", sentryDebugIdFile(t))(async (shouldThrow: boolean, context: Context) => {
     assert.equal(context.callbackWaitsForEmptyEventLoop, false);
@@ -60,9 +73,10 @@ test("checks the response reserve before and after exception conversion", async 
   const send = t.mock.method(transport, "send", async () => ({}));
   const convertException = client.eventFromException.bind(client);
   const eventFromException = t.mock.method(client, "eventFromException", (error: unknown) => {
-    remainingMs = 50;
+    if (exhaustDuringConversion) remainingMs = 50;
     return convertException(error);
   });
+  const captureEvent = t.mock.method(client, "captureEvent");
   const flush = t.mock.method(client, "flush", async () => true);
 
   await assert.rejects(handler(true, lambdaContext(() => remainingMs)), (error: unknown) => error === fault);
@@ -73,6 +87,12 @@ test("checks the response reserve before and after exception conversion", async 
   remainingAfterFailure = 150;
   await assert.rejects(handler(true, lambdaContext(() => remainingMs)), (error: unknown) => error === fault);
   assert.equal(eventFromException.mock.callCount(), 1);
+
+  exhaustDuringConversion = false;
+  await assert.rejects(handler(true, lambdaContext(() => remainingMs)), (error: unknown) => error === fault);
+  assert.equal(eventFromException.mock.callCount(), 2);
+  assert.equal(remainingMs, 50);
+  assert.equal(captureEvent.mock.callCount(), 0);
   assert.equal(flush.mock.callCount(), 0);
   assert.equal(send.mock.callCount(), 0);
 });
@@ -152,29 +172,62 @@ test("unrelated Lambda services ignore gateway request timestamps", async (t) =>
   assert.equal(await handler(gatewayEvents.api, lambdaContext(() => 2_000)), true);
 });
 
-test("reports uncaught failures once per invocation without annotating the error", async (t) => {
-  const fault = new Error("synthetic invocation fault");
+test("sends vetted codes once per invocation without annotating the original error", { timeout: 3_000 }, async (t) => {
+  const envelopes: string[] = [];
+  const sink = createServer(async (incoming, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of incoming) chunks.push(chunk);
+    envelopes.push(Buffer.concat(chunks).toString("utf8"));
+    response.end("{}");
+  });
+  sink.listen(0, "127.0.0.1");
+  t.after(() => {
+    sink.close();
+    sink.closeAllConnections();
+  });
+  await once(sink, "listening");
+  const address = sink.address();
+  assert.ok(address && typeof address === "object");
+
+  // Route the SDK's serialized HTTPS envelope to a local HTTP sink.
+  const redirect = t.mock.method(https, "request", (options: https.RequestOptions, respond: (response: IncomingMessage) => void) =>
+    request({ hostname: address.address, port: address.port, method: options.method, path: options.path }, respond));
+  syncBuiltinESMExports();
+  t.after(() => {
+    redirect.mock.restore();
+    syncBuiltinESMExports();
+  });
+
+  const privateMessage = "synthetic private invocation fault";
+  const makeError = compileFunction("return new Error(message);", ["message"], { filename: "/var/task/index.mjs" });
+  const fault: Error = Object.assign(makeError(privateMessage), { code: "23505" });
   const propertyKeys = Reflect.ownKeys(fault);
   const handler = createLambdaSentryWrapper("api", sentryDebugIdFile(t))(async (_event: undefined, _context: Context) => { throw fault; });
-  const transport = Sentry.getClient()?.getTransport();
-  assert.ok(transport);
-  const send = t.mock.method(transport, "send", async (_envelope: Parameters<typeof transport.send>[0]) => ({}));
 
   for (let invocation = 0; invocation < 2; invocation += 1) {
     await assert.rejects(handler(undefined, lambdaContext(() => 2_000)), (error: unknown) => error === fault);
-    assert.equal(send.mock.callCount(), invocation + 1);
-    const item = send.mock.calls[invocation]?.arguments[0]?.[1][0];
-    assert.ok(item);
-    assert.equal(item[0].type, "event");
-    const event = item[1] as Awaited<ReturnType<Sentry.NodeClient["eventFromException"]>>;
-    assert.equal(event.exception?.values?.[0]?.mechanism?.handled, false);
+    assert.equal(envelopes.length, invocation + 1);
+    const body = envelopes[invocation];
+    assert.ok(!body.includes(privateMessage));
+    const lines = body.split("\n");
+    assert.equal(lines.length, 3);
+    assert.deepEqual(JSON.parse(lines[1]), { type: "event" });
+    const event: Awaited<ReturnType<Sentry.NodeClient["eventFromException"]>> = JSON.parse(lines[2]);
+    const exception = event.exception?.values?.[0];
+    assert.equal(exception?.mechanism?.handled, false);
+    assert.deepEqual(exception?.mechanism?.data, { code: "23505" });
+    assert.equal(exception?.value, "A database uniqueness constraint was violated.");
+    assert.equal(exception?.stacktrace?.frames?.at(-1)?.filename, "/var/task/index.mjs");
+    assert.deepEqual(event.debug_meta?.images, [{
+      type: "sourcemap", code_file: "/var/task/index.mjs", debug_id: DEBUG_ID,
+    }]);
     assert.equal(event.release, "image-check-release");
     assert.deepEqual(Reflect.ownKeys(fault), propertyKeys);
   }
 });
 
 test("delivers one sanitized handled event only while the invocation has time to report it", async (t) => {
-  const fault = new Error("private SQL and credentials");
+  const fault = Object.assign(new Error("private SQL and credentials"), { code: "23505" });
   fault.stack = "Error: private SQL and credentials\n    at query (file:///var/task/index.mjs:23:45)";
   const response = { statusCode: 500 };
   let reportAfterResponse: (() => void) | undefined;
@@ -205,6 +258,11 @@ test("delivers one sanitized handled event only while the invocation has time to
   assert.doesNotMatch(JSON.stringify(event), /private SQL|credentials|query/u);
   assert.deepEqual(event.tags, { service: "api", app_issue: "backend.api.unavailable" });
   assert.deepEqual(event.fingerprint, ["{{ default }}", "backend.api.unavailable"]);
+  const exception = event.exception?.values?.[0];
+  assert.equal(exception?.mechanism?.handled, true);
+  assert.deepEqual(exception?.mechanism?.data, { code: "23505" });
+  assert.equal(exception?.value, "A database uniqueness constraint was violated.");
+  assert.equal(exception?.stacktrace?.frames?.at(-1)?.filename, "/var/task/index.mjs");
   assert.deepEqual(event.debug_meta?.images, [{
     type: "sourcemap",
     code_file: "/var/task/index.mjs",

@@ -64,8 +64,20 @@ test("Next browser transport trusts only registered same-origin URLs", async () 
     registerChunk(CHUNK, ENTRY_ID, 0);
     registerChunk(FOREIGN_CHUNK, OTHER_ID, 0);
 
-    captureNextBrowserError(browserError(CHUNK));
+    let codeReads = 0;
+    const unknownCode = Object.assign(browserError(CHUNK), { code: PRIVATE });
+    const codeAccessor = Object.defineProperty(browserError(CHUNK), "code", {
+      get() {
+        codeReads += 1;
+        throw new Error("Original error code accessor was invoked");
+      },
+    });
+    const databaseError = Object.assign(browserError(CHUNK), { code: "23505" });
+    const group = new AggregateError([unknownCode, databaseError, codeAccessor], PRIVATE);
+    const error = Object.assign(browserError(CHUNK), { cause: group, code: "ETIMEDOUT" });
+    captureNextBrowserError(error);
     assert.equal(await Sentry.flush(1000), true);
+    assert.equal(codeReads, 0);
 
     registerChunk(CHUNK, OTHER_ID, 2);
     registerChunk(LAZY_CHUNK, LAZY_ID, 0);
@@ -85,6 +97,17 @@ test("Next browser transport trusts only registered same-origin URLs", async () 
     assert.equal(await Sentry.flush(1000), true);
 
     assert.equal(sent.length, 7);
+    const linked = sent[0][1][0][1].exception.values;
+    assert.deepEqual(linked.map(({ mechanism }) => [mechanism.source, mechanism.data?.code]), [
+      ["errors[2]", undefined],
+      ["errors[1]", "23505"],
+      ["errors[0]", undefined],
+      ["cause", undefined],
+      [undefined, "ETIMEDOUT"],
+    ]);
+    const databaseException = linked[1];
+    assert.equal(databaseException.value, "A database uniqueness constraint was violated.");
+    assert.equal(databaseException.stacktrace.frames.at(-1).filename, CANONICAL_CHUNK);
     for (const [index, codeFile, debugId] of [
       [0, CANONICAL_CHUNK, ENTRY_ID],
       [1, "app:///_next/static/chunks/lazy.js", LAZY_ID],
@@ -100,6 +123,24 @@ test("Next browser transport trusts only registered same-origin URLs", async () 
       assert.equal(event.debug_meta, undefined);
       assert.equal(event.exception.values[0].stacktrace, undefined);
     }
+
+    const embedded = Object.assign(browserError(CHUNK), { code: "ETIMEDOUT" });
+    Sentry.captureException({ error: embedded, code: "ECONNRESET" });
+    assert.equal(await Sentry.flush(1000), true);
+    assert.equal(sent.length, 8);
+    const synthetic = sent[7][1][0][1].exception.values[0];
+    assert.equal(synthetic.mechanism.synthetic, true);
+    assert.equal(synthetic.mechanism.data?.code, undefined);
+    assert.equal(synthetic.stacktrace.frames.at(-1).filename, CANONICAL_CHUNK);
+
+    const wrapped = Object.assign(browserError(CHUNK), { code: "ETIMEDOUT" });
+    Sentry.captureException(Object.assign(new ErrorEvent("error", { error: wrapped }), { code: "ECONNRESET" }));
+    assert.equal(await Sentry.flush(1000), true);
+    assert.equal(sent.length, 9);
+    const errorEvent = sent[8][1][0][1].exception.values[0];
+    assert.equal(errorEvent.mechanism.synthetic, undefined);
+    assert.equal(errorEvent.mechanism.data?.code, undefined);
+    assert.equal(errorEvent.stacktrace.frames.at(-1).filename, CANONICAL_CHUNK);
     assert.ok(!JSON.stringify(sent).includes(PRIVATE));
   } finally {
     await client.close(1000);
@@ -227,7 +268,8 @@ test("budget reporting captures handled browser failures and keeps routine diagn
 
   const saveError = browserError(CHUNK);
   logBudgetTableError({ operation: "save-base", error: saveError, detail: PRIVATE });
-  logBudgetTableWarning({ operation: "recover-adjustment", error: browserError(CHUNK), detail: PRIVATE });
+  const recoveryError = Object.assign(browserError(CHUNK), { code: "ETIMEDOUT" });
+  logBudgetTableWarning({ operation: "recover-adjustment", error: recoveryError, detail: PRIVATE });
   logBudgetTableError({ operation: "flush-adjustment", error: saveError });
 
   // Let the deferred capture import settle before flushing the initialized SDK.
@@ -254,5 +296,11 @@ test("budget reporting captures handled browser failures and keeps routine diagn
     },
   ]);
   assert.ok(events.every((event) => event.debug_meta.images[0].code_file === CANONICAL_CHUNK));
+  const warning = events.find((event) => event.level === "warning");
+  assert.equal(warning.message, "web.budget.recovery_degraded");
+  const warningException = warning.exception.values[0];
+  assert.deepEqual(warningException.mechanism.data, { code: "ETIMEDOUT" });
+  assert.equal(warningException.value, "A network operation timed out.");
+  assert.equal(warningException.stacktrace.frames.at(-1).filename, CANONICAL_CHUNK);
   assert.ok(!JSON.stringify(sent).includes(PRIVATE));
 });
