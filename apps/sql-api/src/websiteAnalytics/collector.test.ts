@@ -76,16 +76,26 @@ const setup = (rules: PolicyRules) => {
   const messages: StoredFact[] = [];
   const outcomes: CollectorOutcome[] = [];
   const state = { now, enabled: true, catalogsRead: 0, proofReads: 0, dailyKeyReads: 0 };
-  const adapters: { fetch: () => Promise<Response>; publish: (fact: StoredFact) => Promise<void> } = {
+  const dailyKeyDays: string[] = [];
+  const adapters: {
+    fetch: () => Promise<Response>;
+    publish: (fact: StoredFact) => Promise<void>;
+    getDailyHashKey: () => Promise<Buffer | undefined>;
+  } = {
     fetch: async () => Response.json(catalog),
     publish: async (fact) => { messages.push(storedFact.parse(JSON.parse(JSON.stringify(fact)))); },
+    getDailyHashKey: async () => DAILY_KEY,
   };
   const runtime = {
     allowEdgePeer: trustedEdgePeer(["192.0.2.0/24", "2001:db8:1::/48"]),
     getEdgeProof: async () => { state.proofReads++; return EDGE_PROOF; },
     rules,
     getVisitorKey: async () => VISITOR_KEY,
-    getDailyHashKey: async () => { state.dailyKeyReads++; return DAILY_KEY; },
+    getDailyHashKey: (day: string) => {
+      state.dailyKeyReads++;
+      dailyKeyDays.push(day);
+      return adapters.getDailyHashKey();
+    },
     publish: (fact: StoredFact) => adapters.publish(fact),
   };
   const collect = createCollector({
@@ -101,7 +111,7 @@ const setup = (rules: PolicyRules) => {
     },
     recordOutcome: (outcome) => { outcomes.push(outcome); },
   });
-  return { collect, state, messages, outcomes, adapters };
+  return { collect, state, messages, outcomes, adapters, dailyKeyDays };
 };
 
 test("the collector is dormant by default and verifies canonical origin and the Cloudflare peer and proof", async () => {
@@ -336,7 +346,7 @@ test("strict event schemas, registered page and link scopes and byte limits stop
 });
 
 test("daily facts use the trusted receipt day and keep the same subject for linked facts within that day", async () => {
-  const { collect, state, messages } = setup(configuredRules);
+  const { collect, state, messages, dailyKeyDays } = setup(configuredRules);
   const region = { "CF-IPCountry": "GB" };
   const view = pageView(now);
   const read = {
@@ -366,8 +376,22 @@ test("daily facts use the trusted receipt day and keep the same subject for link
   assert.notEqual(messages[4]?.subject.subjectKey, messages[0]?.subject.subjectKey);
   assert.notEqual(messages[4]?.event.eventId, messages[0]?.event.eventId);
   assert.equal(messages[5]?.event.pageViewId, messages[4]?.event.eventId);
+  assert.deepEqual(dailyKeyDays, [...Array<string>(5).fill("2026-11-29"), "2026-11-30", "2026-11-30"]);
   assert.ok(!JSON.stringify(messages).includes("Synthetic browser"));
   assert.ok(!JSON.stringify(messages).includes("2001:db8::10"));
+});
+
+test("daily facts are refused when key retrieval or catalog loading crosses midnight", async () => {
+  const midnight = Date.parse("2026-11-30T00:00:00.000Z");
+  for (const boundary of ["key", "catalog"] as const) {
+    const { collect, state, messages, adapters, dailyKeyDays } = setup(configuredRules);
+    state.now = midnight - 1;
+    if (boundary === "key") adapters.getDailyHashKey = async () => { state.now = midnight; return DAILY_KEY; };
+    if (boundary === "catalog") adapters.fetch = async () => { state.now = midnight; return Response.json(catalog); };
+    assertError(await collect(postEvent(pageView(state.now), { "CF-IPCountry": "GB" })), 422, "event_time_invalid");
+    assert.deepEqual(dailyKeyDays, ["2026-11-29"]);
+    assert.equal(messages.length, 0);
+  }
 });
 
 test("catalog failure is closed after cache expiry and publisher failure never acknowledges an event", async () => {

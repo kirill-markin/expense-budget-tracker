@@ -1,7 +1,9 @@
 import { parseVisitorPolicyRules } from "@expense-budget-tracker/agent-shared/website-analytics-policy";
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { SendMessageCommand, SQSClient } from "@aws-sdk/client-sqs";
 import { z } from "zod";
 import { createCollector } from "./websiteAnalytics/collector.js";
+import { createDailyKeyStore } from "./websiteAnalytics/dailyKey.js";
 import { parseSecretKey, trustedEdgePeer } from "./websiteAnalytics/edge.js";
 import { log } from "./websiteAnalytics/log.js";
 import { createCachedSecret, requireSetting } from "./websiteAnalytics/secrets.js";
@@ -13,7 +15,14 @@ const parseKey = (value: string): Buffer => {
   return key;
 };
 
-const signingSecret = z.strictObject({ visitorSigningKey: z.string(), dailyHashKey: z.string() });
+const signingSecret = z.object({ visitorSigningKey: z.string() });
+const dailyKeyClient = new DynamoDBClient({});
+const dailyKeyStore = (env: NodeJS.ProcessEnv) => createDailyKeyStore(
+  dailyKeyClient,
+  requireSetting(env, "ANALYTICS_DAILY_KEY_TABLE"),
+  requireSetting(env, "ANALYTICS_DAILY_KEY_RECORD_ID"),
+  Date.now,
+);
 
 const createRuntime = (env: NodeJS.ProcessEnv) => {
   const rules = parseVisitorPolicyRules(env.ANALYTICS_VISITOR_POLICY, {
@@ -24,11 +33,9 @@ const createRuntime = (env: NodeJS.ProcessEnv) => {
   const cidrs = requireSetting(env, "ANALYTICS_EDGE_CIDRS").split(",").map((cidr) => cidr.trim());
   const allowEdgePeer = trustedEdgePeer(cidrs);
   const getEdgeProof = createCachedSecret(requireSetting(env, "ANALYTICS_EDGE_SECRET_ARN"), parseKey);
-  const getSigningKeys = createCachedSecret(requireSetting(env, "ANALYTICS_SIGNING_SECRET_ARN"), (value) => {
-    const { visitorSigningKey, dailyHashKey } = signingSecret.parse(JSON.parse(value));
-    if (visitorSigningKey === dailyHashKey) throw new Error("Analytics signing and daily hash keys must be distinct");
-    return { visitor: parseKey(visitorSigningKey), dailyHash: parseKey(dailyHashKey) };
-  });
+  const getVisitorKey = createCachedSecret(requireSetting(env, "ANALYTICS_SIGNING_SECRET_ARN"), (value) =>
+    parseKey(signingSecret.parse(JSON.parse(value)).visitorSigningKey));
+  const { getDailyHashKey } = dailyKeyStore(env);
   const queueUrl = requireSetting(env, "ANALYTICS_QUEUE_URL");
   const sqs = new SQSClient({});
   const publish = async (fact: StoredFact): Promise<void> => {
@@ -38,11 +45,7 @@ const createRuntime = (env: NodeJS.ProcessEnv) => {
     if (!result.MessageId) throw new Error("Analytics queue did not acknowledge the message");
   };
 
-  return {
-    allowEdgePeer, getEdgeProof, rules, publish,
-    getVisitorKey: async (): Promise<Buffer> => (await getSigningKeys()).visitor,
-    getDailyHashKey: async (): Promise<Buffer> => (await getSigningKeys()).dailyHash,
-  };
+  return { allowEdgePeer, getEdgeProof, rules, publish, getVisitorKey, getDailyHashKey };
 };
 
 let runtime: ReturnType<typeof createRuntime> | undefined;
@@ -53,3 +56,13 @@ export const handler = createCollector({
   now: Date.now,
   recordOutcome: (outcome) => log({ action: "collector_outcome", ...outcome }),
 });
+
+export const dailyKeyExpiryHandler = async (): Promise<{ advanced: boolean }> => {
+  try {
+    const advanced = await dailyKeyStore(process.env).expire();
+    log({ action: "daily_key_expiry_succeeded", advanced });
+    return { advanced };
+  } catch {
+    throw new Error("website_analytics_daily_key_expiry_failed");
+  }
+};

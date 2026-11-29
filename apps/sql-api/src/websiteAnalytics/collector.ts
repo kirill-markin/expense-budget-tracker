@@ -38,7 +38,7 @@ type CollectorRuntime = Readonly<{
   getEdgeProof: () => Promise<Buffer>;
   rules: PolicyRules;
   getVisitorKey: () => Promise<Buffer>;
-  getDailyHashKey: () => Promise<Buffer>;
+  getDailyHashKey: (day: string) => Promise<Buffer | undefined>;
   publish: (fact: StoredFact) => Promise<void>;
 }>;
 type CollectorDependencies = Readonly<{
@@ -91,6 +91,7 @@ const resolveSubject = async (
   nowMs: number,
   occurredAt: string,
   receivedAt: string,
+  isCurrentDay: (day: string) => boolean,
 ): Promise<FactSubject | CollectorError> => {
   if (request.visitorToken !== undefined) {
     const claims = verifyVisitor(await runtime.getVisitorKey(), request.visitorToken, nowMs);
@@ -105,11 +106,14 @@ const resolveSubject = async (
   const day = utcDay(receivedAt);
   if (day !== utcDay(occurredAt)) return "event_time_invalid";
   const input = dailyHashInput(headers);
-  return input === undefined ? "cookieless_unavailable" : dailySubject(await runtime.getDailyHashKey(), day, input);
+  if (input === undefined) return "cookieless_unavailable";
+  const key = await runtime.getDailyHashKey(day);
+  return key === undefined || !isCurrentDay(day) ? "event_time_invalid" : dailySubject(key, day, input);
 };
 
 export const createCollector = (dependencies: CollectorDependencies) => {
   const loadCatalog = createCatalogLoader(dependencies.fetchCatalog, dependencies.now);
+  const isCurrentDay = (day: string): boolean => day === utcDay(new Date(dependencies.now()).toISOString());
 
   return async (event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> => {
     const headers = requestHeaders(event);
@@ -183,7 +187,7 @@ export const createCollector = (dependencies: CollectorDependencies) => {
       const occurredAt = new Date(occurredMs).toISOString();
       const receivedAt = new Date(nowMs).toISOString();
 
-      const eligibleSubject = await resolveSubject(request, policy, headers, runtime, nowMs, occurredAt, receivedAt);
+      const eligibleSubject = await resolveSubject(request, policy, headers, runtime, nowMs, occurredAt, receivedAt, isCurrentDay);
       if (typeof eligibleSubject === "string") return reject(eligibleSubject);
       // The producer omits the parent when a view has not been acknowledged or the binding changes.
       const subject = request.name !== "site_page_viewed" && request.pageViewId === undefined
@@ -199,6 +203,9 @@ export const createCollector = (dependencies: CollectorDependencies) => {
         return reject("catalog_unavailable");
       }
 
+      if (eligibleSubject.subjectKind === "daily_hash" && !isCurrentDay(eligibleSubject.subjectDay)) {
+        return reject("event_time_invalid");
+      }
       try {
         await runtime.publish(toStoredFact(request, occurredAt, receivedAt, subject));
       } catch {
