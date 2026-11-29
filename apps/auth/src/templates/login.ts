@@ -281,7 +281,7 @@ export const renderLoginPage = (
 <body>
   <div class="login-page">
     <header class="login-header">
-      <a href="${escapeHtml(websiteUrl)}">Expense Budget Tracker</a>
+      <a href="${escapeHtml(websiteUrl)}" lang="en" dir="ltr">Nentaf: expense budget tracker</a>
     </header>
     <div class="login-card">
       <details class="login-lang" id="lang-picker">
