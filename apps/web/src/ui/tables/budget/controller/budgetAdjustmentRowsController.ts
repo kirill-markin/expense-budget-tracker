@@ -44,6 +44,7 @@ import {
   type DeleteBudgetAdjustmentOutcome,
 } from "@/ui/tables/budget/budgetTableApi";
 import { getAffectedYears } from "@/ui/tables/budget/budgetTableLogic";
+import { BudgetAdjustmentUnavailableError, logBudgetTableError } from "@/ui/tables/budget/table/logBudgetTableError";
 
 export type BudgetAdjustmentCellLocation = Readonly<{
   month: string;
@@ -145,6 +146,12 @@ export type BudgetAdjustmentRowsController =
   BudgetAdjustmentRowsControllerState & BudgetAdjustmentRowsControllerCommands;
 
 type TimerHandle = ReturnType<typeof setTimeout>;
+
+const ADJUSTMENT_ERROR_OPERATIONS = {
+  create: "create-adjustment",
+  patch: "flush-adjustment",
+  delete: "delete-adjustment",
+} as const;
 
 export type BudgetAdjustmentRowsControllerDependencies = Readonly<{
   initialAdjustments: ReadonlyArray<BudgetAdjustment>;
@@ -256,7 +263,7 @@ export const createBudgetAdjustmentRowsController = (
   let pendingRangeCount = 0;
 
   const getDisposedError = (operation: string): Error | null => disposed
-    ? new Error(`Cannot ${operation}: controller is disposed`)
+    ? new BudgetAdjustmentUnavailableError(`Cannot ${operation}: controller is disposed`)
     : null;
 
   const createSnapshot = (): BudgetAdjustmentRowsControllerState => ({
@@ -338,6 +345,7 @@ export const createBudgetAdjustmentRowsController = (
       httpStatus: getHttpStatus(error),
       action: requiresRefresh ? "refresh-range" : "retry-save",
     });
+    logBudgetTableError({ operation: ADJUSTMENT_ERROR_OPERATIONS[operation], error });
   };
 
   const canDiscardOptimisticRow = (adjustmentId: string): boolean => {
@@ -543,7 +551,7 @@ export const createBudgetAdjustmentRowsController = (
     const active = activeFlushes.get(adjustmentId);
     if (active !== undefined) return active;
     if (!reconciliation.rows.some((row): boolean => row.adjustmentId === adjustmentId)) {
-      return Promise.reject(new Error(
+      return Promise.reject(new BudgetAdjustmentUnavailableError(
         `Cannot flush missing budget adjustment "${adjustmentId}"`,
       ));
     }
@@ -627,7 +635,7 @@ export const createBudgetAdjustmentRowsController = (
     const disposedError = getDisposedError(`delete budget adjustment "${adjustmentId}"`);
     if (disposedError !== null) return Promise.reject(disposedError);
     if (!reconciliation.rows.some((row): boolean => row.adjustmentId === adjustmentId)) {
-      return Promise.reject(new Error(
+      return Promise.reject(new BudgetAdjustmentUnavailableError(
         `Cannot delete missing budget adjustment "${adjustmentId}"`,
       ));
     }

@@ -359,8 +359,6 @@ export const useBudgetTableYearTotals = ({
       yearFetchingRef.current.set(year, revision);
       const request = buildYearTotalRequest(year, currentMonth);
       const fetchObservedYear = async (): Promise<void> => {
-        const operation = `year total background fetch for ${year}`;
-
         while (true) {
           if (
             lifecycleSignal.aborted
@@ -427,10 +425,11 @@ export const useBudgetTableYearTotals = ({
             if (retryDelayMs === null) {
               throw error;
             }
-            logBudgetTableWarning(
-              `${operation} retrying in ${retryDelayMs}ms after attempt ${completedAttemptCount}`,
+            logBudgetTableWarning({
+              operation: "year-totals-retry",
+              detail: `retrying for ${year} in ${retryDelayMs}ms after attempt ${completedAttemptCount}`,
               error,
-            );
+            });
             const waitOutcome = await waitForBudgetBackgroundRetry(
               retryDelayMs,
               lifecycleSignal,
@@ -495,10 +494,11 @@ export const useBudgetTableYearTotals = ({
           progress: cycleCompletion.progress,
         });
         if (cycleCompletion.retryDelayMs === null) {
-          logBudgetTableError(
-            `year total background fetch for ${year} after ${cycleCompletion.progress.completedCycleCount} cycles`,
-            failure,
-          );
+          logBudgetTableError({
+            operation: "load-year-totals",
+            detail: `exhausted ${cycleCompletion.progress.completedCycleCount} cycles for ${year}`,
+            error: failure,
+          });
           // Nothing is going to refresh this year any more, so the retained
           // entry has nothing left to wait for and goes with its stale mark.
           setStaleYears((previous): ReadonlySet<string> => (
@@ -510,10 +510,11 @@ export const useBudgetTableYearTotals = ({
           return;
         }
 
-        logBudgetTableWarning(
-          `year total background fetch for ${year} retrying cycle ${cycleCompletion.progress.completedCycleCount + 1} in ${cycleCompletion.retryDelayMs}ms`,
-          failure,
-        );
+        logBudgetTableWarning({
+          operation: "year-totals-retry",
+          detail: `retrying cycle ${cycleCompletion.progress.completedCycleCount + 1} for ${year} in ${cycleCompletion.retryDelayMs}ms`,
+          error: failure,
+        });
         const timeoutId = window.setTimeout((): void => {
           const scheduledRetry = yearRetryTimerRef.current.get(year);
           if (
