@@ -172,9 +172,9 @@ export default async function RootLayout(props: Readonly<{ children: React.React
                         )}
                         <FilteredBanner />
                         <header className="topbar">
-                          <DemoLocaleLink href="/" className="topbar-brand">
-                            <span className="brand-full">{t(locale, "brand.full")}</span>
-                            <span className="brand-short">{t(locale, "brand.short")}</span>
+                          <DemoLocaleLink href="/" className="topbar-brand" lang="en" dir="ltr">
+                            <span className="brand-full">Nentaf: expense budget tracker</span>
+                            <span className="brand-short">Nentaf</span>
                           </DemoLocaleLink>
                           <div className="topbar-controls">
                             <ModeToggle isDemoMode={demo} />

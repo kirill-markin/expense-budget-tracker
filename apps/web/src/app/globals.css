@@ -15,6 +15,8 @@ html[data-lowercase="true"] *::placeholder {
 }
 
 html[data-lowercase="true"] :is(pre, code, kbd, samp),
-html[data-lowercase="true"] :is(pre, code, kbd, samp) * {
+html[data-lowercase="true"] :is(pre, code, kbd, samp) *,
+html[data-lowercase="true"] .topbar-brand,
+html[data-lowercase="true"] .topbar-brand * {
   text-transform: none !important;
 }
