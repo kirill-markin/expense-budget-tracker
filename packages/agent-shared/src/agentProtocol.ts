@@ -105,7 +105,9 @@ const WRITE_PROGRESS_GUIDE = `### Progress and resuming
 
 Keep an explicit progress ledger for every multi-batch change. Track source row indices or ranges internally when available, otherwise stable source markers such as timestamps, external IDs, or account-specific ordered chunks. In user-facing progress updates, describe checkpoints with batch counts and human-readable boundaries such as dates, descriptions, and amounts instead of raw row numbers or internal IDs.
 After each successful probe or batch, state which checkpoint is completed and which one is next pending. Never claim a checkpoint as completed before its call succeeded.
-On a later message such as "continue", do not restart planning. Resume from the last explicitly completed checkpoint recorded in the same session unless a fresh read proves that checkpoint is wrong. After an interruption, reconcile the last completed checkpoint from earlier results and your own progress notes first, then continue from the next unfinished checkpoint.`;
+On a later message such as "continue", do not restart planning. Resume from the last explicitly completed checkpoint recorded in the same session unless a fresh read proves that checkpoint is wrong. After an interruption, reconcile the last completed checkpoint from earlier results and your own progress notes first, then continue from the next unfinished checkpoint.
+
+Before resuming an interrupted write for an approved two-sided transfer, run a fresh read of ledger_entries in the affected workspace. Use the original write's event_id or an entry_id captured from that write to identify the transfer and check which approved legs committed. Insert only approved legs confirmed missing, reusing the committed leg's event_id when completing a partial pair. If it is unclear whether a matching row belongs to the approved transfer, pause for clarification. Leave deliberately unpaired transfers alone.`;
 
 const WRITE_FINAL_VERIFICATION_GUIDE = `### Final verification
 
