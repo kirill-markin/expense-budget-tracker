@@ -15,7 +15,16 @@
  * that header is dropped first, so a caller cannot inject one.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { JwtExpiredError } from "aws-jwt-verify/error";
+import {
+  JwtExpiredError,
+  JwtInvalidClaimError,
+  JwtInvalidSignatureAlgorithmError,
+  JwtInvalidSignatureError,
+  JwtParseError,
+  JwtWithoutValidKidError,
+  KidNotFoundInJwksError,
+  WaitPeriodNotYetEndedJwkError,
+} from "aws-jwt-verify/error";
 import { readCognitoIdTokenClientId } from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
 import type { JsonObject } from "aws-jwt-verify/safe-json-parse";
 import { decideAdminAccess } from "@/server/access";
@@ -23,13 +32,14 @@ import {
   buildClearedSessionCookieHeaders,
   buildSessionCookieHeaders,
   getJwtVerifier,
+  isCognitoRefreshRejection,
   refreshTokens,
   type RefreshResult,
 } from "@/server/cognitoAuth";
 import { getAdminConfig, type AdminConfig, type CognitoAuthConfig } from "@/server/config";
 import { queryReport } from "@/server/db";
 import { ADMIN_EMAIL_HEADER } from "@/server/identity";
-import { log } from "@/server/logger";
+import { log, reportAdminError } from "@/server/logger";
 
 const LOCAL_ADMIN_EMAIL = "local-admin@localhost";
 const FORBIDDEN_PATH = "/forbidden";
@@ -123,6 +133,15 @@ const redirectToLogin = (
 
 const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
+const isSessionTokenRejection = (error: Error): boolean =>
+  error instanceof JwtParseError
+  || error instanceof JwtInvalidClaimError
+  || error instanceof JwtInvalidSignatureError
+  || error instanceof JwtInvalidSignatureAlgorithmError
+  || error instanceof JwtWithoutValidKidError
+  || error instanceof KidNotFoundInJwksError
+  || error instanceof WaitPeriodNotYetEndedJwkError;
+
 const isLoopbackHost = (hostHeader: string | null): boolean => {
   if (hostHeader === null) return false;
   try {
@@ -166,6 +185,9 @@ const verifySession = async (
   } catch (error) {
     if (!(error instanceof JwtExpiredError)) {
       log({ domain: "admin_auth", action: "session_invalid", error: errorMessage(error) });
+      if (error instanceof Error && !isSessionTokenRejection(error)) {
+        reportAdminError({ issue: "admin.session_verification_failed", error });
+      }
       return { clearCookies: true };
     }
     // Signature verification precedes expiry; the token-use, client, and nbf checks follow it.
@@ -184,13 +206,22 @@ const verifySession = async (
   try {
     const refreshed = await refreshTokens(auth, refreshCookie, clientId);
     const claims = await verifier.verify(refreshed.idToken, { clientId });
-    if (claims.sub !== subject || claims.aud !== clientId || typeof claims.exp !== "number") {
-      throw new Error("Refreshed Cognito ID token must match the session subject and client and have an expiry");
+    const invalidClaimsMessage = "Refreshed Cognito ID token must match the session subject and client and have an expiry";
+    if (typeof claims.sub !== "string" || claims.sub === ""
+      || claims.aud !== clientId || typeof claims.exp !== "number") {
+      throw new Error(invalidClaimsMessage);
+    }
+    if (claims.sub !== subject) {
+      log({ domain: "admin_auth", action: "refresh_failed", error: invalidClaimsMessage });
+      return { clearCookies: true };
     }
     log({ domain: "admin_auth", action: "refresh" });
     return { claims, refreshed };
   } catch (error) {
     log({ domain: "admin_auth", action: "refresh_failed", error: errorMessage(error) });
+    if (error instanceof Error && !isCognitoRefreshRejection(error)) {
+      reportAdminError({ issue: "admin.session_refresh_failed", error });
+    }
     return { clearCookies: true };
   }
 };

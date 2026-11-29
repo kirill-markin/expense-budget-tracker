@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { ReactElement } from "react";
 
-import { log } from "@/server/logger";
+import { log, reportAdminError } from "@/server/logger";
 import { loadWhoOpenedBuckets, loadWhoTrackedBuckets } from "@/server/reports/newReturning";
 import {
   defaultDateRange,
@@ -155,6 +155,7 @@ export default async function Level1MetricsPage(
       action: "website_overview_failed",
       error: error instanceof Error ? error.message : String(error),
     });
+    if (error instanceof Error) reportAdminError({ issue: "admin.report_failed", error });
     return { status: "failed", buckets: [] } as const;
   });
   const [openedBuckets, trackedBuckets, { status: websiteStatus, buckets: websiteBuckets }] = await Promise.all([

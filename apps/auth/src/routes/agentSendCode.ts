@@ -14,9 +14,9 @@ import {
 } from "../server/otp/otpChallengeStore.js";
 import { buildErrorEnvelope, buildSuccessEnvelope, buildVerifyCodeAction } from "../server/agent/agentEnvelope.js";
 import { getClientIp } from "../server/clientIp.js";
-import { initiateEmailOtp } from "../server/cognitoAuth.js";
+import { initiateEmailOtp, isCognitoOtpSendRejection } from "../server/cognitoAuth.js";
 import { createDemoAgentOtpSession, getDemoEmailPassword } from "../server/demoEmailAccess.js";
-import { log, maskEmail } from "../server/logger.js";
+import { log, maskEmail, reportAuthError } from "../server/logger.js";
 import { checkAndRecordOtpSendDecision, type OtpSendDecision } from "../server/otp/otpRateLimit.js";
 import { hasUndeliverableReservedDomain } from "../server/reservedEmailDomains.js";
 
@@ -106,6 +106,7 @@ export const createAgentSendCodeApp = (dependencies: AgentSendCodeDependencies):
           maskedEmail: maskEmail(email),
           error: error instanceof Error ? error.message : String(error),
         });
+        if (error instanceof Error) reportAuthError({ issue: "auth.demo_sign_in_failed", error });
         return c.json(
           buildErrorEnvelope(
             { retryable: true },
@@ -156,6 +157,7 @@ export const createAgentSendCodeApp = (dependencies: AgentSendCodeDependencies):
       decision = await dependencies.checkAndRecordOtpSendDecision(email, requestIp);
     } catch (error) {
       log({ domain: "auth", action: "error", error: error instanceof Error ? error.message : String(error) });
+      if (error instanceof Error) reportAuthError({ issue: "auth.otp_send_limit_check_failed", error });
       return c.json(
         buildErrorEnvelope(
           { retryable: true },
@@ -205,6 +207,9 @@ export const createAgentSendCodeApp = (dependencies: AgentSendCodeDependencies):
       }
     } catch (error) {
       log({ domain: "auth", action: "send_code_error", error: error instanceof Error ? error.message : String(error) });
+      if (error instanceof Error && !isCognitoOtpSendRejection(error)) {
+        reportAuthError({ issue: "auth.otp_send_failed", error });
+      }
       return c.json(
         buildErrorEnvelope(
           { retryable: true },

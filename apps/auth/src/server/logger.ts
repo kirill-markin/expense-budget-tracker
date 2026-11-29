@@ -1,8 +1,5 @@
-/**
- * Structured logger for auth service.
- *
- * Auth-only event types. Chat/API/SQL events stay in the web app.
- */
+import { captureLoggedError, type LoggedIssue } from "@expense-budget-tracker/sentry-policy";
+
 export type SafeErrorType = "error" | "type_error" | "range_error" | "non_error";
 
 export type CognitoRefreshRetryEvent = Readonly<{
@@ -100,4 +97,10 @@ export const maskEmail = (email: string): string => {
 
 export const log = (event: LogEvent): void => {
   console.log(JSON.stringify(event));
+};
+
+type AuthErrorReport = Readonly<{ issue: Extract<LoggedIssue, `auth.${string}`>; error: Error }>;
+
+export const reportAuthError = (report: AuthErrorReport): void => {
+  captureLoggedError(report);
 };

@@ -1,3 +1,5 @@
+import { captureLoggedError, type LoggedIssue } from "@expense-budget-tracker/sentry-policy";
+
 type AdminAuthEvent =
   | Readonly<{ domain: "admin_auth"; action: "refresh" }>
   | Readonly<{ domain: "admin_auth"; action: "refresh_failed"; error: string }>
@@ -21,4 +23,10 @@ type LogEvent = AdminAuthEvent | AdminReportEvent | DbEvent;
 
 export const log = (event: LogEvent): void => {
   console.log(JSON.stringify(event));
+};
+
+type AdminErrorReport = Readonly<{ issue: Extract<LoggedIssue, `admin.${string}`>; error: Error }>;
+
+export const reportAdminError = (report: AdminErrorReport): void => {
+  captureLoggedError(report);
 };

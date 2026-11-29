@@ -317,6 +317,31 @@ const getCognitoErrorContext = (
 const getUnqualifiedCognitoType = (cognitoType: string): string =>
   cognitoType.split("#").at(-1)?.split(":").at(-1) ?? cognitoType;
 
+export const isCognitoOtpRateLimit = (error: Error): boolean => {
+  const { cognitoType, status } = getCognitoErrorContext(error);
+  if (status !== null && status >= 500) return false;
+  const type = cognitoType === null ? null : getUnqualifiedCognitoType(cognitoType);
+  return status === 429 || type === "TooManyRequestsException"
+    || type === "LimitExceededException" || type === "ThrottlingException";
+};
+
+export const isCognitoOtpSendRejection = (error: Error): boolean => {
+  if (isCognitoOtpRateLimit(error)) return true;
+  const { cognitoType, status } = getCognitoErrorContext(error);
+  if (cognitoType === null || (status !== null && status >= 500)) return false;
+  const type = getUnqualifiedCognitoType(cognitoType);
+  return type === "NotAuthorizedException" || type === "UserNotConfirmedException"
+    || type === "PasswordResetRequiredException";
+};
+
+export const isCognitoOtpVerifyRejection = (error: Error): boolean => {
+  if (isCognitoOtpSendRejection(error)) return true;
+  const { cognitoType, status } = getCognitoErrorContext(error);
+  if (cognitoType === null || (status !== null && status >= 500)) return false;
+  const type = getUnqualifiedCognitoType(cognitoType);
+  return type === "UserNotFoundException" || type === "CodeMismatchException" || type === "ExpiredCodeException";
+};
+
 export const isDefinitiveCognitoRefreshRejection = (error: unknown): boolean => {
   if (error instanceof InvalidCognitoClientTokenError) return true;
   const { cognitoType } = getCognitoErrorContext(error);

@@ -6,6 +6,9 @@ import {
   readCognitoIdTokenClientId,
 } from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
 import {
+  FetchError,
+  JwkValidationError,
+  JwksValidationError,
   JwtExpiredError,
   JwtInvalidClaimError,
   JwtInvalidSignatureError,
@@ -23,7 +26,7 @@ import type { Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { getAuthServiceMode } from "../authMode.js";
 import { query } from "../db.js";
-import { log, type ProxyIdentityRejectedEvent } from "../logger.js";
+import { log, reportAuthError, type ProxyIdentityRejectedEvent } from "../logger.js";
 import {
   isDefinitiveCognitoRefreshRejection,
   refreshCognitoSession,
@@ -188,6 +191,7 @@ const refreshExpiredBrowserSession = async (
     ) {
       throw error;
     }
+    if (error instanceof Error) reportAuthError({ issue: "auth.refreshed_id_token_invalid", error });
     return null;
   }
 
@@ -271,6 +275,9 @@ export const resolveProxyJwtSessionWithDependencies = async (
       action: "proxy_identity_rejected",
       error: error instanceof Error ? error.message : String(error),
     });
+    if (error instanceof FetchError || error instanceof JwksValidationError || error instanceof JwkValidationError) {
+      reportAuthError({ issue: "auth.proxy_identity_provider_failed", error });
+    }
     return null;
   }
 };

@@ -19,9 +19,9 @@ import { parseSupportedLocale, type SupportedLocale } from "@expense-budget-trac
 import { browserError } from "../i18n/browserErrors.js";
 import { createBrowserOtpChallenge } from "../server/otp/otpChallengeStore.js";
 import { getClientIp } from "../server/clientIp.js";
-import { initiateBrowserEmailOtp, signInWithPassword, type TokenResult } from "../server/cognitoAuth.js";
+import { initiateBrowserEmailOtp, isCognitoOtpRateLimit, isCognitoOtpSendRejection, signInWithPassword, type TokenResult } from "../server/cognitoAuth.js";
 import { getDemoEmailPassword } from "../server/demoEmailAccess.js";
-import { log, maskEmail } from "../server/logger.js";
+import { log, maskEmail, reportAuthError } from "../server/logger.js";
 import { issueBrowserSession } from "../server/oauth/session.js";
 import { checkAndRecordOtpSendDecision, type OtpSendDecision } from "../server/otp/otpRateLimit.js";
 import { hasUndeliverableReservedDomain } from "../server/reservedEmailDomains.js";
@@ -86,6 +86,9 @@ export const createSendCodeApp = (dependencies: SendCodeDependencies): Hono => {
         return c.json({ ok: true, idToken: tokens.idToken, refreshToken: tokens.refreshToken, expiresIn: tokens.expiresIn });
       } catch (err) {
         log({ domain: "auth", action: "send_code_demo_sign_in_error", error: err instanceof Error ? err.message : String(err) });
+        if (err instanceof Error && !isCognitoOtpRateLimit(err)) {
+          reportAuthError({ issue: "auth.demo_sign_in_failed", error: err });
+        }
         return c.json(browserError("demo_sign_in_failed"), 500);
       }
     }
@@ -108,6 +111,7 @@ export const createSendCodeApp = (dependencies: SendCodeDependencies): Hono => {
       decision = await dependencies.checkAndRecordOtpSendDecision(email, requestIp);
     } catch (err) {
       log({ domain: "auth", action: "error", error: err instanceof Error ? err.message : String(err) });
+      if (err instanceof Error) reportAuthError({ issue: "auth.otp_send_limit_check_failed", error: err });
       return c.json(browserError("send_code_failed"), 500);
     }
 
@@ -131,6 +135,9 @@ export const createSendCodeApp = (dependencies: SendCodeDependencies): Hono => {
       );
     } catch (err) {
       log({ domain: "auth", action: "send_code_error", error: err instanceof Error ? err.message : String(err) });
+      if (err instanceof Error && !isCognitoOtpSendRejection(err)) {
+        reportAuthError({ issue: "auth.otp_send_failed", error: err });
+      }
       return c.json(browserError("send_code_failed"), 500);
     }
 
