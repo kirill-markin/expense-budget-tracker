@@ -28,7 +28,7 @@ import {
   buildProtectedResourceMetadata,
 } from "./mcp/resourceMetadata.js";
 import { createMcpServer } from "./mcp/server.js";
-import { buildMcpCallerLabel, getSafeErrorType, log } from "./logger.js";
+import { buildMcpCallerLabel, getSafeErrorType, log, logError, type SqlApiLoggingDependencies } from "./logger.js";
 
 const BEARER_AUTHORIZATION_PATTERN = /^[Bb][Ee][Aa][Rr][Ee][Rr]\s+(ebt_at_[A-Za-z0-9_-]{43})$/u;
 
@@ -39,12 +39,11 @@ export class McpHttpApiV2EventError extends Error {
   }
 }
 
-export type McpHandlerDependencies = Readonly<{
+export type McpHandlerDependencies = SqlApiLoggingDependencies & Readonly<{
   authenticateMcpAccessToken: typeof authenticateMcpAccessToken;
   createMcpServer: typeof createMcpServer;
   getMcpRuntimeConfig: typeof getMcpRuntimeConfig;
   getNentafMcpRuntimeConfig: typeof getNentafMcpRuntimeConfig;
-  log: typeof log;
   now: () => number;
 }>;
 
@@ -182,6 +181,7 @@ const handleMcpTransportRequest = async (
     deadline,
     buildMcpCallerLabel(request.headers.get("user-agent")),
     config.machineApiBaseUrl === undefined ? MCP_DEFAULT_API_DISCOVERY_URL : `${config.machineApiBaseUrl}/`,
+    dependencies.canCaptureLoggedIssue,
   );
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
@@ -242,8 +242,20 @@ const buildMcpRoutes = (
       }
       const isOpenDayRecordingError = error instanceof McpOpenDayRecordingError;
       const stageError = isOpenDayRecordingError ? error.originalError : error;
+      const operation = isOpenDayRecordingError ? "record_user_open_day" : "validate_oauth_access_token";
       const deadlineError = getReadOnlyTransactionDeadlineError(stageError);
       if (deadlineError !== null) {
+        logError({
+          event: {
+            domain: "sql_api",
+            action: "mcp_request_deadline",
+            boundary: "authentication",
+            operation,
+            errorType: getSafeErrorType(deadlineError),
+          },
+          error: deadlineError,
+          dependencies,
+        });
         return context.json(
           {
             error: "request_deadline_exceeded",
@@ -252,12 +264,16 @@ const buildMcpRoutes = (
           504,
         );
       }
-      dependencies.log({
-        domain: "sql_api",
-        action: "mcp_unexpected_error",
-        boundary: "authentication",
-        operation: isOpenDayRecordingError ? "record_user_open_day" : "validate_oauth_access_token",
-        errorType: getSafeErrorType(stageError),
+      logError({
+        event: {
+          domain: "sql_api",
+          action: "mcp_unexpected_error",
+          boundary: "authentication",
+          operation,
+          errorType: getSafeErrorType(stageError),
+        },
+        error: stageError,
+        dependencies,
       });
       return context.json(
         { error: "internal_error", error_description: "The MCP request could not be authenticated." },
@@ -295,12 +311,16 @@ const createMcpAppWithDeadlineFactory = (
   const app = new Hono();
   app.route("/", buildMcpRoutes(new Hono(), dependencies, createRequestDeadline));
   app.onError((error, context) => {
-    dependencies.log({
-      domain: "sql_api",
-      action: "mcp_unexpected_error",
-      boundary: "transport",
-      operation: context.req.path,
-      errorType: getSafeErrorType(error),
+    logError({
+      event: {
+        domain: "sql_api",
+        action: "mcp_unexpected_error",
+        boundary: "transport",
+        operation: context.req.path,
+        errorType: getSafeErrorType(error),
+      },
+      error,
+      dependencies,
     });
     return context.json(
       { error: "internal_error", error_description: "The MCP request could not be completed." },
@@ -345,4 +365,12 @@ export const createMcpHandler = (
     return createHttpApiV2ResultFromMcpResponse(response);
   };
 
-export const handler = createMcpHandler(defaultDependencies);
+const mcpHandler = createMcpHandler(defaultDependencies);
+
+export const handler = (
+  event: APIGatewayProxyEventV2,
+  _context?: unknown,
+  reporting?: Pick<SqlApiLoggingDependencies, "canCaptureLoggedIssue">,
+): Promise<APIGatewayProxyStructuredResultV2> => reporting?.canCaptureLoggedIssue
+  ? createMcpHandler({ ...defaultDependencies, ...reporting })(event)
+  : mcpHandler(event);

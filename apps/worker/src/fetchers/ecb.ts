@@ -9,6 +9,7 @@
 import { ECB_BASE_URL, ECB_CURRENCIES, ECB_EARLIEST_DATE } from "../config";
 import { addDays, daysBetween, todayIso } from "../dateUtils";
 import { getRateDateRanges, insertRows } from "../dbQueries";
+import { logWarning } from "../logger";
 import type { FxRawRateRow, DateRange, FetcherResult } from "../types";
 
 const SOURCE = "ecb";
@@ -221,12 +222,13 @@ async function fetchEcbCsv(url: string, timeoutMs: number): Promise<string> {
     }
 
     lastError = result.error;
-    console.warn("ECB request attempt failed", {
+    logWarning({
+      action: "ecb_request_attempt_failed",
       url,
       attempt,
       attempts: ECB_REQUEST_ATTEMPTS,
-      timeout_ms: timeoutMs,
-      error: result.error.message,
+      timeoutMs,
+      error: result.error,
     });
   }
 
@@ -292,8 +294,30 @@ function filterNewRows(
   return newRows;
 }
 
-/** Main logic: fetch missing rates from ECB and insert into Postgres. */
-export async function run(): Promise<FetcherResult> {
+export function findStaleEcbCurrencies(
+  dateRanges: Readonly<Record<string, DateRange>>,
+  fetchedRows: readonly FxRawRateRow[],
+): readonly string[] {
+  const latestDates = new Map<string, string | undefined>(
+    ECB_CURRENCIES.map((currency) => [currency, dateRanges[currency]?.max_date]),
+  );
+  for (const row of fetchedRows) {
+    if (latestDates.has(row.base_currency) && row.rate_date > (latestDates.get(row.base_currency) ?? "")) {
+      latestDates.set(row.base_currency, row.rate_date);
+    }
+  }
+  const latestPublishedDate = [...latestDates.values()].filter((date) => date !== undefined).sort().at(-1);
+  return latestPublishedDate === undefined
+    ? []
+    : ECB_CURRENCIES.filter((currency) => latestDates.get(currency) !== latestPublishedDate);
+}
+
+type EcbRun = Readonly<{
+  result: FetcherResult;
+  staleCurrencies: readonly string[];
+}>;
+
+export async function runWithCoverage(): Promise<EcbRun> {
   const ecbCurrencies = determineEcbCurrencies(ECB_CURRENCIES);
   const dateRanges = await getRateDateRanges(ECB_CURRENCIES);
 
@@ -315,7 +339,10 @@ export async function run(): Promise<FetcherResult> {
 
   if (start > end) {
     console.log("All ECB rates are up to date");
-    return { inserted: 0, latest_date: end, missing_currencies: [] };
+    return {
+      result: { inserted: 0, latest_date: end, missing_currencies: [] },
+      staleCurrencies: findStaleEcbCurrencies(dateRanges, []),
+    };
   }
 
   const csvText = await fetchEcbRates(ecbCurrencies, start, end);
@@ -323,13 +350,15 @@ export async function run(): Promise<FetcherResult> {
 
   if (ecbRates.length === 0) {
     // ECB published nothing in this period: a weekend, a TARGET holiday, or a run
-    // before the ~16:00 CET publication. Nothing is missing and nothing is suspended,
-    // so the stored coverage is reported unchanged and no warning is raised.
+    // before the ~16:00 CET publication.
     console.log(`No ECB observations for period ${start} to ${end}`);
     const storedMaxDates = Object.values(dateRanges).map((r) => r.max_date).sort();
     const latestStored =
       storedMaxDates.length > 0 ? storedMaxDates[storedMaxDates.length - 1] : end;
-    return { inserted: 0, latest_date: latestStored, missing_currencies: [] };
+    return {
+      result: { inserted: 0, latest_date: latestStored, missing_currencies: [] },
+      staleCurrencies: findStaleEcbCurrencies(dateRanges, []),
+    };
   }
 
   const allRows = convertEurRatesToUsd(ecbRates);
@@ -337,9 +366,7 @@ export async function run(): Promise<FetcherResult> {
   const returnedCurrencies = new Set(allRows.map((r) => r.base_currency));
   const missing = ECB_CURRENCIES.filter((c) => !returnedCurrencies.has(c));
   if (missing.length > 0) {
-    console.warn(
-      `ECB did not return rates for currencies: ${missing.join(", ")} (they may be suspended)`,
-    );
+    logWarning({ action: "ecb_currencies_missing", currencies: missing });
   }
 
   const newRows = filterNewRows(allRows, dateRanges, ECB_CURRENCIES);
@@ -352,5 +379,12 @@ export async function run(): Promise<FetcherResult> {
 
   console.log(`ECB: inserted ${inserted} rows, latest date: ${latestInserted}`);
 
-  return { inserted, latest_date: latestInserted, missing_currencies: missing };
+  return {
+    result: { inserted, latest_date: latestInserted, missing_currencies: missing },
+    staleCurrencies: findStaleEcbCurrencies(dateRanges, newRows),
+  };
+}
+
+export async function run(): Promise<FetcherResult> {
+  return (await runWithCoverage()).result;
 }

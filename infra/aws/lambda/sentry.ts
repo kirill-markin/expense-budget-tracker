@@ -9,18 +9,39 @@ import {
   type SentryEventPolicyOptions,
   type SentryService,
 } from "@expense-budget-tracker/sentry-policy";
+import { API_GATEWAY_INTEGRATION_TIMEOUT_SECONDS } from "../lib/api-gateway-timeout";
 
 const MAX_FLUSH_WAIT_MS = 500;
 const LAMBDA_RESPONSE_MARGIN_MS = 100;
 type LambdaService = Exclude<SentryService, "web" | "admin" | "auth">;
-type AsyncLambdaHandler = (event: never, context: Context) => Promise<unknown>;
+type InvocationReporting = Readonly<{ canCaptureLoggedIssue: () => boolean }>;
+type AsyncLambdaHandler = (event: never, context: Context, reporting?: InvocationReporting) => Promise<unknown>;
 
-async function captureLambdaException(error: unknown, context: Context): Promise<void> {
-  if (context.getRemainingTimeInMillis() <= LAMBDA_RESPONSE_MARGIN_MS) return;
+function getGatewayResponseDeadlineMs(service: LambdaService, event: unknown): number | undefined {
+  if (service !== "api" && service !== "mcp") return undefined;
+  if (typeof event !== "object" || event === null || !("requestContext" in event)) return undefined;
+
+  const requestContext = event.requestContext;
+  if (typeof requestContext !== "object" || requestContext === null) return undefined;
+
+  let requestTime: unknown;
+  if (service === "api" && "requestTimeEpoch" in requestContext) {
+    requestTime = requestContext.requestTimeEpoch;
+  } else if (service === "mcp" && "version" in event && event.version === "2.0" && "timeEpoch" in requestContext) {
+    requestTime = requestContext.timeEpoch;
+  }
+  if (typeof requestTime !== "number" || !Number.isFinite(requestTime) || requestTime <= 0) return undefined;
+
+  // The request timestamp also includes time spent before Lambda integration.
+  return Math.min(requestTime, Date.now()) + API_GATEWAY_INTEGRATION_TIMEOUT_SECONDS * 1_000;
+}
+
+async function captureLambdaException(error: unknown, getReportingBudgetMs: () => number): Promise<void> {
+  if (getReportingBudgetMs() <= 0) return;
 
   try {
     const event = await Sentry.getClient()?.eventFromException(error);
-    if (event && context.getRemainingTimeInMillis() > LAMBDA_RESPONSE_MARGIN_MS) {
+    if (event && getReportingBudgetMs() > 0) {
       Sentry.captureEvent(event, {
         mechanism: { type: "auto.function.aws_serverless.handler", handled: false },
       });
@@ -30,8 +51,8 @@ async function captureLambdaException(error: unknown, context: Context): Promise
   }
 }
 
-async function flushWithinDeadline(context: Context): Promise<void> {
-  const waitMs: number = Math.min(MAX_FLUSH_WAIT_MS, context.getRemainingTimeInMillis() - LAMBDA_RESPONSE_MARGIN_MS);
+async function flushWithinDeadline(getReportingBudgetMs: () => number): Promise<void> {
+  const waitMs: number = Math.min(MAX_FLUSH_WAIT_MS, getReportingBudgetMs());
   // The SDK applies its timeout separately to processing and transport drain.
   const sdkTimeoutMs: number = Math.floor(waitMs / 2);
   if (sdkTimeoutMs < 1) return;
@@ -88,14 +109,24 @@ export function createLambdaSentryWrapper(
 
   return <T extends AsyncLambdaHandler>(handler: T): T => ((event: never, context: Context): Promise<unknown> => {
     context.callbackWaitsForEmptyEventLoop = false;
+    const gatewayDeadlineMs = getGatewayResponseDeadlineMs(service, event);
+    const getReportingBudgetMs = (): number => Math.min(
+      context.getRemainingTimeInMillis(),
+      gatewayDeadlineMs === undefined ? Infinity : gatewayDeadlineMs - Date.now(),
+    ) - LAMBDA_RESPONSE_MARGIN_MS;
     return Sentry.withIsolationScope(async () => {
+      let handlerActive = true;
       try {
-        return await handler(event, context);
+        return await handler(event, context, {
+          canCaptureLoggedIssue: () => handlerActive && getReportingBudgetMs() > 0,
+        });
       } catch (error) {
-        await captureLambdaException(error, context);
+        handlerActive = false;
+        await captureLambdaException(error, getReportingBudgetMs);
         throw error;
       } finally {
-        await flushWithinDeadline(context);
+        handlerActive = false;
+        await flushWithinDeadline(getReportingBudgetMs);
       }
     });
   }) as T;

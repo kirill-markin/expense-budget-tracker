@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "prebuild": "npm --prefix ../.. run build --workspace @expense-budget-tracker/agent-shared",
-    "prelint": "npm --prefix ../.. run build --workspace @expense-budget-tracker/agent-shared",
+    "prebuild": "npm --prefix ../.. run build:shared",
+    "prelint": "npm --prefix ../.. run build:shared",
     "build": "rm -rf dist && tsc",
     "lint": "tsc --noEmit",
     "pretest": "npm run build",
@@ -18,6 +18,7 @@
     "@aws-sdk/client-secrets-manager": "^3.1177.0",
     "@aws-sdk/client-sqs": "^3.1179.0",
     "@expense-budget-tracker/agent-shared": "1.8.0",
+    "@expense-budget-tracker/sentry-policy": "*",
     "@hono/node-server": "^2.1.11",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "hono": "^4.13.22",

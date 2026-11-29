@@ -23,8 +23,12 @@ import {
   type SqlExecutionDeadline,
 } from "@expense-budget-tracker/agent-shared/sql-policy";
 import { z } from "zod";
-import { getReadOnlyTransactionDeadlineError } from "../dbDeadline.js";
-import { log } from "../logger.js";
+import {
+  getReadOnlyTransactionDeadlineError,
+  trackSqlExecutionStage,
+  type SqlExecutionStageObserver,
+} from "../dbDeadline.js";
+import { log, type SqlApiLoggingDependencies } from "../logger.js";
 import type { WorkspaceSummary } from "../machineApi/types.js";
 import type { AuthenticatedMcpAccessToken } from "./auth.js";
 import {
@@ -36,7 +40,7 @@ import { mcpDataServices, type McpDataServices } from "./dataService.js";
 import { MCP_MAX_TOOL_INPUT_ELEMENTS } from "./limits.js";
 import {
   buildMcpSuccessResult,
-  buildMcpToolErrorResult,
+  buildMcpToolErrorResultWithDependencies,
   getMcpToolErrorCode,
   McpToolError,
 } from "./results.js";
@@ -52,10 +56,9 @@ const workspaceIdSchema = z.string().trim().min(1).optional().describe(
   WORKSPACE_ID_INPUT_FIELD.description,
 );
 
-export type McpServerDependencies = McpDataServices & Readonly<{
+export type McpServerDependencies = McpDataServices & SqlApiLoggingDependencies & Readonly<{
   validateSingleReadOnlyExpenseSql: typeof validateSingleReadOnlyExpenseSql;
   validateSingleMutationExpenseSql: typeof validateSingleMutationExpenseSql;
-  log: typeof log;
 }>;
 
 const defaultDependencies: McpServerDependencies = {
@@ -214,14 +217,15 @@ const recordMcpToolCall = async (
   normalizeError: (error: unknown) => unknown,
   caller: string | null,
   dependencies: McpServerDependencies,
-  callTool: (reportWorkspace: (workspaceId: string) => void) => Promise<CallToolResult>,
+  callTool: (reportWorkspace: (workspaceId: string) => void, onSqlStage: SqlExecutionStageObserver) => Promise<CallToolResult>,
 ): Promise<CallToolResult> => {
+  const sqlStage = trackSqlExecutionStage();
   let resolvedWorkspaceId: string | null = null;
   let result: CallToolResult;
   try {
     result = await callTool((workspaceId: string): void => {
       resolvedWorkspaceId = workspaceId;
-    });
+    }, sqlStage.setStage);
   } catch (error) {
     const toolError = normalizeError(error);
     dependencies.log({
@@ -233,7 +237,7 @@ const recordMcpToolCall = async (
       workspaceId: resolvedWorkspaceId,
       caller,
     });
-    return buildMcpToolErrorResult(toolError, toolName);
+    return buildMcpToolErrorResultWithDependencies(toolError, toolName, dependencies, sqlStage.getStage());
   }
   dependencies.log({
     domain: "sql_api",
@@ -380,7 +384,7 @@ export const createMcpServerWithDependencies = (
       unwrapReadOnlyToolError,
       caller,
       dependencies,
-      async (reportWorkspace): Promise<CallToolResult> => {
+      async (reportWorkspace, onSqlStage): Promise<CallToolResult> => {
         requireScope(connection, SQL_QUERY_TOOL.requiredScope);
         const validated = dependencies.validateSingleReadOnlyExpenseSql(sql);
         const workspace = await resolveWorkspace(
@@ -395,6 +399,7 @@ export const createMcpServerWithDependencies = (
           workspace.workspaceId,
           validated,
           deadline,
+          onSqlStage,
         );
         return buildMcpSuccessResult(
           requireSqlResult(result, workspace.workspaceId),
@@ -423,7 +428,7 @@ export const createMcpServerWithDependencies = (
       keepToolErrorAsThrown,
       caller,
       dependencies,
-      async (reportWorkspace): Promise<CallToolResult> => {
+      async (reportWorkspace, onSqlStage): Promise<CallToolResult> => {
         requireScope(connection, SQL_EXECUTE_TOOL.requiredScope);
         const validated = dependencies.validateSingleMutationExpenseSql(sql);
         const workspace = await resolveWorkspace(
@@ -438,6 +443,7 @@ export const createMcpServerWithDependencies = (
           workspace.workspaceId,
           validated,
           deadline,
+          onSqlStage,
         );
         return buildMcpSuccessResult(
           requireSqlResult(result, workspace.workspaceId),
@@ -455,4 +461,11 @@ export const createMcpServer = (
   deadline: SqlExecutionDeadline,
   caller: string | null,
   machineApiDiscoveryUrl: string,
-): McpServer => createMcpServerWithDependencies(connection, deadline, caller, machineApiDiscoveryUrl, defaultDependencies);
+  canCaptureLoggedIssue?: SqlApiLoggingDependencies["canCaptureLoggedIssue"],
+): McpServer => createMcpServerWithDependencies(
+  connection,
+  deadline,
+  caller,
+  machineApiDiscoveryUrl,
+  { ...defaultDependencies, canCaptureLoggedIssue },
+);

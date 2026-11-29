@@ -16,7 +16,7 @@ async function checkSentryEgress(functionName, context, debugId) {
     for await (const chunk of request) chunks.push(chunk);
     envelopes.push({ path: new URL(request.url, "https://127.0.0.1").pathname, body: Buffer.concat(chunks).toString("utf8") });
     // Hold the second response open to exercise the wrapper's deadline.
-    if (envelopes.length === 1) response.end("{}");
+    if (envelopes.length !== 2) response.end("{}");
   });
   sink.listen(18443, "127.0.0.1");
   await once(sink, "listening");
@@ -26,24 +26,11 @@ async function checkSentryEgress(functionName, context, debugId) {
       : { event: null, message: /Cannot read properties of null/u };
     await assert.rejects(entry.handler(failure.event, context), failure.message);
     assert.equal(envelopes.length, 1, "The real SDK must send one envelope before Lambda returns");
-    const [{ path, body }] = envelopes;
-    assert.equal(path, "/api/123/envelope/");
-    assert.doesNotMatch(body, failure.message);
-    assert.doesNotMatch(body, /private-probe@example.invalid/u);
-    const lines = body.split("\n");
-    assert.equal(lines.length, 3, "Only one error item may leave the image");
-    const [header, item, event] = lines.map((line) => JSON.parse(line));
-    assert.deepEqual(Object.keys(header).sort(), ["event_id", "sent_at"]);
-    assert.deepEqual(item, { type: "event" });
+    const event = readSentryEvent(envelopes[0], debugId);
+    assert.doesNotMatch(envelopes[0].body, failure.message);
+    assert.doesNotMatch(envelopes[0].body, /private-probe@example.invalid/u);
     assert.deepEqual(event.tags, { service: functionName });
-    assert.equal(event.environment, process.env.SENTRY_ENVIRONMENT);
-    assert.equal(event.release, "image-check-release");
-    assert.equal(event.exception.values[0].value, "Error details withheld");
     assert.equal(event.exception.values[0].mechanism.handled, false);
-    assert.ok(event.exception.values[0].stacktrace.frames.some((frame) => frame.filename === "/var/task/index.mjs"));
-    assert.deepEqual(event.debug_meta.images, [{
-      type: "sourcemap", code_file: "/var/task/index.mjs", debug_id: debugId,
-    }]);
 
     const start = performance.now();
     const deadline = start + 400;
@@ -58,12 +45,65 @@ async function checkSentryEgress(functionName, context, debugId) {
     if (functionName === "sandbox") await entry.runSandboxSmoke(entry.handler, context);
     else await checkApi(context);
     assert.equal(envelopes.length, 2, "A successful warm invocation must not send an envelope");
+
+    if (functionName === "api") {
+      await checkHandledApiFailure(context);
+      assert.equal(envelopes.length, 3, "The handled API failure must send one envelope");
+      const event = readSentryEvent(envelopes[2], debugId);
+      assert.doesNotMatch(envelopes[2].body, /DATABASE_URL|private-probe@example.invalid/u);
+      assert.deepEqual(event.tags, { service: "api", app_issue: "backend.api.unavailable" });
+      assert.deepEqual(event.fingerprint, ["{{ default }}", "backend.api.unavailable"]);
+      assert.equal(event.exception.values[0].mechanism.handled, true);
+    }
   } finally {
     const closed = once(sink, "close");
     sink.close();
     sink.closeAllConnections();
     await closed;
   }
+}
+
+function readSentryEvent({ path, body }, debugId) {
+  assert.equal(path, "/api/123/envelope/");
+  const lines = body.split("\n");
+  assert.equal(lines.length, 3, "Only one error item may leave the image");
+  const [header, item, event] = lines.map((line) => JSON.parse(line));
+  assert.deepEqual(Object.keys(header).sort(), ["event_id", "sent_at"]);
+  assert.deepEqual(item, { type: "event" });
+  assert.equal(event.environment, process.env.SENTRY_ENVIRONMENT);
+  assert.equal(event.release, "image-check-release");
+  assert.equal(event.exception.values[0].value, "Error details withheld");
+  assert.ok(event.exception.values[0].stacktrace.frames.some((frame) => frame.filename === "/var/task/index.mjs"));
+  assert.deepEqual(event.debug_meta.images, [{
+    type: "sourcemap", code_file: "/var/task/index.mjs", debug_id: debugId,
+  }]);
+  return event;
+}
+
+async function checkHandledApiFailure(context) {
+  assert.equal(process.env.DB_SECRET_ARN, undefined);
+  assert.equal(process.env.DATABASE_URL, undefined);
+  const result = await entry.handler({
+    httpMethod: "GET",
+    path: "/v1/me",
+    headers: {},
+    requestContext: {
+      requestTimeEpoch: Date.now(),
+      authorizer: { userId: "image-probe-user", email: "private-probe@example.invalid" },
+    },
+  }, context);
+  assert.equal(result.statusCode, 500);
+  assert.deepEqual(result.headers, { "content-type": "application/json" });
+  assert.deepEqual(JSON.parse(result.body), {
+    ok: false,
+    data: { retryable: true },
+    actions: [],
+    instructions: "Retry the request in a moment.",
+    error: {
+      code: "agent_auth_unavailable",
+      message: "The service is temporarily unavailable. Retry in a moment.",
+    },
+  });
 }
 
 async function checkApi(context) {

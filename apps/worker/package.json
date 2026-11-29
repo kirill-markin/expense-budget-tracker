@@ -3,12 +3,15 @@
   "version": "1.8.0",
   "private": true,
   "scripts": {
+    "prebuild": "npm --prefix ../.. run build --workspace @expense-budget-tracker/sentry-policy",
     "build": "tsc",
     "start": "node dist/scheduler.js",
+    "prelint": "npm --prefix ../.. run build --workspace @expense-budget-tracker/sentry-policy",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
     "@aws-sdk/client-secrets-manager": "^3.1177.0",
+    "@expense-budget-tracker/sentry-policy": "*",
     "fast-xml-parser": "^5.12.1",
     "node-cron": "^4.6.0",
     "pg": "^8.23.1"

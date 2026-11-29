@@ -10,6 +10,7 @@ import {
   withNonProvisioningReadOnlyRestrictedTrustedIdentityContext,
   withRestrictedTrustedIdentityContext,
 } from "../db.js";
+import type { SqlExecutionStageObserver } from "../dbDeadline.js";
 import { loadAllowedSchemaWithQuery } from "../machineApi/schemaService.js";
 import {
   runReadOnlySqlWithServices,
@@ -52,12 +53,14 @@ export type McpDataServices = Readonly<{
     workspaceId: string,
     validated: ValidatedReadOnlyExpenseSql,
     deadline: SqlExecutionDeadline,
+    onSqlStage?: SqlExecutionStageObserver,
   ) => Promise<Readonly<Record<string, unknown>> | null>;
   runSql: (
     authenticated: TrustedIdentityContext,
     workspaceId: string,
     validated: ValidatedExpenseSql,
     deadline: SqlExecutionDeadline,
+    onSqlStage?: SqlExecutionStageObserver,
   ) => Promise<Readonly<Record<string, unknown>> | null>;
 }>;
 
@@ -114,6 +117,7 @@ export const createMcpDataServices = (
     workspaceId: string,
     validated: ValidatedReadOnlyExpenseSql,
     deadline: SqlExecutionDeadline,
+    onSqlStage?: SqlExecutionStageObserver,
   ): Promise<Readonly<Record<string, unknown>> | null> =>
     runReadOnlySqlWithServices(
       authenticated,
@@ -122,6 +126,7 @@ export const createMcpDataServices = (
       deadline,
       getWorkspace,
       dependencies.withNonProvisioningReadOnlyRestrictedTrustedIdentityContext,
+      onSqlStage,
     );
 
   const runSql = (
@@ -129,6 +134,7 @@ export const createMcpDataServices = (
     workspaceId: string,
     validated: ValidatedExpenseSql,
     deadline: SqlExecutionDeadline,
+    onSqlStage?: SqlExecutionStageObserver,
   ): Promise<Readonly<Record<string, unknown>> | null> =>
     runSqlWithServices(
       authenticated,
@@ -137,6 +143,7 @@ export const createMcpDataServices = (
       deadline,
       getWorkspace,
       dependencies.withRestrictedTrustedIdentityContext,
+      onSqlStage,
     );
 
   return {

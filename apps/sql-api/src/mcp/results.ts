@@ -15,20 +15,16 @@ import {
   type AgentResultData,
   type AgentResultPayload,
 } from "@expense-budget-tracker/agent-shared/agent-results";
-import { getSafeErrorType, log, MAX_SQL_POLICY_LOG_MESSAGE_CHARS } from "../logger.js";
+import type { SqlExecutionStage } from "../dbDeadline.js";
+import { getSafeErrorType, logError, MAX_SQL_POLICY_LOG_MESSAGE_CHARS, type SqlApiLoggingDependencies } from "../logger.js";
 import {
   isAmbiguousSqlMutationOutcomeError,
   getUserSqlExecutionMessage,
+  isSqlStatementTimeoutError,
   isUserSqlExecutionError,
 } from "../machineApi/sqlService.js";
 
 export { AgentToolError as McpToolError };
-
-export type McpResultDependencies = Readonly<{
-  log: typeof log;
-}>;
-
-const defaultDependencies: McpResultDependencies = { log };
 
 const buildTextContent = (payload: AgentResultPayload): CallToolResult["content"] => {
   return [{ type: "text", text: serializeAgentPayload(payload) }];
@@ -67,7 +63,8 @@ export const getMcpToolErrorCode = (error: unknown): string => {
 export const buildMcpToolErrorResultWithDependencies = (
   error: unknown,
   toolName: string,
-  dependencies: McpResultDependencies,
+  dependencies: SqlApiLoggingDependencies,
+  stage: SqlExecutionStage,
 ): CallToolResult => {
   if (error instanceof AgentToolError) {
     return buildMcpErrorContent(
@@ -94,6 +91,19 @@ export const buildMcpToolErrorResultWithDependencies = (
   }
 
   if (error instanceof SqlExecutionDeadlineError) {
+    if (stage !== "submitted_sql") {
+      logError({
+        event: {
+          domain: "sql_api",
+          action: "mcp_request_deadline",
+          boundary: "tool",
+          operation: toolName,
+          errorType: getSafeErrorType(error),
+        },
+        error,
+        dependencies,
+      });
+    }
     return buildMcpErrorContent(
       getMcpToolErrorCode(error),
       `The MCP request exceeded its ${String(error.timeoutMs)} ms total execution deadline`,
@@ -103,6 +113,17 @@ export const buildMcpToolErrorResultWithDependencies = (
   }
 
   if (isAmbiguousSqlMutationOutcomeError(error)) {
+    logError({
+      event: {
+        domain: "sql_api",
+        action: "mcp_mutation_outcome_unknown",
+        boundary: "tool",
+        operation: toolName,
+        errorType: getSafeErrorType(error),
+      },
+      error,
+      dependencies,
+    });
     return buildMcpErrorContent(
       getMcpToolErrorCode(error),
       error.message,
@@ -120,13 +141,18 @@ export const buildMcpToolErrorResultWithDependencies = (
     );
   }
 
-  dependencies.log({
+  const event = {
     domain: "sql_api",
     action: "mcp_unexpected_error",
     boundary: "tool",
     operation: toolName,
     errorType: getSafeErrorType(error),
-  });
+  } as const;
+  if (stage === "submitted_sql" && isSqlStatementTimeoutError(error)) {
+    dependencies.log(event);
+  } else {
+    logError({ event, error, dependencies });
+  }
   return buildMcpErrorContent(
     getMcpToolErrorCode(error),
     "The MCP tool request could not be completed",
@@ -134,8 +160,3 @@ export const buildMcpToolErrorResultWithDependencies = (
     {},
   );
 };
-
-export const buildMcpToolErrorResult = (
-  error: unknown,
-  toolName: string,
-): CallToolResult => buildMcpToolErrorResultWithDependencies(error, toolName, defaultDependencies);

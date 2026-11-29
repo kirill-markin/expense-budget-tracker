@@ -6,6 +6,7 @@
  */
 
 import { query } from "./db";
+import { logWarning } from "./logger";
 import type { FxRawRateRow, DateRange } from "./types";
 
 /** Query min and max rate_date per base_currency already in Postgres. */
@@ -56,7 +57,7 @@ export async function insertRows(rows: FxRawRateRow[]): Promise<number> {
     totalInserted += result.rowCount ?? 0;
   }
   if (totalInserted === 0 && rows.length > 0) {
-    console.warn("INSERT returned 0 affected rows", { attempted: rows.length });
+    logWarning({ action: "insert_conflict", attempted: rows.length });
   }
   return totalInserted;
 }

@@ -26,6 +26,7 @@ WORKDIR /workspace
 COPY --from=deps /workspace/node_modules ./node_modules
 COPY . .
 RUN cd packages/agent-shared && ../../node_modules/.bin/tsc -p tsconfig.json
+RUN cd packages/sentry-policy && ../../node_modules/.bin/tsc -p tsconfig.json
 RUN cd apps/sql-api && ../../node_modules/.bin/tsc -p tsconfig.json
 
 FROM npm AS prod-deps
@@ -54,6 +55,8 @@ ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pe
 COPY --from=prod-deps /workspace/node_modules /app/node_modules
 COPY --from=builder /workspace/packages/agent-shared/package.json /app/packages/agent-shared/package.json
 COPY --from=builder /workspace/packages/agent-shared/dist /app/packages/agent-shared/dist
+COPY --from=builder /workspace/packages/sentry-policy/package.json /app/packages/sentry-policy/package.json
+COPY --from=builder /workspace/packages/sentry-policy/dist /app/packages/sentry-policy/dist
 COPY --from=builder /workspace/apps/sql-api/package.json ./package.json
 COPY --from=builder /workspace/apps/sql-api/dist ./dist
 

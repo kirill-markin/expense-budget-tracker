@@ -1,5 +1,6 @@
 import {
-  executeValidatedExpenseSqlWithinDeadline,
+  executeValidatedExpenseSql,
+  getRemainingSqlExecutionMs,
   MAX_SQL_MUTATION_ROWS,
   MAX_SQL_RESULT_CHARS,
   MAX_SQL_ROWS,
@@ -12,7 +13,7 @@ import {
   type ValidatedExpenseSql,
   type ValidatedReadOnlyExpenseSql,
 } from "@expense-budget-tracker/agent-shared/sql-policy";
-import { SqlTransactionOutcomeUnknownError } from "../dbDeadline.js";
+import { SqlTransactionOutcomeUnknownError, type SqlExecutionStageObserver } from "../dbDeadline.js";
 import { log, type SqlResultOverBudgetOutcome } from "../logger.js";
 import type { MachineApiDependencies, PgError, TrustedIdentityContext, WorkspaceSummary } from "./types.js";
 import { getWorkspaceBeforeDeadline } from "./workspaceService.js";
@@ -670,6 +671,7 @@ const executeSqlWithWorkspaceGetter = async (
   executionDeadline: SqlExecutionDeadline,
   workspaceGetter: ExistingWorkspaceGetter,
   runInRestrictedContext: RestrictedContextRunner,
+  onSqlStage?: SqlExecutionStageObserver,
 ): Promise<Readonly<Record<string, unknown>> | null> => {
   const workspace = await workspaceGetter(
     authenticated.identity,
@@ -686,23 +688,26 @@ const executeSqlWithWorkspaceGetter = async (
       .map((statement) => statement.sql),
   );
   let mutationExecutionStarted = false;
-  let result: Awaited<ReturnType<typeof executeValidatedExpenseSqlWithinDeadline>>;
+  let result: Awaited<ReturnType<typeof executeValidatedExpenseSql>>;
   try {
     result = await runInRestrictedContext(
       authenticated.identity,
       workspaceId,
       executionDeadline,
       async (queryFn) => {
-        const executed = await executeValidatedExpenseSqlWithinDeadline(
+        const executed = await executeValidatedExpenseSql(
           validated,
-          executionDeadline,
-          async (request, remainingStatementTimeoutMs) => {
+          async (request) => {
+            const closingCursor = request.sql.startsWith("CLOSE ");
+            onSqlStage?.(closingCursor ? "backend_cleanup" : "backend_setup");
+            const remainingStatementTimeoutMs = getRemainingSqlExecutionMs(executionDeadline);
             try {
               const queryResult = await queryFn(
                 request.sql,
                 request.params,
                 remainingStatementTimeoutMs,
                 () => {
+                  if (!closingCursor) onSqlStage?.("submitted_sql");
                   if (mutatingSql.has(request.sql)) {
                     mutationExecutionStarted = true;
                   }
@@ -718,6 +723,7 @@ const executeSqlWithWorkspaceGetter = async (
             }
           },
         );
+        onSqlStage?.("backend_cleanup");
         return executed;
       },
     );
@@ -847,6 +853,7 @@ export const runSqlWithServices = async (
   executionDeadline: SqlExecutionDeadline,
   workspaceGetter: ExistingWorkspaceGetter,
   runInRestrictedContext: RestrictedContextRunner,
+  onSqlStage?: SqlExecutionStageObserver,
 ): Promise<Readonly<Record<string, unknown>> | null> =>
   executeSqlWithWorkspaceGetter(
     authenticated,
@@ -855,6 +862,7 @@ export const runSqlWithServices = async (
     executionDeadline,
     workspaceGetter,
     runInRestrictedContext,
+    onSqlStage,
   );
 
 export const runReadOnlySqlWithServices = async (
@@ -864,6 +872,7 @@ export const runReadOnlySqlWithServices = async (
   executionDeadline: SqlExecutionDeadline,
   workspaceGetter: ExistingWorkspaceGetter,
   runInReadOnlyRestrictedContext: RestrictedContextRunner,
+  onSqlStage?: SqlExecutionStageObserver,
 ): Promise<Readonly<Record<string, unknown>> | null> =>
   executeSqlWithWorkspaceGetter(
     authenticated,
@@ -872,6 +881,7 @@ export const runReadOnlySqlWithServices = async (
     executionDeadline,
     workspaceGetter,
     runInReadOnlyRestrictedContext,
+    onSqlStage,
   );
 
 export const runSql = async (
@@ -880,6 +890,7 @@ export const runSql = async (
   workspaceId: string,
   validated: ValidatedExpenseSql,
   executionDeadline: SqlExecutionDeadline,
+  onSqlStage: SqlExecutionStageObserver,
 ): Promise<Readonly<Record<string, unknown>> | null> =>
   executeSqlWithWorkspaceGetter(
     authenticated,
@@ -893,6 +904,7 @@ export const runSql = async (
       deadline,
     ),
     dependencies.withRestrictedTrustedIdentityContext,
+    onSqlStage,
   );
 
 export const runReadOnlySql = async (
@@ -901,6 +913,7 @@ export const runReadOnlySql = async (
   workspaceId: string,
   validated: ValidatedReadOnlyExpenseSql,
   executionDeadline: SqlExecutionDeadline,
+  onSqlStage: SqlExecutionStageObserver,
 ): Promise<Readonly<Record<string, unknown>> | null> =>
   executeSqlWithWorkspaceGetter(
     authenticated,
@@ -914,4 +927,5 @@ export const runReadOnlySql = async (
       deadline,
     ),
     dependencies.withReadOnlyRestrictedTrustedIdentityContext,
+    onSqlStage,
   );

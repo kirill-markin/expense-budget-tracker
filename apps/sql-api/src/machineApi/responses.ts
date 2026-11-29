@@ -1,6 +1,6 @@
 import type { APIGatewayProxyResult } from "aws-lambda";
 import { buildErrorEnvelope } from "@expense-budget-tracker/agent-shared";
-import { getSafeErrorType, MAX_SQL_POLICY_LOG_MESSAGE_CHARS, type SqlApiLogEvent } from "../logger.js";
+import { getSafeErrorType, logError, MAX_SQL_POLICY_LOG_MESSAGE_CHARS, type SqlApiLoggingDependencies } from "../logger.js";
 
 export const json = (statusCode: number, body: Readonly<Record<string, unknown>>): APIGatewayProxyResult => ({
   statusCode,
@@ -25,27 +25,25 @@ export const RETRYABLE_ERROR_MESSAGE = "The service is temporarily unavailable. 
 /**
  * Answer a request that failed for an infrastructure reason.
  *
- * The cause is logged and redacted from the response in this one place, so no
- * route has to decide the policy for itself. The logger is taken as a
- * parameter rather than imported, so this event reaches the same injected log
- * the calling route already writes to and a test of that route sees it without
- * capturing stdout. That is a claim about this helper only: elsewhere in the
- * app, `sqlService.ts` emits `sql_result_over_budget` through the module-level
- * logger, so an injected log is not an exhaustive record of one request.
+ * Keep the cause in the operator log. The response can be shown to any caller.
  */
 export const buildRetryableErrorResponse = (
-  log: (event: SqlApiLogEvent) => void,
+  dependencies: SqlApiLoggingDependencies,
   code: string,
   instructions: string,
   error: unknown,
   details: Readonly<Record<string, unknown>>,
 ): APIGatewayProxyResult => {
-  log({
-    domain: "sql_api",
-    action: "agent_request_unavailable",
-    code,
-    errorType: getSafeErrorType(error),
-    message: getErrorMessage(error).slice(0, MAX_SQL_POLICY_LOG_MESSAGE_CHARS),
+  logError({
+    event: {
+      domain: "sql_api",
+      action: "agent_request_unavailable",
+      code,
+      errorType: getSafeErrorType(error),
+      message: getErrorMessage(error).slice(0, MAX_SQL_POLICY_LOG_MESSAGE_CHARS),
+    },
+    error,
+    dependencies,
   });
 
   return json(

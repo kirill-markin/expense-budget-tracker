@@ -494,7 +494,13 @@ test("MCP handler maps a readonly authentication transaction deadline to retryab
     error: "request_deadline_exceeded",
     error_description: "The MCP request exceeded its 20-second total execution deadline. Retry the request.",
   });
-  assert.deepEqual(logEvents, []);
+  assert.deepEqual(logEvents, [{
+    domain: "sql_api",
+    action: "mcp_request_deadline",
+    boundary: "authentication",
+    operation: "validate_oauth_access_token",
+    errorType: "error",
+  }]);
 });
 
 test("MCP handler maps invalid scope snapshots to the generic Bearer challenge", async (): Promise<void> => {
@@ -660,7 +666,13 @@ test("MCP handler maps an open-day write deadline to retryable 504", async (): P
       error: "request_deadline_exceeded",
       error_description: "The MCP request exceeded its 20-second total execution deadline. Retry the request.",
     });
-    assert.deepEqual(logEvents, []);
+    assert.deepEqual(logEvents, [{
+      domain: "sql_api",
+      action: "mcp_request_deadline",
+      boundary: "authentication",
+      operation: "record_user_open_day",
+      errorType: "error",
+    }]);
   }
 });
 

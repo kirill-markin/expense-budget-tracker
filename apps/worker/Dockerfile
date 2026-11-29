@@ -27,6 +27,7 @@ WORKDIR /workspace
 
 COPY --from=deps /workspace/node_modules ./node_modules
 COPY . .
+RUN cd packages/sentry-policy && ../../node_modules/.bin/tsc -p tsconfig.json
 RUN cd apps/worker && ../../node_modules/.bin/tsc -p tsconfig.json
 
 FROM npm AS prod-deps
@@ -51,6 +52,8 @@ RUN addgroup --system --gid 1001 nodejs && \
     adduser --system --uid 1001 worker
 
 COPY --from=prod-deps /workspace/node_modules /app/node_modules
+COPY --from=builder /workspace/packages/sentry-policy/package.json /app/packages/sentry-policy/package.json
+COPY --from=builder /workspace/packages/sentry-policy/dist /app/packages/sentry-policy/dist
 COPY --from=builder /workspace/apps/worker/package.json ./package.json
 COPY --from=builder /workspace/apps/worker/dist ./dist
 

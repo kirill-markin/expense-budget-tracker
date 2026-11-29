@@ -12,7 +12,7 @@ import { buildRetryableErrorResponse, RETRYABLE_ERROR_MESSAGE } from "./response
 test("a retryable failure redacts the cause from the body and logs it instead", (): void => {
   const events: Array<SqlApiLogEvent> = [];
   const result = buildRetryableErrorResponse(
-    (event) => { events.push(event); },
+    { log: (event) => { events.push(event); } },
     "agent_me_failed",
     "Retry /me in a moment.",
     new Error("connect ECONNREFUSED 10.0.1.23:5432"),
@@ -44,7 +44,7 @@ test("a retryable failure redacts the cause from the body and logs it instead", 
 test("a non-Error failure is still answered and logged", (): void => {
   const events: Array<SqlApiLogEvent> = [];
   const result = buildRetryableErrorResponse(
-    (event) => { events.push(event); },
+    { log: (event) => { events.push(event); } },
     "agent_schema_failed",
     "Retry /schema in a moment.",
     "pool exhausted",

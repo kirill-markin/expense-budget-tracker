@@ -26,7 +26,8 @@ import {
   type ValidatedReadOnlyExpenseSql,
 } from "@expense-budget-tracker/agent-shared/sql-policy";
 import { resolveOrCreateWorkspaceForTrustedIdentity } from "../db.js";
-import { MAX_SQL_POLICY_LOG_MESSAGE_CHARS } from "../logger.js";
+import { trackSqlExecutionStage, type SqlExecutionStage, type SqlExecutionStageObserver } from "../dbDeadline.js";
+import { getSafeErrorType, logError, MAX_SQL_POLICY_LOG_MESSAGE_CHARS } from "../logger.js";
 import { buildDiscoveryEnvelope, getApiBaseUrl, readJsonBody } from "./request.js";
 import { buildRetryableErrorResponse, json } from "./responses.js";
 import { ALLOWED_RELATION_NAMES, loadAllowedSchema } from "./schemaService.js";
@@ -89,7 +90,7 @@ export const handleMeRouteWithResolver = async (
     );
   } catch (error) {
     return buildRetryableErrorResponse(
-      context.dependencies.log,
+      context.dependencies,
       "agent_me_failed",
       "Retry /me in a moment.",
       error,
@@ -123,7 +124,7 @@ export const handleSchemaRoute = async (
     );
   } catch (error) {
     return buildRetryableErrorResponse(
-      context.dependencies.log,
+      context.dependencies,
       "agent_schema_failed",
       "Retry /schema in a moment.",
       error,
@@ -154,7 +155,7 @@ export const handleListWorkspacesRoute = async (
     );
   } catch (error) {
     return buildRetryableErrorResponse(
-      context.dependencies.log,
+      context.dependencies,
       "agent_workspaces_failed",
       `Retry ${context.apiBaseUrl}/workspaces in a moment.`,
       error,
@@ -213,7 +214,7 @@ export const handleCreateWorkspaceRoute = async (
     );
   } catch (error) {
     return buildRetryableErrorResponse(
-      context.dependencies.log,
+      context.dependencies,
       "agent_workspace_create_failed",
       "Retry workspace creation in a moment.",
       error,
@@ -270,7 +271,7 @@ export const handleSelectWorkspaceRoute = async (
     );
   } catch (error) {
     return buildRetryableErrorResponse(
-      context.dependencies.log,
+      context.dependencies,
       "agent_workspace_select_failed",
       "Retry workspace selection in a moment.",
       error,
@@ -327,13 +328,12 @@ const SQL_DEADLINE_INSTRUCTIONS = "None of the submitted SQL was applied. Send l
  *
  * The deadline between commands raises SqlExecutionDeadlineError, while a
  * single slow statement is cancelled by PostgreSQL at the per-command
- * statement_timeout. Both are answered with the code, status and timeout the
- * web and MCP surfaces use, so one agent sees one contract across all three.
- * Both call sites pass the same instructions; see the constant above.
+ * statement_timeout.
  */
 const buildSqlDeadlineErrorResponse = (
   error: unknown,
-  instructions: string,
+  context: MachineRouteContext,
+  stage: SqlExecutionStage,
 ): APIGatewayProxyResult | null => {
   const deadline = error instanceof SqlExecutionDeadlineError
     ? { message: error.message, timeoutMs: error.timeoutMs }
@@ -347,12 +347,20 @@ const buildSqlDeadlineErrorResponse = (
     return null;
   }
 
+  if (stage !== "submitted_sql") {
+    logError({
+      event: { domain: "sql_api", action: "agent_request_deadline", errorType: getSafeErrorType(error) },
+      error,
+      dependencies: context.dependencies,
+    });
+  }
+
   return json(
     504,
     buildErrorEnvelope(
       { timeoutMs: deadline.timeoutMs, retryable: true },
       [],
-      instructions,
+      SQL_DEADLINE_INSTRUCTIONS,
       "request_deadline_exceeded",
       deadline.message,
     ),
@@ -366,6 +374,7 @@ type SqlRunner<TValidated extends ValidatedExpenseSql> = (
   workspaceId: string,
   validated: TValidated,
   executionDeadline: SqlExecutionDeadline,
+  onSqlStage: SqlExecutionStageObserver,
 ) => ReturnType<typeof runSql>;
 type SqlRouteText = Readonly<{
   missingSql: string;
@@ -407,7 +416,7 @@ const handleValidatedSqlRouteWithWorkspaceResolver = async <TValidated extends V
     }
 
     return buildRetryableErrorResponse(
-      context.dependencies.log,
+      context.dependencies,
       "agent_sql_failed",
       "Retry SQL in a moment.",
       error,
@@ -417,6 +426,7 @@ const handleValidatedSqlRouteWithWorkspaceResolver = async <TValidated extends V
 
   const headerWorkspaceId = (context.event.headers["X-Workspace-Id"] ?? context.event.headers["x-workspace-id"] ?? "").trim();
   const executionDeadline = createSqlExecutionDeadline(SQL_STATEMENT_TIMEOUT_MS, Date.now);
+  const sqlStage = trackSqlExecutionStage();
 
   let workspaceId: string | null;
   try {
@@ -427,16 +437,13 @@ const handleValidatedSqlRouteWithWorkspaceResolver = async <TValidated extends V
       executionDeadline,
     );
   } catch (error) {
-    // Provisioning work runs under the deadline at this site and at the
-    // execution site below, so the answer does not attribute the expiry to a
-    // phase and is the same at both.
-    const deadlineResponse = buildSqlDeadlineErrorResponse(error, SQL_DEADLINE_INSTRUCTIONS);
+    const deadlineResponse = buildSqlDeadlineErrorResponse(error, context, sqlStage.getStage());
     if (deadlineResponse !== null) {
       return deadlineResponse;
     }
 
     return buildRetryableErrorResponse(
-      context.dependencies.log,
+      context.dependencies,
       "agent_sql_failed",
       "Retry SQL in a moment.",
       error,
@@ -464,6 +471,7 @@ const handleValidatedSqlRouteWithWorkspaceResolver = async <TValidated extends V
       workspaceId,
       validated,
       executionDeadline,
+      sqlStage.setStage,
     );
     if (response === null) {
       return json(
@@ -499,6 +507,11 @@ const handleValidatedSqlRouteWithWorkspaceResolver = async <TValidated extends V
     }
 
     if (isAmbiguousSqlMutationOutcomeError(error)) {
+      logError({
+        event: { domain: "sql_api", action: "agent_mutation_outcome_unknown", errorType: getSafeErrorType(error) },
+        error,
+        dependencies: context.dependencies,
+      });
       return json(
         500,
         buildErrorEnvelope(
@@ -514,13 +527,13 @@ const handleValidatedSqlRouteWithWorkspaceResolver = async <TValidated extends V
     // Classified after the ambiguous-outcome branch, so a deadline that could
     // have left a mutation in doubt is never answered as one whose submitted
     // SQL applied nothing.
-    const deadlineResponse = buildSqlDeadlineErrorResponse(error, SQL_DEADLINE_INSTRUCTIONS);
+    const deadlineResponse = buildSqlDeadlineErrorResponse(error, context, sqlStage.getStage());
     if (deadlineResponse !== null) {
       return deadlineResponse;
     }
 
     return buildRetryableErrorResponse(
-      context.dependencies.log,
+      context.dependencies,
       "agent_sql_failed",
       "Retry SQL in a moment.",
       error,
