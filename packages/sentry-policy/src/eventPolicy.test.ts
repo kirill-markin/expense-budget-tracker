@@ -20,12 +20,15 @@ const SERVER_PATH = "server/chunks/ssr/[root-of-the-server]__1ztdawc6hdxtu._.js"
 const SERVER_FILE = `app:///_next/${SERVER_PATH}`;
 const SERVER_RUNTIME_PATH = `/app/apps/web/.next/${SERVER_PATH}`;
 const LAMBDA_FILE = "/var/task/index.mjs";
-const AUTH_FILE = "apps/auth/dist/routes/oauth.js";
+const AUTH_PATH = "apps/auth/dist/routes/oauth.js";
+const AUTH_FILE = `app:///${AUTH_PATH}`;
+const AUTH_RUNTIME_PATH = `/app/${AUTH_PATH}`;
+const AUTH_DEBUG_ID = "22345678-abcd-1234-abcd-123456789abc";
 const ARTIFACTS = [
   { codeFile: BROWSER_FILE, aliases: [BROWSER_URL], debugId: DEBUG_ID },
   { codeFile: SERVER_FILE, aliases: [SERVER_RUNTIME_PATH], debugId: DEBUG_ID },
   { codeFile: LAMBDA_FILE },
-  { codeFile: AUTH_FILE, aliases: [`/app/${AUTH_FILE}`] },
+  { codeFile: AUTH_FILE, aliases: [AUTH_RUNTIME_PATH], debugId: AUTH_DEBUG_ID },
 ] as const satisfies readonly SentryArtifact[];
 
 test("configuration is opt-in, and malformed settings never appear in errors", () => {
@@ -125,7 +128,7 @@ test("retains only linked exception frames and Debug IDs from the artifact inven
           stacktrace: { frames: [
             { filename: SERVER_FILE, abs_path: LAMBDA_FILE, lineno: 20 },
             { filename: `file://${LAMBDA_FILE}`, lineno: 8, colno: 1 },
-            { filename: `/app/${AUTH_FILE}`, lineno: 22 },
+            { filename: AUTH_RUNTIME_PATH, lineno: 22 },
           ] },
         },
       ],
@@ -178,6 +181,7 @@ test("retains only linked exception frames and Debug IDs from the artifact inven
     ] },
     debug_meta: { images: [
       { type: "sourcemap", code_file: BROWSER_FILE, debug_id: DEBUG_ID },
+      { type: "sourcemap", code_file: AUTH_FILE, debug_id: AUTH_DEBUG_ID },
     ] },
   });
   assert.equal(event.exception?.values?.[0].value, SECRET);
