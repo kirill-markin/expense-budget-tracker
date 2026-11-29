@@ -22,27 +22,27 @@ const englishOtpExpiry = "This code expires soon. If you did not request it, you
 
 export const ENGLISH_AUTH_EMAIL_COPY = {
   signIn: {
-    subject: "Your Expense Budget Tracker sign-in code",
-    headline: "Use this sign-in code to continue in Expense Budget Tracker:",
+    subject: "Nentaf sign-in code",
+    headline: "Use this code to sign in to Nentaf, your expense budget tracker.",
     expiry: englishOtpExpiry,
   },
   passwordReset: {
-    subject: "Your Expense Budget Tracker password reset code",
-    headline: "Use this password reset code for Expense Budget Tracker:",
+    subject: "Nentaf password reset code",
+    headline: "Use this code to reset your Nentaf password.",
     expiry: englishOtpExpiry,
   },
   verification: {
-    subject: "Your Expense Budget Tracker verification code",
-    headline: "Use this verification code for Expense Budget Tracker:",
+    subject: "Nentaf verification code",
+    headline: "Use this verification code for Nentaf.",
     expiry: englishOtpExpiry,
   },
   temporaryPassword: {
-    subject: "Your Expense Budget Tracker temporary password",
-    message: (password: string): string => `Your temporary password for Expense Budget Tracker is: ${password}`,
+    subject: "Nentaf temporary password",
+    message: (password: string): string => `Your temporary Nentaf password is ${password}`,
   },
   securityNotice: {
-    subject: "Expense Budget Tracker security notice",
-    message: "Expense Budget Tracker detected suspicious activity on your account. Review your recent sign-in attempts.",
+    subject: "Nentaf security notice",
+    message: "Nentaf detected suspicious activity on your account. Review your recent sign-in attempts.",
   },
 } as const;
 

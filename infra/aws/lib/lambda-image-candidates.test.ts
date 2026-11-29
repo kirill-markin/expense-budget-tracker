@@ -117,6 +117,14 @@ test("production image functions have isolated roles, preserved budgets and dire
   template.hasResourceProperties("AWS::ApiGatewayV2::Api", { DisableExecuteApiEndpoint: true });
   template.hasResourceProperties("AWS::ApiGateway::DomainName", { DomainName: "api.nentaf.example" });
   template.hasResourceProperties("AWS::ApiGatewayV2::DomainName", { DomainName: "mcp.nentaf.example" });
+  template.hasResourceProperties("AWS::Lambda::Function", {
+    Environment: {
+      Variables: {
+        RESEND_FROM_EMAIL: "sender@example.com",
+        RESEND_FROM_NAME: '"Nentaf: expense budget tracker"',
+      },
+    },
+  });
   template.resourceCountIs("AWS::Cognito::UserPool", 1);
   template.hasResourceProperties("AWS::Cognito::UserPool", {
     LambdaConfig: {
