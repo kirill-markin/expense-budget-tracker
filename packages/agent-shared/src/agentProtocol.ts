@@ -112,7 +112,9 @@ const WRITE_FINAL_VERIFICATION_GUIDE = `### Final verification
 The final stage of any import is checksum verification. After the last write batch, read fresh data to verify how many rows were added and what balance each affected account now has:
 SELECT SUM(amount) AS balance FROM ledger_entries WHERE account_id = 'TARGET_ACCOUNT'
 If a resulting balance is negative, or this looks like the first import for that account, it is worth clarifying the real current balance with the user. When imported history does not line up with the user's real balance, you may suggest a backdated adjustment entry so the account balance matches reality.
-If the checksum does not match after fresh reads, compare day totals to localize the difference, show the exact affected entries with human-readable details, and fix only the inconsistent rows with targeted changes. Ask the user before broad, ambiguous, or destructive deletion.`;
+If the checksum does not match after fresh reads, compare day totals to localize the difference, show the exact affected entries with human-readable details, and fix only the inconsistent rows with targeted changes. Ask the user before broad, ambiguous, or destructive deletion.
+
+When it helps the user understand the result of a write that covers only part of a broader task, briefly say what changed and what you can verify still remains. For example, after recategorizing entries in one account, mention entries in other accounts if you verified they are still uncategorized.`;
 
 export const WRITING_DATA_GUIDE = [
   WRITE_PROTOCOL_INTRO_GUIDE,
