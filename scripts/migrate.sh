@@ -11,6 +11,8 @@
 #   AUTH_DB_PASSWORD   — password for the auth_service role (default: 'auth_service').
 #   ADMIN_READER_DB_PASSWORD — password for the admin_reader role (default: 'admin_reader').
 #   ADMIN_ANALYTICS_DB_PASSWORD — password for the admin_analytics role (default: 'admin_analytics').
+#   PRODUCT_EVENTS_WRITER_DB_PASSWORD    — provision the product_events_writer login when set.
+#   PRODUCT_EVENTS_RETENTION_DB_PASSWORD — provision the product_events_retention login when set.
 
 set -euo pipefail
 
@@ -59,9 +61,6 @@ AUTH_DB_PASSWORD="${AUTH_DB_PASSWORD:-auth_service}"
 ADMIN_READER_DB_PASSWORD="${ADMIN_READER_DB_PASSWORD:-admin_reader}"
 ADMIN_ANALYTICS_DB_PASSWORD="${ADMIN_ANALYTICS_DB_PASSWORD:-admin_analytics}"
 
-# Create migration tracking table (idempotent).
-# If this is an existing database (tables already created by prior deploys),
-# seed the tracking table so migrations are not re-applied.
 TRACKING_EXISTS=$(run_psql -tAc \
   "SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = 'schema_migrations'")
 
@@ -79,6 +78,10 @@ if [ "$TRACKING_EXISTS" != "1" ]; then
     echo "Bootstrap: existing database detected, seeding schema_migrations..."
     for f in "$ROOT_DIR"/db/migrations/*.sql; do
       BASENAME=$(basename "$f")
+      # An existing workspaces table cannot establish that the product event schema exists.
+      if [ "$BASENAME" = "0094_product_events.sql" ]; then
+        continue
+      fi
       echo "INSERT INTO schema_migrations (filename) VALUES (:'fname') ON CONFLICT DO NOTHING" \
         | run_psql -v "fname=$BASENAME"
       echo "  Recorded $BASENAME as already applied"
@@ -181,5 +184,30 @@ $$;
 
 ALTER ROLE admin_analytics WITH PASSWORD :'admin_analytics_pass';
 SQL
+
+ENABLE_PRODUCT_EVENTS_WRITER=false
+ENABLE_PRODUCT_EVENTS_RETENTION=false
+if [[ -n "${PRODUCT_EVENTS_WRITER_DB_PASSWORD:-}" ]]; then
+  ENABLE_PRODUCT_EVENTS_WRITER=true
+fi
+if [[ -n "${PRODUCT_EVENTS_RETENTION_DB_PASSWORD:-}" ]]; then
+  ENABLE_PRODUCT_EVENTS_RETENTION=true
+fi
+if [[ "$ENABLE_PRODUCT_EVENTS_WRITER" = true || "$ENABLE_PRODUCT_EVENTS_RETENTION" = true ]]; then
+  echo "Provisioning product event logins..."
+  run_psql --single-transaction -v ON_ERROR_STOP=1 -f - \
+    -v "enable_writer=$ENABLE_PRODUCT_EVENTS_WRITER" \
+    -v "enable_retention=$ENABLE_PRODUCT_EVENTS_RETENTION" \
+    -v "writer_pass=${PRODUCT_EVENTS_WRITER_DB_PASSWORD:-}" \
+    -v "retention_pass=${PRODUCT_EVENTS_RETENTION_DB_PASSWORD:-}" <<'SQL'
+SELECT analytics.assert_product_event_role_access();
+\if :enable_writer
+ALTER ROLE product_events_writer WITH LOGIN PASSWORD :'writer_pass';
+\endif
+\if :enable_retention
+ALTER ROLE product_events_retention WITH LOGIN PASSWORD :'retention_pass';
+\endif
+SQL
+fi
 
 echo "Migrations complete."
