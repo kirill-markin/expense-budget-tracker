@@ -53,7 +53,7 @@ npm ci --silent
 
 echo ""
 echo "=== Build shared package ==="
-npm --workspace @expense-budget-tracker/agent-shared run build
+npm run build:shared
 
 cd "$CDK_DIR"
 

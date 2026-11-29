@@ -17,6 +17,7 @@ import { customEmailSenderKey } from "./custom-email-sender";
 import { fxFetcher } from "./fx-fetcher";
 import { mcpGateway } from "./mcp-gateway";
 import { readNentafDomains } from "./nentaf-domains";
+import { bindSentryBackend, readSentryDeployment } from "./sentry-deployment";
 
 test("Lambda image staging prunes CDK output after root Docker ignore negations", (): void => {
   const root = path.join(__dirname, "../../..");
@@ -58,7 +59,14 @@ test("production image functions have isolated roles, preserved budgets and dire
   const repository = ecr.Repository.fromRepositoryArn(
     stack, "TestImageRepository", "arn:aws:ecr:eu-central-1:123456789012:repository/candidate-test",
   );
+  const backendDsnSecretArn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:sentry-backend-abcdef";
+  const { backend } = readSentryDeployment({
+    SENTRY_BACKEND_DSN_SECRET_ARN: backendDsnSecretArn,
+    SENTRY_RELEASE: "645a2b9f5bc5becfe2d3bd5b259e5773c933c124",
+  });
+  const { lambdaEnvironment } = bindSentryBackend(stack, backend);
   const functions = lambdaImageCandidates(stack, {
+    sentryEnvironment: lambdaEnvironment,
     vpc,
     lambdaSg: new ec2.SecurityGroup(stack, "LambdaSg", { vpc }),
     db: new rds.DatabaseInstance(stack, "Db", {
@@ -204,6 +212,14 @@ test("production image functions have isolated roles, preserved budgets and dire
   template.allResourcesProperties("AWS::Lambda::Function", {
     PackageType: "Image",
     FunctionName: Match.absent(),
+    Environment: {
+      Variables: Match.objectLike({
+        SENTRY_DSN: `{{resolve:secretsmanager:${backendDsnSecretArn}:SecretString:::}}`,
+        SENTRY_ENVIRONMENT: "production",
+        SENTRY_RELEASE: Match.absent(),
+        SENTRY_BUILD_RELEASE: Match.absent(),
+      }),
+    },
   });
   template.hasResourceProperties("AWS::Lambda::Function", {
     Architectures: ["arm64"],

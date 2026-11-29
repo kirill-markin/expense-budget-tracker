@@ -14,9 +14,16 @@ import { readCloudflareCidrs } from "./cloudflare-cidrs";
 import { readNentafDomains } from "./nentaf-domains";
 import { readWebsiteAnalyticsSettings, websiteAnalytics, websiteAnalyticsDbSecrets } from "./website-analytics";
 import { websiteAnalyticsMonitoring } from "./website-analytics-monitoring";
+import { bindSentryBackend, readSentryDeployment } from "./sentry-deployment";
 
 const edgeCidrs = readCloudflareCidrs();
 const certificateArn = "arn:aws:acm:eu-central-1:123456789012:certificate/00000000-0000-0000-0000-000000000000";
+const backendDsnSecretArn = "arn:aws:secretsmanager:eu-central-1:123456789012:secret:sentry-backend-abcdef";
+const release = "645a2b9f5bc5becfe2d3bd5b259e5773c933c124";
+const { backend } = readSentryDeployment({
+  SENTRY_BACKEND_DSN_SECRET_ARN: backendDsnSecretArn,
+  SENTRY_RELEASE: release,
+});
 
 function fixture(context: Readonly<Record<string, string | boolean>>) {
   const stack = new cdk.Stack(new cdk.App({ context: {
@@ -35,7 +42,9 @@ function fixture(context: Readonly<Record<string, string | boolean>>) {
   const dbSecurityGroup = new ec2.SecurityGroup(stack, "DbSg", { vpc });
   const dbSecrets = websiteAnalyticsDbSecrets(scope);
   const repository = ecr.Repository.fromRepositoryName(stack, "ImageRepository", "fixture");
+  const { lambdaEnvironment } = bindSentryBackend(stack, backend);
   const functions = websiteAnalytics(scope, {
+    sentryEnvironment: lambdaEnvironment,
     vpc, dbSecurityGroup, dbSecrets, settings, dbHost: "database.example.local",
     edgeCidrs: [...edgeCidrs.v4, ...edgeCidrs.v6],
   }, (name) => lambda.DockerImageCode.fromEcr(repository, { tagOrDigest: name }));
@@ -169,6 +178,13 @@ test("collector can publish but has no VPC or database access, private functions
     assert.ok(properties);
     return properties;
   };
+  for (const fn of [collector, writer, retention, coverage]) {
+    const { Environment: { Variables: env } } = fnProperties(fn);
+    assert.deepEqual(Object.fromEntries(Object.entries(env).filter(([key]) => key.startsWith("SENTRY_"))), fn === collector ? {
+      SENTRY_DSN: `{{resolve:secretsmanager:${backendDsnSecretArn}:SecretString:::}}`,
+      SENTRY_ENVIRONMENT: "production",
+    } : {});
+  }
   const collectorEnv = fnProperties(collector).Environment.Variables;
   assert.equal(collectorEnv.ANALYTICS_ENABLED, "false");
   assert.equal(collectorEnv.ANALYTICS_VISITOR_POLICY, "configured");
@@ -343,10 +359,11 @@ test("daily-key expiry is always scheduled with isolated access to one encrypted
   });
 
   const asset = t.mock.method(lambda.DockerImageCode, "fromImageAsset", () => undefined);
-  lambdaImageCode("website-analytics-daily-key-expiry");
+  lambdaImageCode(backend)("website-analytics-daily-key-expiry");
   assert.equal(asset.mock.callCount(), 1);
   const [, options] = asset.mock.calls[0]?.arguments ?? [];
   assert.equal(options?.buildArgs?.FUNCTION, "website-analytics-collector");
+  assert.equal(options?.buildArgs?.SENTRY_RELEASE, release);
   assert.deepEqual(options?.cmd, ["index.dailyKeyExpiryHandler"]);
 });
 

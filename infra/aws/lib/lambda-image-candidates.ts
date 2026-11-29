@@ -12,6 +12,7 @@ import { Construct } from "constructs";
 import { CHAT_SANDBOX_RESERVED_CONCURRENCY } from "./chat-sandbox";
 import { MCP_CAPACITY_BUDGET, MCP_TIMEOUT_BUDGET } from "./mcp-gateway";
 import type { NentafDomains } from "./nentaf-domains";
+import type { SentryDeployment } from "./sentry-deployment";
 
 const LAMBDA_NODE_IMAGE_BASES: Readonly<Record<"amd64" | "arm64", string>> = JSON.parse(
   readFileSync(path.join(__dirname, "../lambda-images/bases.json"), "utf8"),
@@ -43,22 +44,30 @@ const websiteAnalyticsImageOverrides = {
   "website-analytics-daily-key-expiry": { target: "website-analytics-collector", command: "index.dailyKeyExpiryHandler" },
 } satisfies Partial<Record<WebsiteAnalyticsImage, { target: WebsiteAnalyticsImage; command: string }>>;
 
-export const lambdaImageCode: LambdaImageCodeFactory = (name) => {
-  const arm = name === "sandbox";
-  const { target, command } = name === "website-analytics-retention" || name === "website-analytics-daily-key-expiry"
-    ? websiteAnalyticsImageOverrides[name]
-    : { target: name, command: "index.handler" };
-  return lambda.DockerImageCode.fromImageAsset(path.join(__dirname, "../../.."), {
-    file: "infra/aws/lambda-images/Dockerfile",
-    platform: arm ? Platform.LINUX_ARM64 : Platform.LINUX_AMD64,
-    buildArgs: { AWS_NODE_BASE: LAMBDA_NODE_IMAGE_BASES[arm ? "arm64" : "amd64"], FUNCTION: target },
-    cmd: [command],
-    ignoreMode: cdk.IgnoreMode.DOCKER,
-    exclude: [...LAMBDA_IMAGE_ASSET_EXCLUDES],
-  });
-};
+export function lambdaImageCode(sentry: SentryDeployment["backend"]): LambdaImageCodeFactory {
+  return (name) => {
+    const arm = name === "sandbox";
+    const { target, command } = name === "website-analytics-retention" || name === "website-analytics-daily-key-expiry"
+      ? websiteAnalyticsImageOverrides[name]
+      : { target: name, command: "index.handler" };
+    return lambda.DockerImageCode.fromImageAsset(path.join(__dirname, "../../.."), {
+      ...sentry.image,
+      file: "infra/aws/lambda-images/Dockerfile",
+      platform: arm ? Platform.LINUX_ARM64 : Platform.LINUX_AMD64,
+      buildArgs: {
+        ...sentry.image.buildArgs,
+        AWS_NODE_BASE: LAMBDA_NODE_IMAGE_BASES[arm ? "arm64" : "amd64"],
+        FUNCTION: target,
+      },
+      cmd: [command],
+      ignoreMode: cdk.IgnoreMode.DOCKER,
+      exclude: [...LAMBDA_IMAGE_ASSET_EXCLUDES],
+    });
+  };
+}
 
 export interface LambdaImageCandidatesProps {
+  sentryEnvironment: Readonly<Record<string, string>>;
   vpc: ec2.Vpc;
   lambdaSg: ec2.SecurityGroup;
   db: rds.DatabaseInstance;
@@ -94,6 +103,7 @@ export const lambdaImageCandidates = (
   ): lambda.DockerImageFunction => {
     const fn = new lambda.DockerImageFunction(scope, `LambdaImageCandidate${name}`, {
       ...options,
+      environment: { ...options.environment, ...props.sentryEnvironment },
       code: createCode(name),
       architecture: name === "sandbox" ? lambda.Architecture.ARM_64 : lambda.Architecture.X86_64,
     });

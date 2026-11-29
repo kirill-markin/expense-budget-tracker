@@ -1,7 +1,13 @@
 import type { NextConfig } from "next";
 
+import { configureSentry } from "./configureSentry";
+
+const browserSentryDsn = process.env.NEXT_PUBLIC_SENTRY_DSN?.trim() ?? "";
+
 const nextConfig: NextConfig = {
   output: "standalone",
+  env: { NEXT_PUBLIC_SENTRY_DSN: browserSentryDsn },
+  ...(browserSentryDsn && { instrumentationClientInject: ["./src/lib/sentryBrowserInstrumentation.ts"] }),
   experimental: {
     globalNotFound: true,
     // Default is 10 MB. The /api/chat route sends base64-encoded images in the
@@ -30,4 +36,4 @@ const nextConfig: NextConfig = {
   },
 };
 
-export default nextConfig;
+export default configureSentry(nextConfig, "web");

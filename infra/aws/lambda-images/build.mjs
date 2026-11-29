@@ -21,33 +21,48 @@ if (!Object.hasOwn(entries, functionName)) {
   throw new Error(`Unknown Lambda image function ${functionName}; choose ${Object.keys(entries).join(", ")}`);
 }
 const sandbox = functionName === "sandbox";
+const writer = functionName === "website-analytics-writer";
+const collector = functionName === "website-analytics-collector";
 await mkdir("/output", { recursive: true });
-const entry = sandbox
-  ? {
-    stdin: {
-      contents: `export { handler } from './${entries.sandbox}'; export { runSandboxSmoke } from './infra/aws/lambda-images/sandbox-smoke.ts';`,
-      resolveDir: process.cwd(),
-      sourcefile: "lambda-image-entry.ts",
-      loader: "ts",
-    },
-  }
-  : { entryPoints: [entries[functionName]] };
 await build({
-  ...entry,
-  outfile: "/output/index.mjs",
+  stdin: {
+    contents: `
+      import { handler as appHandler } from "./${entries[functionName]}";
+      import { createLambdaSentryWrapper } from "./infra/aws/lambda/sentry.ts";
+      ${writer ? `import { retentionHandler as appRetentionHandler } from "./${entries[functionName]}";` : ""}
+      const wrap = createLambdaSentryWrapper(${JSON.stringify(functionName)}, new URL("./sentry-debug-id", import.meta.url));
+      export const handler = wrap(appHandler);
+      ${writer ? "export const retentionHandler = wrap(appRetentionHandler);" : ""}
+      ${collector ? `export { dailyKeyExpiryHandler } from "./${entries[functionName]}";` : ""}
+      ${sandbox ? 'export { runSandboxSmoke } from "./infra/aws/lambda-images/sandbox-smoke.ts";' : ""}
+    `,
+    resolveDir: process.cwd(),
+    sourcefile: "lambda-image-entry.ts",
+    loader: "ts",
+  },
+  outfile: "/sentry-artifacts/index.mjs",
   bundle: true,
   platform: "node",
   target: "node26",
   format: "esm",
   minify: !sandbox,
-  sourcemap: true,
+  sourcemap: "external",
+  define: { __SENTRY_CHANNEL_INJECTION__: "false", __SENTRY_TRACING__: "false" },
   external: sandbox ? ["just-bash"] : [],
   banner: {
     js: "import './runtime.mjs'; import { createRequire as __nodeCreateRequire } from 'node:module'; const require = __nodeCreateRequire(import.meta.url);",
   },
 });
+execFileSync("node_modules/.bin/sentry", ["sourcemap", "inject", "/sentry-artifacts", "--ext", ".mjs"], { stdio: "inherit" });
+const bundle = await readFile("/sentry-artifacts/index.mjs", "utf8");
+const map = JSON.parse(await readFile("/sentry-artifacts/index.mjs.map", "utf8"));
+const debugId = /\n\/\/# debugId=([a-f0-9-]{36})\s*$/u.exec(bundle)?.[1];
+if (!debugId || map.debug_id !== debugId) {
+  throw new Error(`Lambda ${functionName} bundle and source map must share an injected Sentry Debug ID`);
+}
+await writeFile("/output/sentry-debug-id", `${debugId}\n`);
+await copyFile("/sentry-artifacts/index.mjs", "/output/index.mjs");
 if (sandbox) {
-  const bundle = await readFile("/output/index.mjs", "utf8");
   if (!bundle.includes("pdfjsWorker ??= await Promise.resolve") || !bundle.includes("__nodeCreateRequire(import.meta.url)")) {
     throw new Error("Sandbox image bundle must inline the static pdf.js worker and preserve its CommonJS require banner");
   }

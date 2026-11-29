@@ -77,6 +77,18 @@ Schema changes in this pipeline must remain backward-compatible for at least one
 
 The chat runtime now keeps all conversation state in Postgres and the app process. OpenAI Conversations, hosted code interpreter containers, and provider-managed recovery are not part of the deployed architecture anymore. Existing environments must run migration `0032_chat_runtime_local_loop.sql` before relying on the new chat stack.
 
+### Sentry errors and source maps
+
+The hosted `main` deployment uses the GitHub Actions variable `SENTRY_WEB_DSN` for the browser and web server (`nentaf-web`). For admin, auth and Lambda (`nentaf-backend`), store the raw DSN in an AWS Secrets Manager secret in the deployment account and region. Set the GitHub Actions variable `SENTRY_BACKEND_DSN_SECRET_ARN` to its full ARN and the GitHub Actions secret `SENTRY_BACKEND_DSN` to the same DSN for project routing validation. The CloudFormation execution role needs `secretsmanager:GetSecretValue` on the secret. Keep both DSN values in sync on rotation and deploy a new image release to refresh running services and Lambdas. Remove both backend settings to disable backend reporting and uploads.
+
+When either project is enabled, the encrypted `SENTRY_AUTH_TOKEN` is required. BuildKit supplies it to the image upload steps. CI checks each DSN against the project ID in the EU Sentry release. The release links to the exact GitHub deployment commit and is finalized after web readiness. Each Lambda image embeds its own release SHA.
+
+The website analytics writer, retention and coverage functions have outbound access restricted to Postgres and Secrets Manager, so direct Sentry delivery is unavailable from those functions. Their existing CloudWatch monitoring covers production failures.
+
+After the packaged Lambda jobs pass on both architectures and AWS reports readiness, verify the deployed SHA and its linked GitHub commit in Sentry. For a controlled check, trigger a synthetic exception in a non-production deployment and use the Sentry API to verify the project, service, environment, release, redacted payload and source-mapped application frame. Then verify the production alert rules filter on the production environment.
+
+Self-hosted Compose supports optional error reporting for web and auth. Set your own `SENTRY_WEB_DSN` and/or `SENTRY_BACKEND_DSN` in its env file. Set `SENTRY_ENVIRONMENT` and `SENTRY_RELEASE` if needed, then rebuild and restart. Compose skips source map uploads.
+
 ### Parallel Nentaf hosts
 
 1. Set `CDK_NENTAF_DOMAIN_NAME` and the three `CDK_NENTAF_*CERTIFICATE_ARN` secrets. Use an ALB certificate covering the exact app, auth and admin names, and Regional ACM certificates for the exact REST and MCP names. The existing `CDK_ORIGIN_SHARED_SECRET` is required.

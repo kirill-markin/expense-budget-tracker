@@ -48,6 +48,9 @@ permissions:
 env:
   AWS_REGION: ${{ vars.AWS_REGION }}
   STACK_NAME: ExpenseBudgetTracker
+  SENTRY_CLI_NO_TELEMETRY: '1'
+  SENTRY_URL: https://de.sentry.io
+  SENTRY_ORG: samo-danni-eood
 
 jobs:
   lambda_images:
@@ -59,9 +62,14 @@ jobs:
     needs: lambda_images
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 90
+    env:
+      SENTRY_WEB_PROJECT: nentaf-web
+      SENTRY_BACKEND_PROJECT: nentaf-backend
+      SENTRY_ENVIRONMENT: production
     outputs:
       smoke_sites: ${{ steps.smoke_sites.outputs.sites }}
       web_smoke_sites: ${{ steps.smoke_sites.outputs.web_sites }}
+      sentry_enabled: ${{ steps.cdk.outputs.sentry_enabled }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -143,7 +151,7 @@ jobs:
         run: npm ci
 
       - name: Build shared package
-        run: npm --workspace @expense-budget-tracker/agent-shared run build
+        run: npm run build:shared
 
       - name: Enable x86 Lambda image builds on the ARM deploy runner
         uses: docker/setup-qemu-action@v4.4.0
@@ -164,8 +172,16 @@ jobs:
       # CDK builds Docker images (fromAsset), pushes to bootstrap ECR,
       # and updates all infrastructure in one pass.
       - name: CDK deploy
+        shell: bash
+        id: cdk
         working-directory: infra/aws
         env:
+          DOCKER_BUILDKIT: '1'
+          SENTRY_WEB_DSN: ${{ github.repository == 'kirill-markin/expense-budget-tracker' && github.ref == 'refs/heads/main' && vars.SENTRY_WEB_DSN || '' }}
+          SENTRY_BACKEND_DSN: ${{ github.repository == 'kirill-markin/expense-budget-tracker' && github.ref == 'refs/heads/main' && secrets.SENTRY_BACKEND_DSN || '' }}
+          SENTRY_BACKEND_DSN_SECRET_ARN: ${{ github.repository == 'kirill-markin/expense-budget-tracker' && github.ref == 'refs/heads/main' && vars.SENTRY_BACKEND_DSN_SECRET_ARN || '' }}
+          SENTRY_AUTH_TOKEN: ${{ github.repository == 'kirill-markin/expense-budget-tracker' && github.ref == 'refs/heads/main' && secrets.SENTRY_AUTH_TOKEN || '' }}
+          SENTRY_RELEASE: ${{ github.sha }}
           CDK_NENTAF_DOMAIN_NAME: ${{ vars.CDK_NENTAF_DOMAIN_NAME }}
           CDK_NENTAF_CERTIFICATE_ARN: ${{ secrets.CDK_NENTAF_CERTIFICATE_ARN }}
           CDK_NENTAF_API_CERTIFICATE_ARN: ${{ secrets.CDK_NENTAF_API_CERTIFICATE_ARN }}
@@ -178,6 +194,39 @@ jobs:
           CDK_WEBSITE_ANALYTICS_DAILY_HASH_COUNTRIES: ${{ vars.CDK_WEBSITE_ANALYTICS_DAILY_HASH_COUNTRIES }}
           CDK_WEBSITE_ANALYTICS_AGGREGATE_COUNTRIES: ${{ vars.CDK_WEBSITE_ANALYTICS_AGGREGATE_COUNTRIES }}
         run: |
+          projects=()
+          [[ -z "${SENTRY_WEB_DSN//[[:space:]]/}" ]] || projects+=("$SENTRY_WEB_PROJECT")
+          backend_dsn="$SENTRY_BACKEND_DSN"
+          unset SENTRY_BACKEND_DSN
+          if [[ -n "${backend_dsn//[[:space:]]/}" && -n "${SENTRY_BACKEND_DSN_SECRET_ARN//[[:space:]]/}" ]]; then
+            projects+=("$SENTRY_BACKEND_PROJECT")
+          elif [[ -n "${backend_dsn//[[:space:]]/}" || -n "${SENTRY_BACKEND_DSN_SECRET_ARN//[[:space:]]/}" ]]; then
+            echo "::error::Configure both the SENTRY_BACKEND_DSN validation secret and the SENTRY_BACKEND_DSN_SECRET_ARN variable to enable hosted backend Sentry."
+            exit 1
+          fi
+          if (( ${#projects[@]} )); then
+            if [[ -z "${SENTRY_AUTH_TOKEN//[[:space:]]/}" ]]; then
+              echo "::error::Hosted Sentry is enabled. Configure the SENTRY_AUTH_TOKEN secret to upload source maps."
+              exit 1
+            fi
+            if [[ "$(git rev-parse HEAD)" != "$SENTRY_RELEASE" ]]; then
+              echo "::error::The checked-out commit does not match the Sentry release SHA."
+              exit 1
+            fi
+            release="$SENTRY_ORG/$SENTRY_RELEASE"
+            project_list=$(IFS=,; echo "${projects[*]}")
+            ../../node_modules/.bin/sentry release create "$release" --project "$project_list" \
+              --ref "$SENTRY_RELEASE" --url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$SENTRY_RELEASE"
+            ../../node_modules/.bin/sentry release view "$release" --json --fields version,projects | \
+              SENTRY_BACKEND_DSN="$backend_dsn" node --import tsx --input-type=module -e '
+                import { readFileSync } from "node:fs";
+                import { verifySentryReleaseProjects } from "./lib/sentry-deployment.ts";
+                verifySentryReleaseProjects(process.env, JSON.parse(readFileSync(0, "utf8")));
+              '
+            ../../node_modules/.bin/sentry release set-commits "$release" --commit "$GITHUB_REPOSITORY@$SENTRY_RELEASE"
+            echo "sentry_enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
           # Quoted delimiter: GitHub expands the expressions before the shell runs,
           # so an unquoted heredoc would let the shell mangle secrets containing
           # $, backticks or backslashes and deploy a secret nobody can reproduce.
@@ -271,6 +320,31 @@ jobs:
         run: bash scripts/invoke-fx-fetcher.sh
         env:
           FX_FUNCTION: ${{ steps.outputs.outputs.fx_function }}
+
+  finalize_sentry:
+    name: Finalize Sentry release
+    needs: deploy
+    if: github.repository == 'kirill-markin/expense-budget-tracker' && github.ref == 'refs/heads/main' && needs.deploy.outputs.sentry_enabled == 'true'
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install the pinned Sentry CLI
+        run: |
+          npm install --global "$(node -p "require('./package.json').packageManager")"
+          npm ci --workspaces=false --no-audit --no-fund
+      - name: Finalize deployed Sentry release
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_RELEASE: ${{ github.sha }}
+        run: node_modules/.bin/sentry release finalize "$SENTRY_ORG/$SENTRY_RELEASE"
 
   nentaf_guard_smoke:
     needs: deploy

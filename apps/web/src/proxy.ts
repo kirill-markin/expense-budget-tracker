@@ -44,6 +44,7 @@ import {
 } from "@/server/cookies";
 import { LOCAL_USER_EMAIL } from "@/server/users";
 import { getConfiguredAuthMode, type AuthMode } from "@/server/authMode";
+import { readBrowserSentryConfig } from "@/lib/sentryBrowserConfig";
 import { ACTIVE_WORKSPACE_RELOAD_MESSAGE } from "@/server/workspaceErrors";
 import {
   ACCOUNT_DELETION_PATH,
@@ -131,6 +132,8 @@ const SECURITY_HEADERS: ReadonlyArray<[string, string]> = [
 const buildCsp = (nonce: string): string => {
   const isDev = process.env.NODE_ENV === "development";
   const origin = process.env.CORS_ORIGIN ?? "";
+  const sentry = readBrowserSentryConfig();
+  const sentryConnectSource = sentry ? ` ${new URL(sentry.dsn).origin}` : "";
   const directives: Array<string> = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${isDev ? " 'unsafe-eval'" : ""}`,
@@ -142,7 +145,7 @@ const buildCsp = (nonce: string): string => {
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
-    "connect-src 'self'",
+    `connect-src 'self'${sentryConnectSource}`,
     "frame-src 'none'",
     "frame-ancestors 'none'",
   ];
@@ -411,7 +414,7 @@ const handleProxyJwtRequest = async (
   return forwardWithIdentity(request, identity, workspaceId, nonce);
 };
 
-export const proxy = async (request: NextRequest): Promise<NextResponse> => {
+const handleProxy = async (request: NextRequest): Promise<NextResponse> => {
   const { pathname } = request.nextUrl;
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
 
@@ -523,6 +526,19 @@ export const proxy = async (request: NextRequest): Promise<NextResponse> => {
 
   return forwardWithIdentity(request, identity, workspaceId, nonce, deletionState, signInMarker);
 };
+
+// Next's Node proxy renders uncaught errors without calling onRequestError.
+export async function proxy(request: NextRequest): Promise<NextResponse> {
+  try {
+    return await handleProxy(request);
+  } catch (error) {
+    if (process.env.SENTRY_DSN?.trim()) {
+      const { captureNextProxyError } = await import("./server/sentry");
+      captureNextProxyError(error);
+    }
+    throw error;
+  }
+}
 
 export const config = {
   matcher: ["/((?!_next/static|_next/image|favicon\\.ico).*)"],

@@ -14,6 +14,7 @@ import { getSafeErrorType, log, type AuthUnhandledErrorEvent } from "./logger.js
 export type AuthAppDependencies = Readonly<{
   routes: ReadonlyArray<Hono>;
   log: (event: AuthUnhandledErrorEvent) => void;
+  captureException?: (error: Error) => void;
 }>;
 
 const getErrorSurface = (path: string): AuthUnhandledErrorEvent["surface"] => {
@@ -40,6 +41,7 @@ export const createAuthApp = (dependencies: AuthAppDependencies): Hono => {
       method: getErrorMethod(method),
       errorType: getSafeErrorType(error),
     });
+    dependencies.captureException?.(error);
     c.header("Cache-Control", "no-store");
     c.header("Pragma", "no-cache");
     const response = browserError("internal_server_error");
@@ -73,7 +75,8 @@ export const getAuthRoutes = (authMode: AuthServiceMode): ReadonlyArray<Hono> =>
     ? [health, robots, oauth]
     : [health, sendCode, verifyCode, agentSendCode, agentVerifyCode, loginPage, robots, oauth];
 
-export const createDefaultAuthApp = (): Hono => createAuthApp({
+export const createDefaultAuthApp = (captureException?: AuthAppDependencies["captureException"]): Hono => createAuthApp({
   routes: getAuthRoutes(getAuthServiceMode(process.env)),
   log,
+  captureException,
 });

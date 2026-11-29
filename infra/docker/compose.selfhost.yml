@@ -75,6 +75,10 @@ services:
     build:
       context: ../..
       dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_SENTRY_DSN: ${SENTRY_WEB_DSN:-}
+        SENTRY_RELEASE: ${SENTRY_RELEASE:-}
+        SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-}
     restart: unless-stopped
     ports:
       - "${SELFHOST_BIND_ADDRESS:-127.0.0.1}:3000:3000"
@@ -106,6 +110,8 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      SENTRY_DSN: ${SENTRY_WEB_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-}
     volumes:
       # The operator's CA bundle directory. Defaults to infra/docker/selfhost-ca,
       # which ships empty, so an unconfigured stack mounts nothing of substance.
@@ -152,6 +158,9 @@ services:
       # The same JWKS certificate this service fetches, so the same trust
       # extension as on web; see the comment there.
       NODE_EXTRA_CA_CERTS: ${NODE_EXTRA_CA_CERTS:-}
+      SENTRY_DSN: ${SENTRY_BACKEND_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-}
+      SENTRY_RELEASE: ${SENTRY_RELEASE:-}
     volumes:
       - ${SELFHOST_EDGE_CA_DIR:-./selfhost-ca}:/etc/ssl/selfhost-ca:ro
     depends_on:
