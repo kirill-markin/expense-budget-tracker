@@ -93,6 +93,19 @@ const ssmClient = new SSMClient({});
 const resendMaxAttempts: number = 3;
 const resendRetryDelayMs: number = 500;
 
+// Preserve Resend keys across changes to the email copy.
+const legacyVerificationSubject = "Your Expense Budget Tracker verification code";
+const legacySubjectByTrigger: ReadonlyMap<string, string> = new Map([
+  ["CustomEmailSender_Authentication", "Your Expense Budget Tracker sign-in code"],
+  ["CustomEmailSender_ForgotPassword", "Your Expense Budget Tracker password reset code"],
+  ["CustomEmailSender_ResendCode", legacyVerificationSubject],
+  ["CustomEmailSender_SignUp", legacyVerificationSubject],
+  ["CustomEmailSender_UpdateUserAttribute", legacyVerificationSubject],
+  ["CustomEmailSender_VerifyUserAttribute", legacyVerificationSubject],
+  ["CustomEmailSender_AdminCreateUser", "Your Expense Budget Tracker temporary password"],
+  ["CustomEmailSender_AccountTakeOverNotification", "Expense Budget Tracker security notice"],
+]);
+
 function getRequiredEnvironmentValue(name: string): string {
   const value = process.env[name];
   if (value === undefined || value.trim() === "") {
@@ -242,19 +255,21 @@ function getSha256Hex(value: string): string {
 export function buildResendIdempotencyKey(
   event: CustomEmailSenderEvent,
   toEmail: string,
-  subject: string,
   invocationId: string | null,
 ): string {
   const encryptedCode = getOptionalTrimmedValue(event.request.code);
   if (encryptedCode === null && invocationId === null) {
     throw new Error("Resend idempotency key requires invocationId when Cognito event has no code");
   }
+  const subject = legacySubjectByTrigger.get(event.triggerSource);
+  if (subject === undefined) {
+    throw new Error(`Cannot build Resend idempotency key for unsupported Cognito trigger: ${event.triggerSource}`);
+  }
 
   const idempotencyFields: ResendIdempotencyKeyFields = {
     encryptedCodeHash: encryptedCode === null ? null : getSha256Hex(encryptedCode),
     invocationId: encryptedCode === null ? invocationId : null,
-    // Preserve the original sign-in key across deployments and locale lookup retries.
-    subject: event.triggerSource === "CustomEmailSender_Authentication" ? ENGLISH_AUTH_EMAIL_COPY.signIn.subject : subject,
+    subject,
     toEmailHash: getSha256Hex(toEmail.trim().toLowerCase()),
     triggerSource: event.triggerSource,
     userName: getOptionalTrimmedValue(event.userName),
@@ -652,7 +667,6 @@ export async function handleCustomEmailSenderEvent(
   const idempotencyKey = buildResendIdempotencyKey(
     event,
     email,
-    resolvedMessage.subject,
     idempotencyInvocationId,
   );
 
