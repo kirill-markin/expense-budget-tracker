@@ -56,15 +56,18 @@ test("createChatEventStream forwards done events and then closes", async (): Pro
 });
 
 test("createChatEventStream emits error events when the upstream generator throws", async (): Promise<void> => {
+  const originalError = new Error("boom");
   let onStreamErrorMessage: string | null = null;
+  let capturedError: Error | null = null;
 
   const stream = createChatEventStream({
     events: (async function* (): AsyncGenerator<ChatStreamEvent> {
-      throw new Error("boom");
+      throw originalError;
     })(),
     heartbeatIntervalMs: 100,
-    onStreamError: (error: string): void => {
-      onStreamErrorMessage = error;
+    onStreamError: ({ message, error }): void => {
+      onStreamErrorMessage = message;
+      capturedError = error;
     },
   });
 
@@ -74,6 +77,7 @@ test("createChatEventStream emits error events when the upstream generator throw
     assert.equal(first.done, false);
     assert.equal(decoder.decode(first.value), "data: {\"type\":\"error\",\"message\":\"boom\"}\n\n");
     assert.equal(onStreamErrorMessage, "boom");
+    assert.equal(capturedError, originalError);
   } finally {
     await reader.cancel();
   }

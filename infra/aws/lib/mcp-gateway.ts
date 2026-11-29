@@ -8,6 +8,7 @@ import * as logs from "aws-cdk-lib/aws-logs";
 import { SQL_API_DB_POOL_MAX_CONNECTIONS } from "@expense-budget-tracker/agent-shared";
 import { MCP_SQL_STATEMENT_TIMEOUT_MS } from "@expense-budget-tracker/agent-shared/sql-policy";
 import { Construct } from "constructs";
+import { API_GATEWAY_INTEGRATION_TIMEOUT_SECONDS } from "./api-gateway-timeout";
 import type { NentafDomains } from "./nentaf-domains";
 
 export interface McpGatewayProps {
@@ -26,7 +27,7 @@ export interface McpGatewayResult {
 
 export const MCP_TIMEOUT_BUDGET = {
   requestExecutionMs: MCP_SQL_STATEMENT_TIMEOUT_MS,
-  integrationSeconds: 29,
+  integrationSeconds: API_GATEWAY_INTEGRATION_TIMEOUT_SECONDS,
   lambdaSeconds: 35,
 } as const;
 

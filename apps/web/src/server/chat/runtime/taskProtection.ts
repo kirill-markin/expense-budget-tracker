@@ -1,4 +1,4 @@
-import { log } from "@/server/logger";
+import { log, logTaskProtectionWarning } from "@/server/logger";
 
 export const CHAT_TASK_PROTECTION_EXPIRES_IN_MINUTES = 30;
 /** Well inside the expiry, so one failed renewal still leaves a retry before protection lapses. */
@@ -152,14 +152,18 @@ export const createTaskProtectionControllerWithDeps = (
         expiresInMinutes,
       });
     } catch (error) {
-      dependencies.log({
-        domain: "chat",
-        action: requestBody.ProtectionEnabled
-          ? "task_protection_enable_failed"
-          : "task_protection_disable_failed",
-        activeProtectedRunCount,
-        expiresInMinutes,
-        error: error instanceof Error ? error.message : String(error),
+      logTaskProtectionWarning({
+        event: {
+          domain: "chat",
+          action: requestBody.ProtectionEnabled
+            ? "task_protection_enable_failed"
+            : "task_protection_disable_failed",
+          activeProtectedRunCount,
+          expiresInMinutes,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        error: error instanceof Error ? error : null,
+        writeLog: dependencies.log,
       });
     }
   };

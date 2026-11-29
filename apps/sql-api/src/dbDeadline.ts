@@ -36,6 +36,20 @@ export type DeadlineTransaction = Readonly<{
   ) => Promise<pg.QueryResult>;
 }>;
 
+export type SqlExecutionStage = "backend_setup" | "submitted_sql" | "backend_cleanup";
+export type SqlExecutionStageObserver = (stage: SqlExecutionStage) => void;
+
+export function trackSqlExecutionStage(): Readonly<{
+  getStage: () => SqlExecutionStage;
+  setStage: SqlExecutionStageObserver;
+}> {
+  let stage: SqlExecutionStage = "backend_setup";
+  return {
+    getStage: () => stage,
+    setStage: (nextStage) => { stage = nextStage; },
+  };
+}
+
 export type SqlTransactionFailurePhase = "transaction" | "commit";
 export type SqlTransactionRollbackOutcome = "rolled_back" | "unknown";
 export type ReadOnlyTransactionStart =

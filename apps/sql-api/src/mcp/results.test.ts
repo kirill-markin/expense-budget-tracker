@@ -68,6 +68,7 @@ test("MCP error results preserve actionable user SQL errors", (): void => {
     sqlError,
     "sql_query",
     { log: (event) => logEvents.push(event) },
+    "backend_setup",
   ));
 
   const error = payload["error"] as JsonObject;
@@ -82,6 +83,7 @@ test("MCP error results expose an actionable total request deadline without logg
     new SqlExecutionDeadlineError(20_000),
     "sql_query",
     { log: (event) => logEvents.push(event) },
+    "submitted_sql",
   ));
   const error = payload["error"] as JsonObject;
 
@@ -101,6 +103,7 @@ test("MCP error results sanitize untagged PostgreSQL failures", (): void => {
     databaseError,
     "sql_query",
     { log: (event) => logEvents.push(event) },
+    "backend_setup",
   ));
   const serialized = JSON.stringify(payload);
   const error = payload["error"] as JsonObject;
@@ -123,6 +126,7 @@ test("MCP error results sanitize and structurally log unexpected failures", (): 
     new Error("connection to db.internal.example failed with password secret"),
     "get_schema",
     { log: (event) => logEvents.push(event) },
+    "backend_setup",
   ));
   const serialized = JSON.stringify(payload);
 
@@ -146,6 +150,7 @@ test("only explicitly ambiguous sql_execute errors require state verification", 
     databaseError,
     "sql_execute",
     { log: () => undefined },
+    "backend_setup",
   ));
   const instructions = payload["instructions"];
   const serialized = JSON.stringify(payload);
@@ -162,6 +167,7 @@ test("ambiguous sql_execute outcomes remain non-retryable until state is verifie
     new AmbiguousSqlMutationOutcomeError(new SqlExecutionDeadlineError(20_000)),
     "sql_execute",
     { log: () => undefined },
+    "submitted_sql",
   ));
   const error = payload["error"] as JsonObject;
 
@@ -182,6 +188,7 @@ test("MCP policy rejections are logged once, with the code and the policy messag
     new SqlPolicyError("relation_not_allowed", policyMessage),
     "sql_query",
     { log: (event) => logEvents.push(event) },
+    "backend_setup",
   ));
   const error = payload["error"] as JsonObject;
 

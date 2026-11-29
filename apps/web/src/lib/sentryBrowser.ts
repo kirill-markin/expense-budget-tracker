@@ -8,6 +8,8 @@ import {
 import { getFilenameToDebugIdMap } from "@sentry/core";
 import * as Sentry from "@sentry/nextjs";
 
+export { captureLoggedError, captureLoggedWarning } from "@expense-budget-tracker/sentry-policy";
+
 const CHUNK_PATH = /^\/_next\/static\/chunks\/(?:[a-z0-9_.@~()[\]$-]+\/)*[a-z0-9_.@~()[\]$-]+\.js$/iu;
 const DEBUG_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 

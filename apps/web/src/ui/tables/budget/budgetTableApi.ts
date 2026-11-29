@@ -1,4 +1,4 @@
-import { fetchWithCsrf } from "@/lib/csrf";
+import { fetchWithCsrf, MissingCsrfTokenError } from "@/lib/csrf";
 import { DEMO_MODE_COOKIE } from "@/lib/demoCookies";
 import { buildLiveDataUrl, fetchLiveData } from "@/lib/liveDataFetch";
 import type {
@@ -47,7 +47,7 @@ const runBudgetAdjustmentMutation = <T>(
   if (!isDemoMode) return mutation();
 
   if (typeof navigator === "undefined" || navigator.locks === undefined) {
-    return Promise.reject(new Error(
+    return Promise.reject(new BudgetDemoWebLocksUnavailableError(
       "Cannot mutate demo budget adjustments: this browser does not support the Web Locks API required to serialize changes across tabs",
     ));
   }
@@ -77,7 +77,28 @@ const deleteBudgetAdjustmentResponseSchema = z.object({ ok: z.literal(true) }).s
 
 export type DeleteBudgetAdjustmentOutcome = "deleted" | "already-absent";
 
-export class BudgetAdjustmentApiError extends Error {
+export class BudgetRequestError extends Error {}
+class BudgetDemoWebLocksUnavailableError extends BudgetRequestError {}
+
+const rethrowBudgetTransportError = (error: unknown): never => {
+  if (error instanceof TypeError) {
+    throw new BudgetRequestError(error.message, { cause: error });
+  }
+  throw error;
+};
+
+const fetchBudgetMutation = (input: string, init: RequestInit): Promise<Response> => {
+  try {
+    return fetchWithCsrf(input, init).catch(rethrowBudgetTransportError);
+  } catch (error) {
+    if (error instanceof MissingCsrfTokenError) {
+      throw new BudgetRequestError(error.message, { cause: error });
+    }
+    throw error;
+  }
+};
+
+export class BudgetAdjustmentApiError extends BudgetRequestError {
   public readonly status: number;
   public readonly responseBody: string;
 
@@ -94,7 +115,7 @@ const readJsonResponse = async <T>(
   operation: string,
   schema: z.ZodType<T>,
 ): Promise<T> => {
-  const responseBody = await response.text();
+  const responseBody = await response.text().catch(rethrowBudgetTransportError);
   if (!response.ok) {
     throw new BudgetAdjustmentApiError(operation, response.status, responseBody);
   }
@@ -176,11 +197,12 @@ export const fetchBudgetRange = async (
     actualTo,
   });
   const url = buildLiveDataUrl("/api/budget-grid", params, refreshToken);
-  const response = await fetchLiveData(url, { signal });
+  const response = await fetchLiveData(url, { signal }).catch(rethrowBudgetTransportError);
   if (!response.ok) {
-    throw new Error(`Budget API error: ${response.status} ${await response.text()}`);
+    const responseBody = await response.text().catch(rethrowBudgetTransportError);
+    throw new BudgetRequestError(`Budget API error: ${response.status} ${responseBody}`);
   }
-  return response.json() as Promise<BudgetGridResult>;
+  return response.json().catch(rethrowBudgetTransportError) as Promise<BudgetGridResult>;
 };
 
 export const postBudgetPlan = async (params: {
@@ -190,13 +212,14 @@ export const postBudgetPlan = async (params: {
   kind: "base";
   plannedValue: number;
 }): Promise<void> => {
-  const response = await fetchWithCsrf("/api/budget-plan", {
+  const response = await fetchBudgetMutation("/api/budget-plan", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
   });
   if (!response.ok) {
-    throw new Error(`Budget plan update failed: ${response.status} ${await response.text()}`);
+    const responseBody = await response.text().catch(rethrowBudgetTransportError);
+    throw new BudgetRequestError(`Budget plan update failed: ${response.status} ${responseBody}`);
   }
 };
 
@@ -206,13 +229,14 @@ export const postBudgetPlanFill = async (params: {
   category: string;
   baseValue: number;
 }): Promise<void> => {
-  const response = await fetchWithCsrf("/api/budget-plan-fill", {
+  const response = await fetchBudgetMutation("/api/budget-plan-fill", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
   });
   if (!response.ok) {
-    throw new Error(`Budget plan fill failed: ${response.status} ${await response.text()}`);
+    const responseBody = await response.text().catch(rethrowBudgetTransportError);
+    throw new BudgetRequestError(`Budget plan fill failed: ${response.status} ${responseBody}`);
   }
 };
 
@@ -220,7 +244,7 @@ export const createBudgetAdjustment = async (
   params: CreateBudgetAdjustmentParams,
 ): Promise<BudgetAdjustment> => runBudgetAdjustmentMutation(
   async (): Promise<BudgetAdjustment> => {
-    const response = await fetchWithCsrf("/api/budget-adjustments", {
+    const response = await fetchBudgetMutation("/api/budget-adjustments", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: serializeBudgetAdjustmentCreateParams(params),
@@ -234,7 +258,7 @@ export const patchBudgetAdjustment = async (
   params: PatchBudgetAdjustmentParams,
 ): Promise<BudgetAdjustment> => runBudgetAdjustmentMutation(
   async (): Promise<BudgetAdjustment> => {
-    const response = await fetchWithCsrf(`/api/budget-adjustments/${encodeURIComponent(adjustmentId)}`, {
+    const response = await fetchBudgetMutation(`/api/budget-adjustments/${encodeURIComponent(adjustmentId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(params),
@@ -262,7 +286,7 @@ export const deleteBudgetAdjustment = async (
   adjustmentId: string,
 ): Promise<DeleteBudgetAdjustmentOutcome> => runBudgetAdjustmentMutation(
   async (): Promise<DeleteBudgetAdjustmentOutcome> => {
-    const response = await fetchWithCsrf(`/api/budget-adjustments/${encodeURIComponent(adjustmentId)}`, {
+    const response = await fetchBudgetMutation(`/api/budget-adjustments/${encodeURIComponent(adjustmentId)}`, {
       method: "DELETE",
     });
     return readBudgetAdjustmentDeleteResponse(response, adjustmentId);

@@ -10,6 +10,7 @@ import {
   BROWSER_SIGN_IN_COOKIE_NAME,
   decodeCognitoRefreshToken,
   encodeCognitoClientToken,
+  InvalidCognitoClientTokenError,
 } from "@expense-budget-tracker/agent-shared/browser-cognito-clients";
 import type { CognitoAuthConfig } from "@/server/config";
 
@@ -20,6 +21,28 @@ type CognitoErrorResponse = Readonly<{
   __type?: string;
   message?: string;
 }>;
+
+const REFRESH_REJECTION_TYPES: ReadonlySet<string> = new Set([
+  "InvalidRefreshTokenException",
+  "LimitExceededException",
+  "NotAuthorizedException",
+  "PasswordResetRequiredException",
+  "RefreshTokenExpiredException",
+  "RefreshTokenReuseException",
+  "ThrottlingException",
+  "TooManyRequestsException",
+  "UserNotConfirmedException",
+  "UserNotFoundException",
+]);
+
+export const isCognitoRefreshRejection = (error: Error): boolean => {
+  if (error instanceof InvalidCognitoClientTokenError) return true;
+  if ("cognitoStatus" in error && error.cognitoStatus === 429) return true;
+  if (!("cognitoStatus" in error) || error.cognitoStatus !== 400
+    || !("cognitoType" in error) || typeof error.cognitoType !== "string") return false;
+  const type = error.cognitoType.split(/[#:]\s*/u).at(-1);
+  return type !== undefined && REFRESH_REJECTION_TYPES.has(type);
+};
 
 export type RefreshResult = Readonly<{
   idToken: string;
@@ -41,10 +64,18 @@ const cognitoFetch = async (
   });
 
   if (!response.ok) {
-    const error = await response.json() as CognitoErrorResponse;
-    throw new Error(
-      `Cognito ${target} failed: status=${response.status} type=${error.__type ?? ""} message=${error.message ?? ""}`,
-    );
+    let failure: Error;
+    try {
+      const error = await response.json() as CognitoErrorResponse;
+      failure = Object.assign(
+        new Error(`Cognito ${target} failed: status=${response.status} type=${error.__type ?? ""} message=${error.message ?? ""}`),
+        { cognitoType: error.__type },
+      );
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      failure = error;
+    }
+    throw Object.assign(failure, { cognitoStatus: response.status });
   }
 
   return response.json() as Promise<Record<string, unknown>>;

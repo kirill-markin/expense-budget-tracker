@@ -689,7 +689,7 @@ type SqlDeadlinePayload = Readonly<{
   instructions: string;
 }>;
 
-test("SQL routes name a pre-dispatch deadline rather than answering an outage", async (): Promise<void> => {
+test("SQL routes report a pre-dispatch backend deadline and preserve the 504", async (): Promise<void> => {
   for (const { handleRoute, sql } of SQL_DEADLINE_ROUTE_CASES) {
     const logEvents: Array<SqlApiLogEvent> = [];
     const context = createSqlFailureContext(
@@ -716,9 +716,11 @@ test("SQL routes name a pre-dispatch deadline rather than answering an outage", 
     assert.match(payload.instructions, /Send less work per request/u);
     assert.match(payload.instructions, /send X-Workspace-Id/u);
     assert.doesNotMatch(payload.instructions, /Verify current state/u);
-    // A deterministic timeout is not an infrastructure fault, so it must not
-    // be recorded as one.
-    assert.deepEqual(logEvents, []);
+    assert.deepEqual(logEvents, [{
+      domain: "sql_api",
+      action: "agent_request_deadline",
+      errorType: "error",
+    }]);
   }
 });
 
@@ -810,7 +812,43 @@ test("SQL routes name a deadline that expires while resolving the workspace", as
       assert.match(payload.instructions, /Send less work per request/u);
       assert.match(payload.instructions, /send X-Workspace-Id/u);
       assert.doesNotMatch(response.body, /canceling statement/u);
-      assert.deepEqual(logEvents, []);
+      assert.deepEqual(logEvents, [{
+        domain: "sql_api",
+        action: "agent_request_deadline",
+        errorType: "error",
+      }]);
+    }
+  }
+});
+
+test("SQL routes report deadlines from the runner's workspace lookup once", async (): Promise<void> => {
+  for (const { handleRoute, sql } of SQL_DEADLINE_ROUTE_CASES) {
+    for (const { error, message } of SQL_DEADLINE_ERROR_SHAPES) {
+      const logEvents: Array<SqlApiLogEvent> = [];
+      const context = createSqlFailureContext(
+        sql,
+        async <T>(): Promise<T> => assert.fail("Submitted SQL must not run after workspace lookup fails"),
+        (event) => logEvents.push(event),
+      );
+      let captureChecks = 0;
+      const response = await handleRoute({
+        ...context,
+        dependencies: {
+          ...context.dependencies,
+          queryAsTrustedIdentityBeforeDeadline: async () => { throw error; },
+          canCaptureLoggedIssue: () => { captureChecks += 1; return false; },
+        },
+      }, resolveTestWorkspaceId);
+      const payload = JSON.parse(response.body) as SqlDeadlinePayload;
+      assert.equal(response.statusCode, 504);
+      assert.deepEqual(payload.error, { code: "request_deadline_exceeded", message });
+      assert.deepEqual(payload.data, { timeoutMs: SQL_STATEMENT_TIMEOUT_MS, retryable: true });
+      assert.deepEqual(logEvents, [{
+        domain: "sql_api",
+        action: "agent_request_deadline",
+        errorType: "error",
+      }]);
+      assert.equal(captureChecks, 1);
     }
   }
 });

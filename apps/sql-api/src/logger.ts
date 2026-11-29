@@ -1,5 +1,6 @@
 import type { AgentToolName } from "@expense-budget-tracker/agent-shared/agent-tools";
 import type { SqlPolicyError } from "@expense-budget-tracker/agent-shared/sql-policy";
+import { captureLoggedError, type LoggedIssue } from "@expense-budget-tracker/sentry-policy";
 import type { AdminReaderEvent, AdminReaderRowCounts } from "./adminReader.js";
 import { DatabaseSecretTimeoutError } from "./config.js";
 
@@ -70,7 +71,29 @@ export const buildMcpCallerLabel = (userAgent: string | null): string | null =>
 
 export type AgentAuthUnavailableOperation = "load_account_state" | "record_user_open_day";
 
+type HandledErrorEvent =
+  | Readonly<{
+    domain: "sql_api";
+    action: "agent_request_unavailable";
+    code: string;
+    errorType: SafeErrorType;
+    message: string;
+  }>
+  | Readonly<{
+    domain: "sql_api";
+    action: "agent_request_deadline" | "agent_mutation_outcome_unknown";
+    errorType: SafeErrorType;
+  }>
+  | Readonly<{
+    domain: "sql_api";
+    action: "mcp_unexpected_error" | "mcp_request_deadline" | "mcp_mutation_outcome_unknown";
+    boundary: "authentication" | "tool" | "transport";
+    operation: string;
+    errorType: SafeErrorType;
+  }>;
+
 export type SqlApiLogEvent =
+  | HandledErrorEvent
   // Emitted once by a container entry point after it starts listening. The
   // Lambda handlers never emit it.
   | Readonly<{
@@ -92,13 +115,6 @@ export type SqlApiLogEvent =
     errorCode: string | null;
     workspaceId: string | null;
     caller: string | null;
-  }>
-  | Readonly<{
-    domain: "sql_api";
-    action: "mcp_unexpected_error";
-    boundary: "authentication" | "tool" | "transport";
-    operation: string;
-    errorType: SafeErrorType;
   }>
   | Readonly<{
     domain: "sql_api";
@@ -145,19 +161,6 @@ export type SqlApiLogEvent =
     operation: AgentAuthUnavailableOperation;
     errorType: SafeErrorType;
   }>
-  // A request answered with the retryable 500 envelope. The response carries a
-  // fixed message, so this is the only record of what actually failed: a `pg`
-  // connect failure names the private database endpoint, which must stay out
-  // of a caller-visible body. The reason is a driver or runtime message rather
-  // than submitted SQL, but it is still cut to
-  // MAX_SQL_POLICY_LOG_MESSAGE_CHARS so one failure cannot write a huge line.
-  | Readonly<{
-    domain: "sql_api";
-    action: "agent_request_unavailable";
-    code: string;
-    errorType: SafeErrorType;
-    message: string;
-  }>
   // The audit record of one admin-reader invocation. The request holds only
   // ids, filters and limits; the response content is never logged. request is
   // null when the event failed validation, and errorMessage is cut to
@@ -175,4 +178,32 @@ export type SqlApiLogEvent =
 
 export const log = (event: SqlApiLogEvent): void => {
   console.log(JSON.stringify(event));
+};
+
+export type SqlApiLoggingDependencies = Readonly<{
+  log: typeof log;
+  canCaptureLoggedIssue?: () => boolean;
+}>;
+
+type SqlApiErrorLog = Readonly<{
+  event: HandledErrorEvent;
+  error: unknown;
+  dependencies: SqlApiLoggingDependencies;
+}>;
+
+const handledIssues = {
+  agent_request_unavailable: "backend.api.unavailable",
+  agent_request_deadline: "backend.api.deadline",
+  agent_mutation_outcome_unknown: "backend.api.mutation_outcome_unknown",
+  mcp_unexpected_error: "backend.mcp.unexpected",
+  mcp_request_deadline: "backend.mcp.deadline",
+  mcp_mutation_outcome_unknown: "backend.mcp.mutation_outcome_unknown",
+} as const satisfies Readonly<Record<HandledErrorEvent["action"], LoggedIssue>>;
+
+export const logError = ({ event, error, dependencies }: SqlApiErrorLog): void => {
+  dependencies.log(event);
+  if (!dependencies.canCaptureLoggedIssue?.()) return;
+
+  const issue = handledIssues[event.action];
+  captureLoggedError({ issue, error: error instanceof Error ? error : new Error(issue) });
 };

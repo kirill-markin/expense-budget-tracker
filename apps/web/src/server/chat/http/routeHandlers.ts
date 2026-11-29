@@ -5,6 +5,7 @@ import { handleRoute } from "@/server/api/handleRoute";
 import { admitDemoChatTurn } from "@/server/chat/demoRateLimit";
 import {
   createChatErrorLogEvent,
+  logHandledChatFailure,
 } from "@/server/chat/logging";
 import {
   buildChatRequestDiagnostics,
@@ -182,7 +183,8 @@ export const postChatRouteWithDeps = async (
   const apiKey = process.env[envKey];
   if (apiKey === undefined || apiKey === "") {
     const diagnostics = buildChatRequestDiagnostics(requestId, body.model, body.content);
-    dependencies.log(createChatErrorLogEvent(diagnostics, "config", `${envKey} environment variable is not set`));
+    const error = new Error(`${envKey} environment variable is not set`);
+    logHandledChatFailure({ diagnostics, stage: "config", logError: error.message, error, writeLog: dependencies.log });
     return new Response(`${envKey} environment variable is not set`, {
       status: 500,
     });
@@ -317,8 +319,8 @@ export const postChatRouteWithDeps = async (
       const stream = createChatEventStream({
         events,
         heartbeatIntervalMs: CHAT_STREAM_HEARTBEAT_INTERVAL_MS,
-        onStreamError: (error: string): void => {
-          dependencies.log(createChatErrorLogEvent(diagnostics, "stream", error));
+        onStreamError: ({ message, error }): void => {
+          logHandledChatFailure({ diagnostics, stage: "stream", logError: message, error, writeLog: dependencies.log });
         },
       });
 

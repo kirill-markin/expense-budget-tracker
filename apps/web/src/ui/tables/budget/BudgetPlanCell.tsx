@@ -324,7 +324,11 @@ export const BudgetPlanCell = (props: BudgetPlanCellProps): ReactElement => {
         mutationGeneration,
       );
     } catch (error: unknown) {
-      logBudgetTableError(`save base for ${month}/${direction}/${category}`, error);
+      logBudgetTableError({
+        operation: "save-base",
+        detail: `${month}/${direction}/${category}`,
+        error,
+      });
       throw error;
     } finally {
       onSyncEnd();
@@ -680,10 +684,11 @@ export const BudgetPlanCell = (props: BudgetPlanCellProps): ReactElement => {
             ? null
             : adjustmentId;
         } catch (error: unknown) {
-          logBudgetTableError(
-            `flush budget adjustment ${adjustmentId} on editor settlement`,
+          logBudgetTableError({
+            operation: "flush-adjustment",
+            detail: `settling editor for adjustment ${adjustmentId}`,
             error,
-          );
+          });
           return adjustmentId;
         }
       },
@@ -881,7 +886,11 @@ export const BudgetPlanCell = (props: BudgetPlanCellProps): ReactElement => {
           );
         })
         .catch((error: unknown): void => {
-          logBudgetTableError(`fill base from ${month}/${direction}/${category}`, error);
+          logBudgetTableError({
+            operation: "fill-base",
+            detail: `${month}/${direction}/${category}`,
+            error,
+          });
         })
         .finally(onSyncEnd);
 

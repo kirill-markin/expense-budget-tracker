@@ -23,7 +23,7 @@ import type {
   BudgetAdjustmentFlushOutcome,
   BudgetAdjustmentRowsController,
 } from "@/ui/tables/budget/controller/budgetAdjustmentRowsController";
-import { logBudgetTableError } from "@/ui/tables/budget/table/logBudgetTableError";
+import { logBudgetTableError, logBudgetTableWarning } from "@/ui/tables/budget/table/logBudgetTableError";
 
 const MAX_MONTH = "9999-12";
 
@@ -244,7 +244,7 @@ export const BudgetAdjustmentEditor = (
         }
       })
       .catch((error: unknown): void => {
-        logBudgetTableError(`flush budget adjustment ${adjustmentId}`, error);
+        logBudgetTableError({ operation: "flush-adjustment", detail: adjustmentId, error });
       });
   };
 
@@ -383,10 +383,11 @@ export const BudgetAdjustmentEditor = (
     try {
       outcome = await controller.flushRow(row.adjustmentId);
     } catch (error: unknown) {
-      logBudgetTableError(
-        `move budget adjustment ${row.adjustmentId}`,
+      logBudgetTableError({
+        operation: "flush-adjustment",
+        detail: `moving adjustment ${row.adjustmentId}`,
         error,
-      );
+      });
       restoreFocus(() => getLocationInput(row.adjustmentId, field));
       return;
     }
@@ -476,8 +477,12 @@ export const BudgetAdjustmentEditor = (
       restoreFocus(() => rowLeftEditor
         ? addButtonRef.current
         : getRecoveryFocusTarget(row.adjustmentId));
-    } catch (cause: unknown) {
-      logBudgetTableError(`recover budget adjustment ${row.adjustmentId}`, cause);
+    } catch (error: unknown) {
+      logBudgetTableWarning({
+        operation: "recover-adjustment",
+        detail: row.adjustmentId,
+        error,
+      });
       restoreFocus(() => getRecoveryFocusTarget(row.adjustmentId));
     }
   };
@@ -530,7 +535,7 @@ export const BudgetAdjustmentEditor = (
       if (outcome === "deleted") onDeleteSuccess(adjustmentId);
       closeDeleteDialog();
     } catch (error: unknown) {
-      logBudgetTableError(`delete budget adjustment ${adjustmentId}`, error);
+      logBudgetTableError({ operation: "delete-adjustment", detail: adjustmentId, error });
       closeDeleteDialog();
     } finally {
       setIsDeletePending(false);

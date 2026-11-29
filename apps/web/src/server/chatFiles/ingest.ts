@@ -75,7 +75,7 @@ import {
   UNCONFIRMED_CHAT_FILE_SHA256,
   type ChatFile,
 } from "@/server/chatFiles/store";
-import { log } from "@/server/logger";
+import { log, logChatAgentFailure, logChatAttachmentWarning } from "@/server/logger";
 
 export type ChatFileIngestContext = Readonly<{
   requestId: string;
@@ -286,28 +286,22 @@ const logDeclined = (
   });
 };
 
-/**
- * A fault of this deployment, named the way the derivatives pass names one.
- *
- * The file id is in it wherever one exists, because a media type cannot tell
- * the two CSVs of one turn apart; null is every failure reached before the row.
- */
-const logIngestError = (
-  message: string,
-  fileId: string | null,
-  context: ChatFileIngestContext,
-  dependencies: ChatFileIngestDependencies,
-): void => {
-  dependencies.log({
-    domain: "chat",
-    action: "error",
-    vendor: "openai",
-    stage: "agent",
-    error: `Chat file ingest: ${message}, fileId=${fileId ?? "none"}`,
-    requestId: context.requestId,
-    userId: context.userId,
-    workspaceId: context.workspaceId,
-    sessionId: context.sessionId,
+const buildIngestErrorMessage = (message: string, fileId: string | null): string =>
+  `Chat file ingest: ${message}, fileId=${fileId ?? "none"}`;
+
+const logIngestError = ({ message, fileId, context, writeLog, error }: Readonly<{
+  message: string;
+  fileId: string | null;
+  context: ChatFileIngestContext;
+  writeLog: typeof log;
+  error: Error | null;
+}>): void => {
+  logChatAttachmentWarning({
+    context,
+    message: buildIngestErrorMessage(message, fileId),
+    issue: "web.chat.attachment_ingest_failed",
+    error,
+    writeLog,
   });
 };
 
@@ -372,7 +366,7 @@ const insertAttachmentRowAtFreePath = async (
 type InlineAttachmentResult =
   | Readonly<{ kind: "stored"; chatFile: ChatFile }>
   | Readonly<{ kind: "declined" }>
-  /** A fault of this deployment, with the row it had reached or null. */
+  | Readonly<{ kind: "confirmation_missing"; fileId: string }>
   | Readonly<{ kind: "failed"; fileId: string | null; error: unknown }>;
 
 /**
@@ -408,12 +402,13 @@ const discardMintedAttachmentRow = async (
       chatFile.fileId,
     );
   } catch (error) {
-    logIngestError(
-      `the row of an attachment that failed could not be given back, and nothing reclaims it: ${describeError(error)}`,
-      chatFile.fileId,
+    logIngestError({
+      message: `the row of an attachment that failed could not be given back, and nothing reclaims it: ${describeError(error)}`,
+      fileId: chatFile.fileId,
       context,
-      dependencies,
-    );
+      writeLog: dependencies.log,
+      error: error instanceof Error ? error : null,
+    });
   }
 };
 
@@ -513,10 +508,8 @@ const storeInlineAttachment = async (
       // The row this attempt inserted is gone, and only a removal of the whole
       // set can have taken it: its workspace is being deleted, or this
       // session's files were deleted on request. Nothing else holds the fileId.
-      throw new Error(
-        "confirmation matched no unconfirmed row for the object just written: "
-        + "this session's files went away mid-pass",
-      );
+      await discardMintedAttachmentRow(chatFile, context, dependencies);
+      return { kind: "confirmation_missing", fileId: chatFile.fileId };
     }
 
     return { kind: "stored", chatFile: confirmedChatFile };
@@ -607,12 +600,13 @@ const storeAttachments = async (
   let declinedCount = 0;
   let stopReason: ChatFileIngestStopReason | null = null;
   if (resolution.kind === "unreadable") {
-    logIngestError(
-      `the object store this deployment configured could not be read: ${describeError(resolution.error)}`,
-      null,
+    logIngestError({
+      message: `the object store this deployment configured could not be read: ${describeError(resolution.error)}`,
+      fileId: null,
       context,
-      dependencies,
-    );
+      writeLog: dependencies.log,
+      error: resolution.error instanceof Error ? resolution.error : null,
+    });
     stopReason = "unrecordable";
   } else {
     for (const part of parts) {
@@ -632,13 +626,28 @@ const storeAttachments = async (
         context,
         dependencies,
       );
-      if (result.kind === "failed") {
-        logIngestError(
-          `storing one inline attachment failed, mediaType=${part.mediaType}: ${describeError(result.error)}`,
-          result.fileId,
+      if (result.kind === "confirmation_missing") {
+        logChatAgentFailure({
           context,
-          dependencies,
-        );
+          message: buildIngestErrorMessage(
+            `storing one inline attachment failed, mediaType=${part.mediaType}: Error: `
+            + "confirmation matched no unconfirmed row for the object just written: "
+            + "this session's files went away mid-pass",
+            result.fileId,
+          ),
+          writeLog: dependencies.log,
+        });
+        stopReason = "unrecordable";
+        break;
+      }
+      if (result.kind === "failed") {
+        logIngestError({
+          message: `storing one inline attachment failed, mediaType=${part.mediaType}: ${describeError(result.error)}`,
+          fileId: result.fileId,
+          context,
+          writeLog: dependencies.log,
+          error: result.error instanceof Error ? result.error : null,
+        });
         stopReason = "unrecordable";
         break;
       }

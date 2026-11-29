@@ -38,6 +38,7 @@ import { getAuthServiceMode, type AuthServiceMode } from "../server/authMode.js"
 import {
   getSafeErrorType,
   log,
+  reportAuthError,
   type OAuthAuthorizationServerErrorEvent,
   type OAuthEndpointServerErrorEvent,
 } from "../server/logger.js";
@@ -328,6 +329,7 @@ const authorizationServerErrorResponse = (
     clientId: request.clientId,
     errorType: getSafeErrorType(error),
   });
+  if (error instanceof Error) reportAuthError({ issue: "auth.oauth_authorization_failed", error });
   return validatedAuthorizationErrorResponse(
     c,
     request,
@@ -452,6 +454,7 @@ app.post("/oauth/register", async (c) => {
   try {
     client = await dependencies.registerOAuthClient(clientName.trim(), redirectUris as ReadonlyArray<string>);
   } catch (error) {
+    if (error instanceof Error) reportAuthError({ issue: "auth.oauth_registration_failed", error });
     return oauthEndpointServerErrorResponse(
       c,
       "registration",
@@ -549,6 +552,9 @@ app.post("/oauth/token", async (c) => {
       if (isRequestBodyTooLargeError(error)) {
         throw oauthError("invalid_request", `Token request must not exceed ${MAX_TOKEN_REQUEST_BYTES} UTF-8 bytes`, 400);
       }
+      if (c.req.raw.signal.aborted || (error instanceof Error && error.name === "AbortError")) {
+        return oauthEndpointServerErrorResponse(c, "token", "Token request could not be completed", error, dependencies.log);
+      }
       throw error;
     }
     const params = new URLSearchParams(rawBody);
@@ -567,6 +573,7 @@ app.post("/oauth/token", async (c) => {
       if (error.status === 401) c.header("WWW-Authenticate", "Basic realm=\"oauth-token\"");
       return c.json({ error: error.oauthCode, error_description: error.message }, error.status);
     }
+    if (error instanceof Error) reportAuthError({ issue: "auth.oauth_token_failed", error });
     return oauthEndpointServerErrorResponse(
       c,
       "token",

@@ -55,9 +55,11 @@ import {
 } from "@/server/chatFiles/store";
 import {
   log,
+  logChatAttachmentWarning,
   MAX_SANDBOX_COMMAND_LOG_CHARS,
   MAX_SANDBOX_OUTPUT_LOG_CHARS,
 } from "@/server/logger";
+import { ChatSandboxFunctionError, ChatSandboxResponseError } from "./errors";
 import { mintChatSandboxSqlBridge } from "./sqlCapability";
 
 /**
@@ -412,13 +414,7 @@ export type ChatSandboxDependencies = Readonly<{
   log: typeof log;
 }>;
 
-/** Raised when the sandbox answered with something this contract does not describe. */
-export class ChatSandboxResponseError extends Error {
-  public constructor(message: string) {
-    super(message);
-    this.name = "ChatSandboxResponseError";
-  }
-}
+export { ChatSandboxResponseError } from "./errors";
 
 export const sandboxWrittenFileSchema = z.object({
   path: z.string(),
@@ -585,7 +581,7 @@ export const invokeSandboxFunction = async (
     ? ""
     : new TextDecoder().decode(response.Payload);
   if (response.FunctionError !== undefined) {
-    throw new ChatSandboxResponseError(
+    throw new ChatSandboxFunctionError(
       `Chat sandbox invocation failed inside the function (${response.FunctionError}): `
       + body.slice(0, MAX_FUNCTION_ERROR_CHARS),
     );
@@ -977,16 +973,12 @@ const recordSandboxChanges = async (
       pathNotes.push(
         `${quotedPath} was written by the command but could not be recorded in this chat, so later commands will not see it.`,
       );
-      dependencies.log({
-        domain: "chat",
-        action: "error",
-        vendor: "openai",
-        stage: "agent",
-        error: `Chat sandbox could not record a saved /work file: ${describeError(error)}`,
-        requestId: context.requestId,
-        userId: context.userId,
-        workspaceId: context.workspaceId,
-        sessionId: context.sessionId,
+      logChatAttachmentWarning({
+        context,
+        message: `Chat sandbox could not record a saved /work file: ${describeError(error)}`,
+        issue: "web.chat.sandbox_storage_degraded",
+        error: error instanceof Error ? error : null,
+        writeLog: dependencies.log,
       });
       /**
        * The failure says whether the key may go: a save settled not to have
@@ -1054,16 +1046,12 @@ const recordSandboxChanges = async (
       pathNotes.push(
         `${quoteUntrustedSandboxValue(path)} was deleted by the command but its record could not be removed from this chat, so later commands will still list it and it still counts against what ${SANDBOX_WORK_DIR} may hold.`,
       );
-      dependencies.log({
-        domain: "chat",
-        action: "error",
-        vendor: "openai",
-        stage: "agent",
-        error: `Chat sandbox could not remove a deleted /work row: ${describeError(error)}`,
-        requestId: context.requestId,
-        userId: context.userId,
-        workspaceId: context.workspaceId,
-        sessionId: context.sessionId,
+      logChatAttachmentWarning({
+        context,
+        message: `Chat sandbox could not remove a deleted /work row: ${describeError(error)}`,
+        issue: "web.chat.sandbox_storage_degraded",
+        error: error instanceof Error ? error : null,
+        writeLog: dependencies.log,
       });
       // The object stays, though this side holds its key from the mounted
       // listing, and nothing the failure can say changes that: a removal
@@ -1235,16 +1223,12 @@ const spillFullOutput = async (
     });
     return { path: row.path, notes: [] };
   } catch (error) {
-    dependencies.log({
-      domain: "chat",
-      action: "error",
-      vendor: "openai",
-      stage: "agent",
-      error: `Chat sandbox could not save the full command output: ${describeError(error)}`,
-      requestId: context.requestId,
-      userId: context.userId,
-      workspaceId: context.workspaceId,
-      sessionId: context.sessionId,
+    logChatAttachmentWarning({
+      context,
+      message: `Chat sandbox could not save the full command output: ${describeError(error)}`,
+      issue: "web.chat.sandbox_storage_degraded",
+      error: error instanceof Error ? error : null,
+      writeLog: dependencies.log,
     });
     // One classification settles both halves of this catch. A write that
     // raised stored no row at all, and a save settled not to have committed

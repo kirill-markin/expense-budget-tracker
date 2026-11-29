@@ -13,7 +13,6 @@ import type {
 } from "@/server/chat/openai/responses/replayItems";
 import { UnsupportedStoredChatAttachmentError } from "@/server/chat/openai/responses/input";
 import { runOpenAILoop } from "@/server/chat/openai/loop";
-import { isOpenAITransientError } from "@/server/chat/logging";
 import {
   buildUserStoppedAssistantContent,
   ChatSessionRunTransitionError,
@@ -30,7 +29,13 @@ import {
   beginChatTaskProtection,
   endChatTaskProtection,
 } from "./taskProtection";
-import { createChatErrorLogEvent } from "@/server/chat/logging";
+import {
+  createChatErrorLogEvent,
+  isOpenAIContentPolicyError,
+  isOpenAITransientError,
+  logHandledChatFailure,
+  reportHandledChatFailure,
+} from "@/server/chat/logging";
 import type { ChatModelRoutingDecision } from "@/server/chat/modelRouting";
 import type {
   ChatStreamEvent,
@@ -204,9 +209,7 @@ const buildUserFacingChatErrorMessage = (
   if (isOpenAITransientError(error)) {
     return t(locale, "chat.openaiTransientError");
   }
-  if (error instanceof OpenAI.APIError
-    && (error.code === "content_policy_violation"
-      || (typeof error.message === "string" && /content[_ ]policy/i.test(error.message)))) {
+  if (isOpenAIContentPolicyError(error)) {
     return t(locale, "chat.contentPolicyBlocked");
   }
   return t(locale, "chat.unexpectedError");
@@ -441,12 +444,13 @@ const createChatRunSubscriber = (
   return subscriber;
 };
 
-const logChatRunError = (
-  diagnostics: ChatRunDiagnostics,
-  stage: ChatErrorStage,
-  error: unknown,
-): void => {
-  log(createChatErrorLogEvent(diagnostics, stage, error));
+const logChatRunError = ({ diagnostics, stage, error }: Readonly<{
+  diagnostics: ChatRunDiagnostics;
+  stage: Exclude<ChatErrorStage, "auth">;
+  error: unknown;
+}>): void => {
+  const originalError = error instanceof Error ? error : null;
+  logHandledChatFailure({ diagnostics, stage, logError: originalError ?? String(error), error: originalError, writeLog: log });
 };
 
 const logRunTransitionSkipped = (
@@ -624,7 +628,7 @@ export const runPersistedChatSessionWithDeps = async (
         clearInterval(heartbeatTimer);
         return;
       }
-      logChatRunError(params.diagnostics, "stream", error);
+      log(createChatErrorLogEvent(params.diagnostics, "stream", error));
     });
   }, CHAT_RUN_HEARTBEAT_INTERVAL_MS);
 
@@ -817,7 +821,7 @@ export const runPersistedChatSessionWithDeps = async (
         params.activeRunId,
       );
     } catch (error) {
-      logChatRunError(params.diagnostics, "stream", error);
+      logChatRunError({ diagnostics: params.diagnostics, stage: "stream", error });
       return;
     }
     if (!heartbeatTouched) {
@@ -981,11 +985,20 @@ export const runPersistedChatSessionWithDeps = async (
             && activeRun.stopRequestedByUser === true;
 
           if (stoppedByUser) {
+            if (loopError instanceof Error && loopError !== error) {
+              reportHandledChatFailure({ error: loopError });
+            }
+            const unexpectedFailure = !(error instanceof ChatSessionRunTransitionError)
+              && error !== CHAT_RUN_LOOP_STOP_SIGNAL
+              && !isUserAbortError(error);
+            if (unexpectedFailure) {
+              reportHandledChatFailure({ error: error instanceof Error ? error : null });
+            }
             const cancellationOutcome = await persistUserCancellationIfNeeded();
             if (error instanceof ChatSessionRunTransitionError) {
               logRunTransitionSkipped(error, params);
-            } else if (error !== CHAT_RUN_LOOP_STOP_SIGNAL && !isUserAbortError(error)) {
-              logChatRunError(params.diagnostics, "agent", error);
+            } else if (unexpectedFailure) {
+              log(createChatErrorLogEvent(params.diagnostics, "agent", error));
             }
             if (cancellationOutcome === null) {
               return { kind: "invalidated" };
@@ -1022,6 +1035,7 @@ export const runPersistedChatSessionWithDeps = async (
           const userFacingMessage = draftWriteFailure === null
             ? buildUserFacingChatErrorMessage(params.locale, error)
             : t(params.locale, "chat.draftSaveError");
+          reportHandledChatFailure({ error: error instanceof Error ? error : null });
           const failureOutcome = await persistTerminalFailure(userFacingMessage);
           const cancellationOutcome = await persistUserCancellationIfNeeded();
           if (cancellationOutcome !== null) {
@@ -1034,7 +1048,7 @@ export const runPersistedChatSessionWithDeps = async (
             type: "error",
             message: userFacingMessage,
           });
-          logChatRunError(params.diagnostics, "agent", error);
+          log(createChatErrorLogEvent(params.diagnostics, "agent", error));
           return failureOutcome;
         }
 
@@ -1113,6 +1127,7 @@ export const runPersistedChatSessionWithDeps = async (
     }
 
     const userFacingMessage = buildUserFacingChatErrorMessage(params.locale, error);
+    reportHandledChatFailure({ error: error instanceof Error ? error : null });
     assistantContent = finalizeAssistantToolCalls(assistantContent);
     try {
       await dependencies.persistAssistantTerminalError(params.userId, params.workspaceId, {
@@ -1133,7 +1148,7 @@ export const runPersistedChatSessionWithDeps = async (
       throw persistError;
     }
     broadcastChatEvent(params.sessionId, params.activeRunId, { type: "error", message: userFacingMessage });
-    logChatRunError(params.diagnostics, "agent", error);
+    log(createChatErrorLogEvent(params.diagnostics, "agent", error));
   } finally {
     clearInterval(heartbeatTimer);
     closeActiveChatRunIfCurrent(params.sessionId, params.activeRunId);
@@ -1242,7 +1257,7 @@ export const startPersistedChatRunWithDeps = (
   });
 
   void runPersistedChatSessionWithDeps(params, dependencies).catch((error) => {
-    logChatRunError(params.diagnostics, "agent", error);
+    logChatRunError({ diagnostics: params.diagnostics, stage: "agent", error });
   });
 
   return subscriber.createIterator();

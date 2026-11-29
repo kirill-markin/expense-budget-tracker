@@ -5,6 +5,7 @@ import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import type { Context } from "aws-lambda";
 import * as Sentry from "@sentry/aws-serverless";
+import { captureLoggedError } from "@expense-budget-tracker/sentry-policy";
 
 import { createLambdaSentryWrapper } from "../lambda/sentry";
 
@@ -100,6 +101,57 @@ for (const [remainingMs, totalMs, phaseMs] of [[141, 41, 20], [2_000, 500, 250]]
   });
 }
 
+const gatewayRequestTimeMs = 1_776_165_600_000;
+const gatewayEvents = {
+  api: { requestContext: { requestTimeEpoch: gatewayRequestTimeMs } },
+  mcp: { version: "2.0", requestContext: { timeEpoch: gatewayRequestTimeMs } },
+} as const;
+
+for (const service of ["api", "mcp"] as const) {
+  test(`caps ${service} reporting at the gateway deadline with Lambda time remaining`, { timeout: 1_000 }, async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: gatewayRequestTimeMs + 28_700 });
+    const response = { statusCode: 500 };
+    let hasCaptureBudget: boolean | undefined;
+    const handler = createLambdaSentryWrapper(service, sentryDebugIdFile(t))(
+      async (_event: typeof gatewayEvents[typeof service], _context: Context, reporting?: Readonly<{ canCaptureLoggedIssue: () => boolean }>) => {
+        hasCaptureBudget = reporting?.canCaptureLoggedIssue();
+        return response;
+      },
+    );
+    const client = Sentry.getClient();
+    assert.ok(client);
+    let sdkTimeoutMs: number | undefined;
+    let onFlushStarted: (() => void) | undefined;
+    const flushStarted = new Promise<void>((resolve) => { onFlushStarted = resolve; });
+    const flush = t.mock.method(client, "flush", (timeout?: number) => {
+      sdkTimeoutMs = timeout;
+      onFlushStarted?.();
+      return new Promise<boolean>(() => {});
+    }, { times: 1 });
+
+    const context = lambdaContext(() => 6_000);
+    const result = handler(gatewayEvents[service], context);
+    await flushStarted;
+    assert.equal(hasCaptureBudget, true);
+    assert.equal(sdkTimeoutMs, 100);
+    t.mock.timers.tick(200);
+    assert.equal(await result, response);
+
+    assert.equal(await handler(gatewayEvents[service], context), response);
+    assert.equal(hasCaptureBudget, false);
+    assert.equal(flush.mock.callCount(), 1);
+  });
+}
+
+test("unrelated Lambda services ignore gateway request timestamps", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: gatewayRequestTimeMs + 40_000 });
+  const handler = createLambdaSentryWrapper("fx", sentryDebugIdFile(t))(
+    async (_event: typeof gatewayEvents.api, _context: Context, reporting?: Readonly<{ canCaptureLoggedIssue: () => boolean }>) =>
+      reporting?.canCaptureLoggedIssue(),
+  );
+  assert.equal(await handler(gatewayEvents.api, lambdaContext(() => 2_000)), true);
+});
+
 test("reports uncaught failures once per invocation without annotating the error", async (t) => {
   const fault = new Error("synthetic invocation fault");
   const propertyKeys = Reflect.ownKeys(fault);
@@ -119,4 +171,43 @@ test("reports uncaught failures once per invocation without annotating the error
     assert.equal(event.release, "image-check-release");
     assert.deepEqual(Reflect.ownKeys(fault), propertyKeys);
   }
+});
+
+test("delivers one sanitized handled event only while the invocation has time to report it", async (t) => {
+  const fault = new Error("private SQL and credentials");
+  fault.stack = "Error: private SQL and credentials\n    at query (file:///var/task/index.mjs:23:45)";
+  const response = { statusCode: 500 };
+  let reportAfterResponse: (() => void) | undefined;
+  const handler = createLambdaSentryWrapper("api", sentryDebugIdFile(t))(
+    async (_event: undefined, _context: Context, reporting?: Readonly<{ canCaptureLoggedIssue: () => boolean }>) => {
+      assert.ok(reporting);
+      const report = (): void => {
+        if (reporting.canCaptureLoggedIssue()) {
+          captureLoggedError({ issue: "backend.api.unavailable", error: fault });
+        }
+      };
+      reportAfterResponse = report;
+      report();
+      return response;
+    },
+  );
+  const transport = Sentry.getClient()?.getTransport();
+  assert.ok(transport);
+  const send = t.mock.method(transport, "send", async (_envelope: Parameters<typeof transport.send>[0]) => ({}));
+
+  assert.equal(await handler(undefined, lambdaContext(() => 2_000)), response);
+  reportAfterResponse?.();
+  assert.equal(await handler(undefined, lambdaContext(() => 100)), response);
+  assert.equal(send.mock.callCount(), 1);
+  const item = send.mock.calls[0]?.arguments[0]?.[1][0];
+  assert.ok(item && item[0].type === "event");
+  const event = item[1] as Awaited<ReturnType<Sentry.NodeClient["eventFromException"]>>;
+  assert.doesNotMatch(JSON.stringify(event), /private SQL|credentials|query/u);
+  assert.deepEqual(event.tags, { service: "api", app_issue: "backend.api.unavailable" });
+  assert.deepEqual(event.fingerprint, ["{{ default }}", "backend.api.unavailable"]);
+  assert.deepEqual(event.debug_meta?.images, [{
+    type: "sourcemap",
+    code_file: "/var/task/index.mjs",
+    debug_id: "12345678-abcd-1234-abcd-123456789abc",
+  }]);
 });

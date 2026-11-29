@@ -22,6 +22,7 @@ import {
   MISSING_API_KEY_MESSAGE,
   buildErrorEnvelope,
 } from "@expense-budget-tracker/agent-shared";
+import { API_GATEWAY_INTEGRATION_TIMEOUT_SECONDS } from "./api-gateway-timeout";
 import type { NentafDomains } from "./nentaf-domains";
 import { websiteAnalyticsGateway } from "./website-analytics-gateway";
 
@@ -143,6 +144,7 @@ export function apiGateway(scope: Construct, props: ApiGatewayProps): ApiGateway
   const sqlIntegration = new apigw.Integration({
     type: apigw.IntegrationType.AWS_PROXY,
     integrationHttpMethod: "POST",
+    options: { timeout: cdk.Duration.seconds(API_GATEWAY_INTEGRATION_TIMEOUT_SECONDS) },
     uri: `arn:${cdk.Aws.PARTITION}:apigateway:${cdk.Aws.REGION}:lambda:path/2015-03-31/functions/${sqlApiFn.functionArn}/invocations`,
   });
 

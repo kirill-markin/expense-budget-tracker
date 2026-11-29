@@ -8,7 +8,7 @@ import {
 import { getChatFilesObjectStore, splitObjectKeysIntoDeleteBatches } from "@/server/chatFiles/objectStore";
 import { query } from "@/server/db/pool";
 import { isAccountDeletionMigrationPending } from "@/server/accountDeletionStore";
-import { log } from "@/server/logger";
+import { logAccountDeletionPollFailure, logAccountDeletionTaskFailure } from "@/server/logger";
 
 type DeletionTask = Readonly<{
   leaseId: string;
@@ -75,12 +75,10 @@ const runDeletionPoll = async (): Promise<void> => {
       await query("SELECT auth.complete_account_deletion_task($1)", [task.leaseId]);
     } catch (error) {
       // Lease expiry retries the task even if the process or external call failed.
-      log({
-        domain: "account-deletion",
-        action: "error",
+      logAccountDeletionTaskFailure({
         task: task.cognitoSubject === null ? "files" : "identity",
         leaseId: task.leaseId,
-        error: error instanceof Error ? error.name : "UnknownError",
+        error: error instanceof Error ? error : null,
       });
     }
   }
@@ -94,10 +92,7 @@ export const startAccountDeletionWorker = (): void => {
       await runDeletionPoll();
     } catch (error) {
       if (!isAccountDeletionMigrationPending(error)) {
-        log({
-          domain: "auth", action: "error",
-          error: `Account deletion queue poll failed: ${error instanceof Error ? error.name : "UnknownError"}`,
-        });
+        logAccountDeletionPollFailure({ error: error instanceof Error ? error : null });
       }
     } finally {
       setTimeout(() => { void poll(); }, POLL_INTERVAL_MS).unref();

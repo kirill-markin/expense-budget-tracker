@@ -1,7 +1,7 @@
 import type { AgentSchemaHints } from "@expense-budget-tracker/agent-shared";
 import type { APIGatewayProxyEvent } from "aws-lambda";
 import type { AllowedRelationName } from "@expense-budget-tracker/agent-shared/sql-policy";
-import type { log } from "../logger.js";
+import type { SqlApiLoggingDependencies } from "../logger.js";
 import {
   ensureTrustedIdentityProvisioned,
   loadTrustedUserIdentityBeforeDeadline,
@@ -25,10 +25,9 @@ export type AuthenticatedContext = TrustedIdentityContext & Readonly<{
   lastUsedAt: string | null;
 }>;
 
-export type MachineApiDependencies = Readonly<{
+export type MachineApiDependencies = SqlApiLoggingDependencies & Readonly<{
   ensureTrustedIdentityProvisioned: typeof ensureTrustedIdentityProvisioned;
   loadTrustedUserIdentityBeforeDeadline: typeof loadTrustedUserIdentityBeforeDeadline;
-  log: typeof log;
   queryAsTrustedIdentity: typeof queryAsTrustedIdentity;
   queryAsTrustedIdentityBeforeDeadline: typeof queryAsTrustedIdentityBeforeDeadline;
   recordOpenDayOncePerDay: typeof recordOpenDayOncePerDay;

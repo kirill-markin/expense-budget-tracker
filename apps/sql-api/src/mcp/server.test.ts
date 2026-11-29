@@ -644,38 +644,98 @@ test("readonly MCP tools unwrap transaction deadline uncertainty as request dead
     },
   );
 
-  assert.deepEqual(
-    calls.logEvents,
-    [errorToolCallRecord("list_workspaces", "request_deadline_exceeded", null)],
-  );
+  assert.deepEqual(calls.logEvents, [
+    errorToolCallRecord("list_workspaces", "request_deadline_exceeded", null),
+    {
+      domain: "sql_api",
+      action: "mcp_request_deadline",
+      boundary: "tool",
+      operation: "list_workspaces",
+      errorType: "error",
+    },
+  ]);
 });
 
-test("a failed MCP tool call records the workspace it had already resolved", async (): Promise<void> => {
-  const calls = createCalls();
-  const dependencies: McpServerDependencies = {
-    ...createDependencies([PERSONAL_WORKSPACE_ID], calls),
-    runReadOnlySql: async () => {
-      throw new SqlExecutionDeadlineError(MCP_SQL_STATEMENT_TIMEOUT_MS);
-    },
-  };
+const SQL_TOOL_CASES = [
+  { name: "sql_query", sql: "SELECT amount FROM ledger_entries" },
+  { name: "sql_execute", sql: "DELETE FROM budget_lines WHERE budget_line_id = 'line-1'" },
+] as const;
 
-  await withClient(
-    createConnection(["expenses:read"]),
-    dependencies,
-    async (client): Promise<void> => {
-      const result = await client.callTool({
-        name: "sql_query",
-        arguments: { sql: "SELECT amount FROM ledger_entries" },
-      });
-      assert.equal(result.isError, true);
-      assert.equal(readErrorCode(parseToolPayload(result)), "request_deadline_exceeded");
-    },
-  );
+const SQL_TIMEOUT_CASES = [
+  {
+    error: new SqlExecutionDeadlineError(MCP_SQL_STATEMENT_TIMEOUT_MS),
+    code: "request_deadline_exceeded",
+    action: "mcp_request_deadline",
+  },
+  {
+    error: Object.assign(new Error("PostgreSQL canceled the statement"), { code: "57014" }),
+    code: "internal_error",
+    action: "mcp_unexpected_error",
+  },
+] as const;
 
-  assert.deepEqual(
-    calls.logEvents,
-    [errorToolCallRecord("sql_query", "request_deadline_exceeded", PERSONAL_WORKSPACE_ID)],
-  );
+test("MCP SQL tools report workspace listing timeouts once and preserve the tool error", async (): Promise<void> => {
+  for (const { error, code, action } of SQL_TIMEOUT_CASES) {
+    const calls = createCalls();
+    let captureChecks = 0;
+    const dependencies: McpServerDependencies = {
+      ...createDependencies([PERSONAL_WORKSPACE_ID], calls),
+      listWorkspaces: async () => { throw error; },
+      canCaptureLoggedIssue: () => { captureChecks += 1; return false; },
+    };
+    await withClient(
+      createConnection(["expenses:read", "expenses:write"]),
+      dependencies,
+      async (client): Promise<void> => {
+        for (const { name, sql } of SQL_TOOL_CASES) {
+          const result = await client.callTool({ name, arguments: { sql } });
+          assert.equal(result.isError, true);
+          assert.equal(readErrorCode(parseToolPayload(result)), code);
+        }
+      },
+    );
+    assert.deepEqual(calls.logEvents, SQL_TOOL_CASES.flatMap(({ name }) => [
+      errorToolCallRecord(name, code, null),
+      { domain: "sql_api", action, boundary: "tool", operation: name, errorType: "error" },
+    ]));
+    assert.deepEqual(calls.queriedWorkspaceIds, []);
+    assert.deepEqual(calls.executedWorkspaceIds, []);
+    assert.equal(captureChecks, SQL_TOOL_CASES.length);
+  }
+});
+
+test("submitted MCP SQL timeouts stay local and retain the resolved workspace", async (): Promise<void> => {
+  for (const { error, code, action } of SQL_TIMEOUT_CASES) {
+    const calls = createCalls();
+    const runSql: McpServerDependencies["runSql"] = async (_auth, _workspace, _validated, _deadline, onSqlStage) => {
+      assert.ok(onSqlStage);
+      onSqlStage("submitted_sql");
+      throw error;
+    };
+    const dependencies: McpServerDependencies = {
+      ...createDependencies([PERSONAL_WORKSPACE_ID], calls),
+      runReadOnlySql: runSql,
+      runSql,
+      canCaptureLoggedIssue: () => assert.fail("A submitted SQL timeout must stay local"),
+    };
+    await withClient(
+      createConnection(["expenses:read", "expenses:write"]),
+      dependencies,
+      async (client): Promise<void> => {
+        for (const { name, sql } of SQL_TOOL_CASES) {
+          const result = await client.callTool({ name, arguments: { sql } });
+          assert.equal(result.isError, true);
+          assert.equal(readErrorCode(parseToolPayload(result)), code);
+        }
+      },
+    );
+    assert.deepEqual(calls.logEvents, SQL_TOOL_CASES.flatMap(({ name }) => [
+      errorToolCallRecord(name, code, PERSONAL_WORKSPACE_ID),
+      ...(action === "mcp_unexpected_error" ? [
+        { domain: "sql_api", action, boundary: "tool", operation: name, errorType: "error" },
+      ] : []),
+    ]));
+  }
 });
 
 test("sql_execute rejects readonly SQL before workspace resolution or execution", async (): Promise<void> => {

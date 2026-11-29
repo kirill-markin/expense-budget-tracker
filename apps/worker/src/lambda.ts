@@ -7,20 +7,37 @@
  * from the carry-forward; the run then throws to surface the dead sources.
  */
 
-import { run as runEcb } from "./fetchers/ecb";
+import { runWithCoverage as runEcbWithCoverage } from "./fetchers/ecb";
 import { run as runCbr } from "./fetchers/cbr";
 import { run as runNbs } from "./fetchers/nbs";
 import { run as runNbu } from "./fetchers/nbu";
 import { run as runUsdt } from "./fetchers/usdt";
 import { run as runKucoin } from "./fetchers/kucoin";
 import { endPool } from "./db";
+import { logError, reportFxCoverageWarning } from "./logger";
 import { rebuildDailyRates } from "./rebuildDailyRates";
 import type { FetcherOutcome } from "./types";
 
-export async function handler(): Promise<{ statusCode: number; body: string }> {
+type FxResponse = Readonly<{ statusCode: number; body: string }>;
+type InvocationReporting = Readonly<{ canCaptureLoggedIssue: () => boolean }>;
+
+export async function handler(
+  _event?: unknown,
+  _context?: unknown,
+  reporting?: InvocationReporting,
+): Promise<FxResponse> {
+  let response: FxResponse;
+  let staleEcbCurrencies: readonly string[] = [];
   try {
     const fetchers = [
-      { name: "ecb", run: runEcb },
+      {
+        name: "ecb",
+        run: async () => {
+          const ecb = await runEcbWithCoverage();
+          staleEcbCurrencies = ecb.staleCurrencies;
+          return ecb.result;
+        },
+      },
       { name: "cbr", run: runCbr },
       { name: "nbs", run: runNbs },
       { name: "nbu", run: runNbu },
@@ -41,7 +58,7 @@ export async function handler(): Promise<{ statusCode: number; body: string }> {
 
     const errors = Object.entries(results).filter(([, v]) => v.status === "error");
     if (errors.length > 0) {
-      console.error("Fetcher errors:", JSON.stringify(Object.fromEntries(errors)));
+      logError({ action: "fetchers_failed", failures: Object.fromEntries(errors) });
     }
     console.log("All fetchers complete:", JSON.stringify(results));
 
@@ -55,7 +72,7 @@ export async function handler(): Promise<{ statusCode: number; body: string }> {
       throw new Error(`Fetchers failed: ${errors.map(([k]) => k).join(", ")}`);
     }
 
-    return {
+    response = {
       statusCode: 200,
       body: JSON.stringify({
         fetchers: results,
@@ -65,4 +82,7 @@ export async function handler(): Promise<{ statusCode: number; body: string }> {
   } finally {
     await endPool();
   }
+
+  reportFxCoverageWarning({ staleCurrencies: staleEcbCurrencies, canCaptureLoggedIssue: reporting?.canCaptureLoggedIssue });
+  return response;
 }

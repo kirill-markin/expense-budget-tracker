@@ -15,7 +15,7 @@ import { getMessages, t } from "@/i18n/serverT";
 import { BROWSER_SIGN_IN_MARKER_HEADER } from "@/server/cookies";
 import { buildRequestIdentity } from "@/server/db/requestIdentity";
 import type { FilteredModeSettings } from "@/server/filteredModeSettings";
-import { log } from "@/server/logger";
+import { logWorkspaceLoadFailure, logWorkspacePreferencesWarning } from "@/server/logger";
 import { listWorkspaces, type WorkspaceSummary } from "@/server/workspaces";
 import { getReportCurrency } from "@/server/reportCurrency";
 import { getUserSettings } from "@/server/userSettings";
@@ -122,11 +122,11 @@ export default async function RootLayout(props: Readonly<{ children: React.React
       }
     } catch (err) {
       unstable_rethrow(err);
-      log({
-        domain: "tracker",
-        action: filteredModeSettings === null ? "workspace_load_failed" : "workspace_preferences_unavailable",
+      const logFailure = filteredModeSettings === null ? logWorkspaceLoadFailure : logWorkspacePreferencesWarning;
+      logFailure({
         workspaceId: currentWorkspaceId,
-        error: err instanceof Error ? err.message : String(err),
+        message: err instanceof Error ? err.message : String(err),
+        error: err instanceof Error ? err : null,
       });
     }
   }

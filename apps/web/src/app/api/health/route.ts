@@ -5,15 +5,20 @@
  * app role credentials.
  */
 import { getPool } from "../../../server/db";
-import { log } from "../../../server/logger";
+import { logApiFailure } from "../../../server/logger";
 
 export const GET = async (): Promise<Response> => {
   try {
     await getPool().query("SELECT 1");
     return Response.json({ status: "ok" });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    log({ domain: "api", action: "error", route: "/api/health", method: "GET", error: message });
+    const originalError = error instanceof Error ? error : null;
+    logApiFailure({
+      route: "/api/health",
+      method: "GET",
+      message: originalError === null ? String(error) : originalError.message,
+      error: originalError,
+    });
     return Response.json({ status: "error" }, { status: 503 });
   }
 };

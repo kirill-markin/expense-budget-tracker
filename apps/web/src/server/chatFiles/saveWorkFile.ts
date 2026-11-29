@@ -56,7 +56,7 @@ import {
   type NewChatFile,
   upsertWorkChatFile,
 } from "@/server/chatFiles/store";
-import { log } from "@/server/logger";
+import { log, logChatAttachmentCleanupWarning } from "@/server/logger";
 
 /** The one object-store capability a reclaim needs. */
 type DisplacedObjectDeleter = Readonly<{
@@ -100,27 +100,27 @@ const reclaimDisplacedObject = async (
   objectKey: string,
   dependencies: SaveWorkChatFileDependencies,
 ): Promise<void> => {
-  const logOutcome = (
-    outcome: "deleted" | "failed",
-    error: string | null,
-  ): void => dependencies.log({
+  const event = {
     domain: "chat-files",
     action: "displaced_object_deleted",
-    outcome,
+    outcome: "deleted",
     userId,
     workspaceId,
     sessionId: newChatFile.sessionId,
     path: newChatFile.path,
     objectKey,
-    error,
-  });
+  } as const;
 
   const objectStore = dependencies.getChatFilesObjectStore();
   try {
     await objectStore.deleteObject(objectKey);
-    logOutcome("deleted", null);
+    dependencies.log({ ...event, error: null });
   } catch (error) {
-    logOutcome("failed", describeReclaimFailure(error));
+    logChatAttachmentCleanupWarning({
+      event: { ...event, outcome: "failed", error: describeReclaimFailure(error) },
+      error: error instanceof Error ? error : null,
+      writeLog: dependencies.log,
+    });
   }
 };
 

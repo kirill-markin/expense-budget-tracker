@@ -23,12 +23,14 @@ import {
 } from "../server/agent/agentEnvelope.js";
 import {
   extractIdentityFromIdToken,
+  isCognitoOtpRateLimit,
+  isCognitoOtpVerifyRejection,
   signInWithPassword,
   verifyEmailOtp,
   type TokenResult,
 } from "../server/cognitoAuth.js";
 import { getDemoEmailPassword, isDemoAgentOtpSession } from "../server/demoEmailAccess.js";
-import { log, maskEmail } from "../server/logger.js";
+import { log, maskEmail, reportAuthError } from "../server/logger.js";
 
 const CODE_RE = /^\d{8}$/;
 
@@ -298,6 +300,15 @@ export const createAgentVerifyCodeApp = (dependencies: AgentVerifyCodeDependenci
         action: "agent_verify_code_error",
         error: error instanceof Error ? error.message : String(error),
       });
+      if (error instanceof Error) {
+        if (isDemoChallenge) {
+          if (mapped.status !== 409 && !isCognitoOtpRateLimit(error)) {
+            reportAuthError({ issue: "auth.demo_sign_in_failed", error });
+          }
+        } else if (mapped.status === 500 && !isCognitoOtpVerifyRejection(error)) {
+          reportAuthError({ issue: "auth.otp_verify_failed", error });
+        }
+      }
       return c.json(
         buildErrorEnvelope(
           mapped.data,

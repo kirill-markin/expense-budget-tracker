@@ -1,6 +1,8 @@
 export const CSRF_COOKIE_NAME = "__Host-csrf";
 const CSRF_HEADER_NAME = "X-CSRF-Token";
 
+export class MissingCsrfTokenError extends Error {}
+
 const getCookieValue = (name: string): string | null => {
   const parts = document.cookie.split("; ");
   for (const part of parts) {
@@ -20,7 +22,7 @@ export const getCsrfToken = (): string => {
   }
   const token = getCookieValue(CSRF_COOKIE_NAME);
   if (token === null || token === "") {
-    throw new Error("Missing CSRF token cookie");
+    throw new MissingCsrfTokenError("Missing CSRF token cookie");
   }
   return token;
 };

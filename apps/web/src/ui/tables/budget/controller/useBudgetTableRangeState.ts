@@ -36,7 +36,9 @@ import {
   type BudgetBackgroundRetryProgress,
 } from "@/ui/tables/budget/controller/budgetBackgroundRetry";
 import {
+  BudgetRangeSupersededError,
   logBudgetTableError,
+  type BudgetRangeOperation,
   logBudgetTableWarning,
 } from "@/ui/tables/budget/table/logBudgetTableError";
 
@@ -519,12 +521,12 @@ export const useBudgetTableRangeState = ({
 
   const enqueueRangeRequest = useCallback((
     request: () => Promise<void>,
-    operation: string,
+    operation: BudgetRangeOperation,
   ): void => {
     rangeRequestQueueRef.current = rangeRequestQueueRef.current
       .then(request)
       .catch((error: unknown): void => {
-        logBudgetTableError(operation, error);
+        logBudgetTableError({ operation, detail: "coordination", error });
       });
   }, []);
 
@@ -580,16 +582,18 @@ export const useBudgetTableRangeState = ({
           `Budget visible range refresh ${monthFrom}..${monthTo} was superseded ${supersededAttemptCount} time(s)`,
         );
         if (supersededRetryDelayMs === null) {
-          logBudgetTableWarning(
-            `visible range refresh gave up after ${supersededAttemptCount} superseded responses`,
-            supersede,
-          );
+          logBudgetTableWarning({
+            operation: "visible-range-superseded",
+            detail: `gave up after ${supersededAttemptCount} superseded responses`,
+            error: supersede,
+          });
           return "cancelled";
         }
-        logBudgetTableWarning(
-          `visible range refresh retrying in ${supersededRetryDelayMs}ms after a superseded response`,
-          supersede,
-        );
+        logBudgetTableWarning({
+          operation: "visible-range-superseded",
+          detail: `retrying in ${supersededRetryDelayMs}ms after a superseded response`,
+          error: supersede,
+        });
         const supersededWaitOutcome = await waitForBudgetBackgroundRetry(
           supersededRetryDelayMs,
           lifecycleSignal,
@@ -608,16 +612,18 @@ export const useBudgetTableRangeState = ({
         completedAttemptCount,
       );
       if (retryDelayMs === null) {
-        logBudgetTableError(
-          `visible range refresh exhausted ${completedAttemptCount} attempts`,
-          failure,
-        );
+        logBudgetTableError({
+          operation: "refresh-visible-range",
+          detail: `exhausted ${completedAttemptCount} attempts`,
+          error: failure,
+        });
         return "failed";
       }
-      logBudgetTableWarning(
-        `visible range refresh retrying in ${retryDelayMs}ms after attempt ${completedAttemptCount}`,
-        failure,
-      );
+      logBudgetTableWarning({
+        operation: "visible-range-retry",
+        detail: `retrying in ${retryDelayMs}ms after attempt ${completedAttemptCount}`,
+        error: failure,
+      });
       const waitOutcome = await waitForBudgetBackgroundRetry(
         retryDelayMs,
         lifecycleSignal,
@@ -665,7 +671,7 @@ export const useBudgetTableRangeState = ({
       return;
     }
 
-    enqueueRangeRequest(runVisibleRangeRefresh, "visible range refresh coordination");
+    enqueueRangeRequest(runVisibleRangeRefresh, "refresh-visible-range");
   }, [enqueueRangeRequest, refreshToken, runVisibleRangeRefresh]);
 
   const handlePlanSave = useCallback((
@@ -799,7 +805,7 @@ export const useBudgetTableRangeState = ({
   }, [onYearTotalsInvalidated, publishBaseAcknowledgements]);
 
   const refreshLoadedRange = useCallback((): void => {
-    enqueueRangeRequest(runVisibleRangeRefresh, "visible range refresh coordination");
+    enqueueRangeRequest(runVisibleRangeRefresh, "refresh-visible-range");
   }, [enqueueRangeRequest, runVisibleRangeRefresh]);
 
   const loadViewportRangeWithRetry = useCallback(async (
@@ -842,7 +848,7 @@ export const useBudgetTableRangeState = ({
           }
           return { result: outcome.result, request: outcome.request };
         }
-        failure = new Error(
+        failure = new BudgetRangeSupersededError(
           `Budget viewport range ${monthFrom}..${monthTo} was superseded on attempt ${completedAttemptCount}`,
         );
       } catch (error) {
@@ -864,10 +870,11 @@ export const useBudgetTableRangeState = ({
           { cause: failure },
         );
       }
-      logBudgetTableWarning(
-        `${operation} retrying in ${retryDelayMs}ms after attempt ${completedAttemptCount}`,
-        failure,
-      );
+      logBudgetTableWarning({
+        operation: "viewport-range-retry",
+        detail: `${operation} retrying in ${retryDelayMs}ms after attempt ${completedAttemptCount}`,
+        error: failure,
+      });
       const waitOutcome = await waitForBudgetBackgroundRetry(
         retryDelayMs,
         lifecycleSignal,
@@ -1058,10 +1065,11 @@ export const useBudgetTableRangeState = ({
         );
         if (cycleCompletion.retryDelayMs === null) {
           activeViewportRetryKeyRef.current = null;
-          logBudgetTableError(
-            `viewport month range background load after ${cycleCompletion.progress.completedCycleCount} cycles`,
-            failure,
-          );
+          logBudgetTableError({
+            operation: "load-viewport-range",
+            detail: `exhausted ${cycleCompletion.progress.completedCycleCount} cycles`,
+            error: failure,
+          });
           const enqueueViewportRangeLoadCurrent =
             enqueueViewportRangeLoadRef.current;
           if (enqueueViewportRangeLoadCurrent === null) {
@@ -1073,10 +1081,11 @@ export const useBudgetTableRangeState = ({
           return;
         }
 
-        logBudgetTableWarning(
-          `viewport month range background load retrying cycle ${cycleCompletion.progress.completedCycleCount + 1} in ${cycleCompletion.retryDelayMs}ms`,
-          failure,
-        );
+        logBudgetTableWarning({
+          operation: "viewport-range-retry",
+          detail: `retrying cycle ${cycleCompletion.progress.completedCycleCount + 1} in ${cycleCompletion.retryDelayMs}ms`,
+          error: failure,
+        });
         const scheduledRequestKey = activeRequestKey;
         viewportRetryTimerRef.current = window.setTimeout((): void => {
           viewportRetryTimerRef.current = null;
@@ -1105,7 +1114,7 @@ export const useBudgetTableRangeState = ({
           enqueueViewportRangeLoadCurrent();
         }, cycleCompletion.retryDelayMs);
       },
-      "viewport month range coordination",
+      "load-viewport-range",
     );
   }, [enqueueRangeRequest, loadRequestedViewportRange]);
   enqueueViewportRangeLoadRef.current = enqueueViewportRangeLoad;

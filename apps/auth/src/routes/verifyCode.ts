@@ -20,8 +20,8 @@ import {
   recordBrowserOtpChallengeFailure,
   type BrowserOtpChallengeLookup,
 } from "../server/otp/otpChallengeStore.js";
-import { verifyBrowserEmailOtp } from "../server/cognitoAuth.js";
-import { log, maskEmail } from "../server/logger.js";
+import { isCognitoOtpVerifyRejection, verifyBrowserEmailOtp } from "../server/cognitoAuth.js";
+import { log, maskEmail, reportAuthError } from "../server/logger.js";
 import { issueBrowserSession } from "../server/oauth/session.js";
 
 const CODE_RE = /^\d{8}$/;
@@ -126,6 +126,9 @@ export const createVerifyCodeApp = (dependencies: VerifyCodeDependencies): Hono 
       }
 
       log({ domain: "auth", action: "verify_code_error", error: error instanceof Error ? error.message : String(error) });
+      if (error instanceof Error && !isCognitoOtpVerifyRejection(error)) {
+        reportAuthError({ issue: "auth.otp_verify_failed", error });
+      }
       return c.json(browserError("verify_code_failed"), 400);
     }
 
