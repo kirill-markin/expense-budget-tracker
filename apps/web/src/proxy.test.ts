@@ -1,14 +1,9 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, sign } from "node:crypto";
-import { EventEmitter } from "node:events";
-import https from "node:https";
-import { Readable } from "node:stream";
 import test from "node:test";
 import { NextRequest } from "next/server";
 import { PROXY_JWT_UNAUTHORIZED_MESSAGE } from "@expense-budget-tracker/agent-shared/proxy-jwt";
 import { ACCOUNT_DELETION_RECEIPT_PATH } from "@/lib/accountDeletion";
 import { getLocaleFromRequest } from "@/lib/localeCookie";
-import { SENTRY_SESSION_PATH, SENTRY_SESSION_USER_ID_HEADER } from "@/lib/sentrySession";
 import { ACCOUNT_DELETION_RECEIPT_COOKIE } from "@/server/cookies";
 import { isPublicPath, proxy, resolveWorkspaceIdFromCookie } from "./proxy";
 
@@ -308,71 +303,34 @@ test("proxy_jwt rejects a token it cannot verify", async (): Promise<void> => {
   });
 });
 
-test("the Sentry HEAD proof accepts only live, verified proxy JWT subjects", async (t) => {
-  await withProxyJwtEnv(async () => {
-    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    const keyId = "sentry-test-key";
-    const userId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    const injectedId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-    const jwks = { keys: [{ ...publicKey.export({ format: "jwk" }), kid: keyId }] };
-    const fetchJwks = t.mock.method(https, "request", (url: string, _options: https.RequestOptions, respond: (response: Readable) => void) => {
-      assert.equal(url, PROXY_JWT_ENV.AUTH_PROXY_JWKS_URL);
-      return Object.assign(new EventEmitter(), {
-        end: () => respond(Object.assign(Readable.from([Buffer.from(JSON.stringify(jwks))]), { statusCode: 200 })),
-      });
+test("the retired Sentry endpoint returns an empty 410 before auth and CSRF", async (): Promise<void> => {
+  for (const env of [COGNITO_ENV, PROXY_JWT_ENV]) {
+    await withEnv(env, async (): Promise<void> => {
+      for (const method of ["HEAD", "POST"]) {
+        const response = await proxy(new NextRequest("https://app.example.com/api/sentry/session", {
+          method,
+          headers: { "x-user-id": "injected-user", "x-sentry-user-id": "injected-user" },
+        }));
+        assert.equal(response.status, 410);
+        assert.equal(response.body, null);
+        assert.equal(response.headers.get("cache-control"), "no-store");
+        assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+        assert.equal(response.headers.get("x-user-id"), null);
+        assert.equal(response.headers.get("x-sentry-user-id"), null);
+        assert.equal(response.headers.get("x-middleware-next"), null);
+        assert.equal(response.headers.get("location"), null);
+        assert.deepEqual(response.headers.getSetCookie(), []);
+      }
     });
-    const encode = (value: object): string => Buffer.from(JSON.stringify(value)).toString("base64url");
-    const token = (expiryOffset: number, notBeforeOffset: number): string => {
-      const now = Math.floor(Date.now() / 1000);
-      const input = `${encode({ alg: "RS256", kid: keyId })}.${encode({
-        sub: userId,
-        iss: PROXY_JWT_ENV.AUTH_PROXY_JWT_ISSUER,
-        aud: PROXY_JWT_ENV.AUTH_PROXY_JWT_AUDIENCE,
-        email: "proxy-user@example.com",
-        exp: now + expiryOffset,
-        nbf: now + notBeforeOffset,
-      })}`;
-      return `${input}.${sign("RSA-SHA256", Buffer.from(input), privateKey).toString("base64url")}`;
-    };
-    const probe = (assertion: string): Promise<Response> => proxy(new NextRequest(`https://app.example.com${SENTRY_SESSION_PATH}`, {
-      method: "HEAD",
-      headers: { [PROXY_JWT_HEADER]: assertion, "x-user-id": injectedId, [SENTRY_SESSION_USER_ID_HEADER]: injectedId },
-    }));
-
-    const live = token(600, -60);
-    for (const [assertion, status, expectedUser] of [
-      [live, 204, userId],
-      [token(-10, -60), 401, null],
-      [token(600, 30), 401, null],
-      [live.slice(0, live.lastIndexOf(".") + 1) + "AAAA", 401, null],
-      ["", 401, null],
-    ] as const) {
-      const response = await probe(assertion);
-      assert.equal(response.status, status);
-      assert.equal(response.headers.get(SENTRY_SESSION_USER_ID_HEADER), expectedUser);
-      assert.equal(response.headers.get("cache-control"), "no-store");
-      assert.equal(response.headers.get("location"), null);
-      assert.deepEqual(response.headers.getSetCookie(), []);
-      assert.equal(response.body, null);
-    }
-    assert.equal(fetchJwks.mock.callCount(), 1);
-  });
+  }
 });
 
-test("the Sentry proof rejects local mode and methods other than HEAD", async () => {
-  await withEnv({ AUTH_MODE: "none", ALLOW_INSECURE_NO_AUTH: "true" }, async () => {
-    for (const [method, status, allow] of [["HEAD", 401, null], ["GET", 405, "HEAD"]] as const) {
-      const response = await proxy(new NextRequest(`https://app.example.com${SENTRY_SESSION_PATH}`, {
-        method,
-        headers: { "x-user-id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
-      }));
-      assert.equal(response.status, status);
-      assert.equal(response.headers.get(SENTRY_SESSION_USER_ID_HEADER), null);
-      assert.equal(response.headers.get("cache-control"), "no-store");
-      assert.equal(response.headers.get("allow"), allow);
-      assert.equal(response.headers.get("location"), null);
-      assert.deepEqual(response.headers.getSetCookie(), []);
-    }
+test("paths below the retired Sentry endpoint still enforce CSRF", async (): Promise<void> => {
+  await withCognitoEnv(async (): Promise<void> => {
+    const response = await proxy(new NextRequest("https://app.example.com/api/sentry/session/extra", {
+      method: "POST",
+    }));
+    assert.equal(response.status, 403);
   });
 });
 

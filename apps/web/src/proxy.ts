@@ -19,8 +19,6 @@
  * Capability-authenticated paths are exempt from auth and CSRF in every mode:
  * their caller is server-side code holding a signed capability, not a browser.
  */
-import { isSentryUserId } from "@expense-budget-tracker/sentry-policy";
-import { decomposeUnverifiedJwt } from "aws-jwt-verify/jwt";
 import { NextRequest, NextResponse } from "next/server";
 import { BROWSER_LOGOUT_RETURN_PATH, CHAT_SANDBOX_SQL_ROUTE_PATH } from "@expense-budget-tracker/agent-shared";
 import {
@@ -47,7 +45,6 @@ import {
 import { LOCAL_USER_EMAIL } from "@/server/users";
 import { getConfiguredAuthMode, type AuthMode } from "@/server/authMode";
 import { readBrowserSentryConfig } from "@/lib/sentryBrowserConfig";
-import { SENTRY_SESSION_PATH, SENTRY_SESSION_USER_ID_HEADER } from "@/lib/sentrySession";
 import { ACTIVE_WORKSPACE_RELOAD_MESSAGE } from "@/server/workspaceErrors";
 import {
   ACCOUNT_DELETION_PATH,
@@ -178,9 +175,8 @@ const addSecurityHeaders = (response: NextResponse, nonce: string, csp?: string)
  *   3. Referer header — exact-origin fallback when Origin is missing.
  *   4. Double-submit token — X-CSRF-Token must match the app-scoped cookie.
  *
- * The check runs at the top of proxy() — before the public-path bypass — so all
- * mutating paths (including /api/auth/*) are CSRF-protected, except the
- * capability-authenticated paths, which carry no browser credential to forge.
+ * The check runs before the public-path bypass, so public mutating routes
+ * such as /api/auth/logout are still CSRF-protected.
  *
  * Rate limiting is handled at the infrastructure level (Cloudflare + AWS WAF
  * managed rule sets) and is not duplicated here.
@@ -417,56 +413,15 @@ const handleProxyJwtRequest = async (
   return forwardWithIdentity(request, identity, workspaceId, nonce);
 };
 
-const verifySentrySessionUserId = async (request: NextRequest): Promise<string | undefined> => {
-  try {
-    const authMode = getAuthMode();
-    if (authMode === "proxy_jwt") {
-      const authenticator = getProxyJwtAuthenticator();
-      const token = extractProxyJwtToken(request.headers, authenticator.headerName);
-      const { userId } = await authenticator.verify(token);
-      // The app allows clock skew for navigation, while this probe requires a live token.
-      const { exp, nbf } = decomposeUnverifiedJwt(token).payload;
-      const now = Date.now() / 1000;
-      return typeof exp === "number" && exp > now && (nbf === undefined || nbf <= now) ? userId : undefined;
-    }
-    if (authMode !== "cognito") return undefined;
-
-    const token = request.cookies.get("session")?.value;
-    if (!token) return undefined;
-    const { identity, expired } = await verifyBrowserSession(token);
-    if (expired || !isSentryUserId(identity.userId)) return undefined;
-    return await getAccountDeletionState(identity.userId) === "available" ? identity.userId : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
-const handleSentrySession = async (request: NextRequest, nonce: string): Promise<NextResponse> => {
-  const headers = new Headers({ "Cache-Control": "no-store" });
-  let status = 405;
-  if (request.method === "HEAD") {
-    const userId = await verifySentrySessionUserId(request);
-    status = 401;
-    if (isSentryUserId(userId)) {
-      headers.set(SENTRY_SESSION_USER_ID_HEADER, userId);
-      status = 204;
-    }
-  } else {
-    headers.set("Allow", "HEAD");
-  }
-
-  const response = new NextResponse(null, { status, headers });
-  addSecurityHeaders(response, nonce);
-  return response;
-};
-
 const handleProxy = async (request: NextRequest): Promise<NextResponse> => {
   const { pathname } = request.nextUrl;
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
 
-  // Telemetry may verify the current session without refreshing or clearing it.
-  if (pathname === SENTRY_SESSION_PATH) {
-    return handleSentrySession(request, nonce);
+  // Tabs with cached bundles can still call this retired endpoint.
+  if (pathname === "/api/sentry/session") {
+    const response = new NextResponse(null, { status: 410, headers: { "Cache-Control": "no-store" } });
+    addSecurityHeaders(response, nonce);
+    return response;
   }
 
   if (CAPABILITY_AUTHENTICATED_PATHS.includes(pathname)) {
