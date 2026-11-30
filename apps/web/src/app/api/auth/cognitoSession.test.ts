@@ -4,7 +4,6 @@ import test, { mock } from "node:test";
 import { NextRequest } from "next/server";
 import { ACCOUNT_DELETION_PATH, ACCOUNT_DELETION_RECEIPT_PATH } from "@/lib/accountDeletion";
 import { readBrowserLogoutRedirect } from "@/lib/browserLogout";
-import { SENTRY_SESSION_PATH, SENTRY_SESSION_USER_ID_HEADER } from "@/lib/sentrySession";
 import { getJwtVerifier } from "@/server/cognitoAuth";
 import { ACCOUNT_DELETION_RECEIPT_COOKIE, BROWSER_LOGOUT_COOKIE, BROWSER_SIGN_IN_MARKER_HEADER } from "@/server/cookies";
 import type { QueryFn } from "@/server/db/contextRunner";
@@ -121,40 +120,31 @@ test("web forwards the incoming sign-in marker without rewriting it during refre
   }
 });
 
-test("the Sentry HEAD proof verifies the current Cognito cookie without changing the session", async (t) => {
+test("the retired Sentry HEAD skips verification, refresh and database work for signed Cognito sessions", async (t) => {
   const proxy = await loadProxy();
-  const oldUser = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-  const newUser = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-  const cookies = `logged_in=${"ab".repeat(16)}; refresh=previous`;
-  const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("Unexpected token exchange"); });
-  const probe = async (cookie: string, status: number, expectedUserId: string | null): Promise<void> => {
-    const response = await proxy(new NextRequest(origin + SENTRY_SESSION_PATH, {
+  const user = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const refreshCookie = encodeURIComponent(localizedPrefix + "previous");
+  const verify = t.mock.method(getJwtVerifier(), "verify");
+  const fetchMock = t.mock.method(globalThis, "fetch", async () => { throw new Error("Unexpected token exchange"); });
+  const queriesBefore = deletionQuery.mock.callCount();
+
+  for (const expiryOffset of [600, -60]) {
+    const session = signCognitoToken(localizedClient, expiryOffset, "id", user);
+    const response = await proxy(new NextRequest(`${origin}/api/sentry/session`, {
       method: "HEAD",
-      headers: { cookie, "x-user-id": newUser, [SENTRY_SESSION_USER_ID_HEADER]: newUser },
+      headers: { cookie: `session=${session}; refresh=${refreshCookie}` },
     }));
-    assert.equal(response.status, status);
-    assert.equal(response.headers.get(SENTRY_SESSION_USER_ID_HEADER), expectedUserId);
+    assert.equal(response.status, 410);
+    assert.equal(response.body, null);
     assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("x-sentry-user-id"), null);
     assert.equal(response.headers.get("location"), null);
     assert.deepEqual(response.headers.getSetCookie(), []);
-    assert.equal(response.body, null);
-  };
+  }
 
-  const newToken = signCognitoToken(localizedClient, 600, "id", newUser);
-  const oldToken = signCognitoToken(originalClient, 600, "id", oldUser);
-  await probe(`${cookies}; session=${newToken}`, 204, newUser);
-  await probe(`${cookies}; session=${oldToken}`, 204, oldUser);
-
-  const expired = signCognitoToken(originalClient, -60, "id", oldUser);
-  await probe(`${cookies}; session=${expired}`, 401, null);
-  await probe(`${cookies}; session=invalid`, 401, null);
-  await probe(cookies, 401, null);
-
-  const isDeleted = t.mock.method(tombstones, "isDeleted", async () => true);
-  await probe(`${cookies}; session=${oldToken}`, 401, null);
-  isDeleted.mock.mockImplementation(async () => { throw new Error("Synthetic account availability lookup failure"); });
-  await probe(`${cookies}; session=${oldToken}`, 401, null);
-  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(verify.mock.callCount(), 0);
+  assert.equal(fetchMock.mock.callCount(), 0);
+  assert.equal(deletionQuery.mock.callCount(), queriesBefore);
 });
 
 test("web proxy verifies configured Cognito ID tokens and refreshes a localized expired session inline", async (t) => {

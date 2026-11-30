@@ -11,11 +11,8 @@ import {
 import { getFilenameToDebugIdMap } from "@sentry/core";
 import * as Sentry from "@sentry/nextjs";
 
-import { SENTRY_SESSION_PATH, SENTRY_SESSION_USER_ID_HEADER } from "./sentrySession";
-
 export { captureLoggedError, captureLoggedWarning } from "@expense-budget-tracker/sentry-policy";
 
-const SESSION_VERIFICATION_TIMEOUT_MS = 500;
 const CHUNK_PATH = /^\/_next\/static\/chunks\/(?:[a-z0-9_.@~()[\]$-]+\/)*[a-z0-9_.@~()[\]$-]+\.js$/iu;
 const DEBUG_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 
@@ -54,33 +51,9 @@ function getBrowserPageRoute(pathname: string): ReturnType<typeof getSentryPageR
   return getSentryPageRoute(route);
 }
 
-async function confirmBrowserSession(browser: Pick<Window, "fetch" | "location">, userId: string): Promise<boolean> {
-  const controller = new AbortController();
-  const deadline = performance.now() + SESSION_VERIFICATION_TIMEOUT_MS;
-  const timeout = setTimeout(() => controller.abort(), SESSION_VERIFICATION_TIMEOUT_MS);
-
-  try {
-    const response = await browser.fetch(new URL(SENTRY_SESSION_PATH, browser.location.origin), {
-      method: "HEAD",
-      mode: "same-origin",
-      credentials: "same-origin",
-      cache: "no-store",
-      redirect: "error",
-      referrerPolicy: "no-referrer",
-      signal: controller.signal,
-    });
-    return performance.now() < deadline && !controller.signal.aborted && !response.redirected
-      && response.status === 204 && response.headers.get(SENTRY_SESSION_USER_ID_HEADER) === userId;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
 export function initNextBrowserSentry(
   config: SentryConfig,
-  browser: Pick<Window, "document" | "fetch" | "location">,
+  browser: Pick<Window, "document" | "location">,
   transport: typeof Sentry.makeFetchTransport,
 ): void {
   const policy: SentryEventPolicyOptions = {
@@ -118,23 +91,15 @@ export function initNextBrowserSentry(
         user: undefined,
         transaction: undefined,
       };
-      const { document } = browser;
-      const root = document.documentElement;
+      const root = browser.document.documentElement;
       if (root === null || root.inert) return anonymousEvent;
 
-      const transaction = getBrowserPageRoute(browser.location.pathname);
       const userId = root.dataset.sentryUserId;
-      if (!isSentryUserId(userId)) return { ...anonymousEvent, transaction };
-
-      return confirmBrowserSession(browser, userId).then((confirmed) => {
-        // Tracker history can make a document inert while the request is in flight.
-        if (browser.document !== document || document.documentElement !== root || root.inert) return anonymousEvent;
-        return {
-          ...anonymousEvent,
-          user: confirmed && root.dataset.sentryUserId === userId ? { id: userId } : undefined,
-          transaction,
-        };
-      });
+      return {
+        ...anonymousEvent,
+        user: isSentryUserId(userId) ? { id: userId } : undefined,
+        transaction: getBrowserPageRoute(browser.location.pathname),
+      };
     },
     transport: createSentryErrorTransport(transport, policy),
   });
