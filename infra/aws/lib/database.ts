@@ -17,7 +17,7 @@ export interface DatabaseResult {
   adminAnalyticsDbSecret: cdk.aws_secretsmanager.Secret;
 }
 
-const POSTGRES_ENGINE_VERSION = rds.PostgresEngineVersion.of("18.6", "18", {
+const POSTGRES_ENGINE_VERSION = rds.PostgresEngineVersion.of("18.7", "18", {
   s3Import: true,
   s3Export: true,
 });
