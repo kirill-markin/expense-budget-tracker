@@ -1,11 +1,12 @@
 "use client";
 
-import { type ReactElement, useEffect, useRef, useState } from "react";
+import { type ReactElement, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 
 import { cn } from "@/lib/cn";
 import { fetchWithCsrf } from "@/lib/csrf";
 import { readSettingsError } from "@/lib/settingsErrors";
+import { UTC_TIMEZONE } from "@/lib/timezone";
 import type { AgentConnectionRow } from "@/server/agent/connections";
 
 import settingsStyles from "./SettingsForm.module.css";
@@ -104,13 +105,18 @@ const parseRevokeConnectionResponse = (value: unknown): RevokeConnectionResponse
   };
 };
 
-const formatDate = (iso: string): string => {
+const subscribeToTimezone = (): (() => void) => () => {};
+const getServerTimezone = (): string => UTC_TIMEZONE;
+const getBrowserTimezone = (): undefined => undefined;
+
+const formatDate = (iso: string, timeZone: string | undefined): string => {
   const date = new Date(iso);
-  return date.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+  return date.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric", timeZone });
 };
 
 export const AgentConnectionsManager = (props: Props): ReactElement => {
   const { t } = useTranslation();
+  const timeZone = useSyncExternalStore(subscribeToTimezone, getBrowserTimezone, getServerTimezone);
   const [connections, setConnections] = useState<ReadonlyArray<AgentConnectionRow>>(props.initialConnections);
   const [loadingConnection, setLoadingConnection] = useState<ConnectionIdentity | null>(null);
   const [newLabel, setNewLabel] = useState<string>("");
@@ -308,8 +314,8 @@ export const AgentConnectionsManager = (props: Props): ReactElement => {
                     <tr key={`${connection.type}:${connection.connectionId}`}>
                       <td>{connection.label}</td>
                       <td>{connection.type === "api_key" ? t("agentAccess.typeApiKey") : t("agentAccess.typeOauth")}</td>
-                      <td>{formatDate(connection.createdAt)}</td>
-                      <td>{lastActivityAt !== null ? formatDate(lastActivityAt) : t("apiKeys.never")}</td>
+                      <td>{formatDate(connection.createdAt, timeZone)}</td>
+                      <td>{lastActivityAt !== null ? formatDate(lastActivityAt, timeZone) : t("apiKeys.never")}</td>
                       <td>{isRevoked ? t("agentAccess.statusRevoked") : t("agentAccess.statusActive")}</td>
                       <td>
                         {!isRevoked && (
