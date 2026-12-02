@@ -13,7 +13,7 @@
   "devDependencies": {
     "@sentry/cli": "3.8.2",
     "ajv-cli": "5.0.0",
-    "sentry": "0.50.0"
+    "sentry": "0.51.0"
   },
   "allowScripts": {
     "esbuild@0.28.2": true,
@@ -31,8 +31,8 @@
     "mammoth": {
       "@xmldom/xmldom": "0.8.15"
     },
-    "postcss": "8.5.33",
-    "sharp": "0.35.5",
+    "postcss": "8.5.34",
+    "sharp": "0.35.6",
     "@aws-crypto/branch-keystore-node": {
       "uuid": "11.1.1"
     },
