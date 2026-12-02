@@ -39,7 +39,20 @@ const ERROR_FAMILIES: readonly (readonly [RegExp, string])[] = [
   [/^(?:Loading chunk |Failed to load chunk |Failed to fetch dynamically imported module: |Importing a module script failed)/u,
     "A JavaScript chunk failed to load."],
 ];
-const FAMILY_DESCRIPTIONS: ReadonlySet<string> = new Set(ERROR_FAMILIES.map(([, description]) => description));
+
+const REACT_HYDRATION_PRODUCTION =
+  /^Minified React error #418; visit https:\/\/react\.dev\/errors\/418(?=[? ]|$)(?:\?args\[\]=(text|HTML)(?=[& ]|$))?/u;
+const REACT_HYDRATION_DEVELOPMENT = /^Hydration failed because the server rendered (text|HTML) didn't match the client\./u;
+const REACT_HYDRATION_DESCRIPTION = "React error #418 (hydration mismatch).";
+const REACT_HYDRATION_DESCRIPTIONS: ReadonlyMap<string, string> = new Map([
+  ["text", "React error #418 (hydration text mismatch)."],
+  ["HTML", "React error #418 (hydration HTML mismatch)."],
+]);
+const FAMILY_DESCRIPTIONS: ReadonlySet<string> = new Set([
+  ...ERROR_FAMILIES.map(([, description]) => description),
+  REACT_HYDRATION_DESCRIPTION,
+  ...REACT_HYDRATION_DESCRIPTIONS.values(),
+]);
 
 const NETWORK_CODES: ReadonlyMap<string, string> = new Map([
   ["EAI_AGAIN", "DNS lookup failed temporarily."],
@@ -138,6 +151,8 @@ export function describeSentryError(
   if (APPROVED_MESSAGES.has(message) || FAMILY_DESCRIPTIONS.has(message)) return { value: message, code: safeCode };
   const codeDescription = safeCode ? CODE_DESCRIPTIONS.get(safeCode) : undefined;
   if (codeDescription) return { value: codeDescription, code: safeCode };
+  const hydration = REACT_HYDRATION_PRODUCTION.exec(message) ?? REACT_HYDRATION_DEVELOPMENT.exec(message);
+  if (hydration) return { value: REACT_HYDRATION_DESCRIPTIONS.get(hydration[1]) ?? REACT_HYDRATION_DESCRIPTION };
   for (const [pattern, description] of ERROR_FAMILIES) {
     if (pattern.test(message)) return { value: description };
   }
