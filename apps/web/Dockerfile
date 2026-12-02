@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # --- Stage 1: Install dependencies ---
-FROM node:26.13.1-alpine AS npm
+FROM node:26.14.0-alpine AS npm
 RUN npm install --global npm@12.2.3
 
 FROM npm AS deps
@@ -39,7 +39,7 @@ RUN --mount=type=secret,id=SENTRY_AUTH_TOKEN,env=SENTRY_AUTH_TOKEN \
     fi && cd apps/web && SENTRY_CLI_NO_TELEMETRY=1 ../../node_modules/.bin/next build
 
 # --- Stage 3: Production runner ---
-FROM node:26.13.1-alpine AS runner
+FROM node:26.14.0-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 

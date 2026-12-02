@@ -1,4 +1,4 @@
-FROM node:26.13.1-alpine AS npm
+FROM node:26.14.0-alpine AS npm
 RUN npm install --global npm@12.2.3
 
 FROM npm AS deps
@@ -19,7 +19,7 @@ COPY packages/sentry-policy/package.json packages/sentry-policy/package.json
 COPY infra/aws/package.json infra/aws/package.json
 RUN npm ci
 
-FROM node:26.13.1-alpine AS builder
+FROM node:26.14.0-alpine AS builder
 
 WORKDIR /workspace
 
@@ -43,7 +43,7 @@ COPY packages/sentry-policy/package.json packages/sentry-policy/package.json
 COPY infra/aws/package.json infra/aws/package.json
 RUN npm ci --omit=dev
 
-FROM node:26.13.1-alpine
+FROM node:26.14.0-alpine
 
 WORKDIR /app/apps/sql-api
 
