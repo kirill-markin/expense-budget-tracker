@@ -246,6 +246,52 @@ test("safe descriptions and known codes survive for each exception in a chain", 
   assert.doesNotMatch(JSON.stringify(filtered), new RegExp(`${SECRET}|TENANT_PRIVATE_CODE`, "u"));
 });
 
+test("React hydration errors retain a fixed description through both envelope filters", async () => {
+  const policy = { service: "web", metadata: METADATA, artifacts: () => ARTIFACTS } as const;
+  const beforeSend = createSentryBeforeSend(policy);
+  const sent: Envelope[] = [];
+  const transport = createSentryErrorTransport((): Transport => ({
+    send: async (envelope: Envelope) => {
+      sent.push(envelope);
+      return { statusCode: 200 };
+    },
+    flush: async () => true,
+  }), policy)(undefined);
+  const productionPrefix = "Minified React error #418; visit https://react.dev/errors/418";
+  const productionSuffix = " for the full message or use the non-minified dev environment for full errors and additional helpful warnings.";
+  const developmentSuffix = ` didn't match the client. As a result this tree will be regenerated on the client.\n\nhttps://react.dev/link/hydration-mismatch\n+ <span>${SECRET}</span>`;
+  const cases = [
+    [`${productionPrefix}?args[]=text&args[]=${productionSuffix}`, "React error #418 (hydration text mismatch)."],
+    [`${productionPrefix}?args[]=HTML&args[]=${productionSuffix}`, "React error #418 (hydration HTML mismatch)."],
+    [`${productionPrefix}?args[]=text&args[]=${SECRET}${productionSuffix}`, "React error #418 (hydration text mismatch)."],
+    [`${productionPrefix}?args[]=text-${SECRET}&args[]=HTML${productionSuffix}`, "React error #418 (hydration mismatch)."],
+    [`${productionPrefix}${productionSuffix}`, "React error #418 (hydration mismatch)."],
+    [`Hydration failed because the server rendered text${developmentSuffix}`, "React error #418 (hydration text mismatch)."],
+    [`Hydration failed because the server rendered HTML${developmentSuffix}`, "React error #418 (hydration HTML mismatch)."],
+    [`${productionPrefix}0?args[]=text${productionSuffix}`, "An application error occurred."],
+    [`${productionPrefix.replace("react.dev", "example.invalid")}?args[]=HTML${productionSuffix}`, "An application error occurred."],
+  ] as const;
+
+  for (const [value, expected] of cases) {
+    const filtered = beforeSend({
+      event_id: EVENT_ID,
+      level: "error",
+      user: { id: USER_ID, email: SECRET },
+      exception: { values: [{ type: "Error", value, stacktrace: { frames: [{ filename: BROWSER_URL, lineno: 1 }] } }] },
+    });
+    assert.ok(filtered);
+    await transport.send([{ event_id: EVENT_ID, sent_at: "2026-01-01T00:00:00.000Z" }, [[{ type: "event" }, filtered]]]);
+    const envelope = sent.at(-1);
+    assert.ok(envelope);
+    const event = envelope[1][0][1] as Event;
+    assert.equal(event.exception?.values?.[0].value, expected);
+    assert.equal(event.exception?.values?.[0].stacktrace?.frames?.[0].filename, BROWSER_FILE);
+    assert.deepEqual(event, filtered);
+    assert.doesNotMatch(JSON.stringify(envelope), new RegExp(`https://|<span>|${SECRET}`, "u"));
+  }
+  assert.equal(sent.length, cases.length);
+});
+
 test("original exception code lookup follows represented own data properties without invoking accessors", () => {
   const beforeSend = createSentryBeforeSend({ service: "web", metadata: METADATA, artifacts: () => [] });
   const getUnexpectedProperty = (): never => { throw new Error("Original error accessor was invoked"); };
