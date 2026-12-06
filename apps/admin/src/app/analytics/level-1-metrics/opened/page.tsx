@@ -6,7 +6,7 @@ import {
   SURFACE_LABELS,
   type Level1SearchParams,
 } from "@/server/reports/level1Filters";
-import { loadWhoOpenedBuckets } from "@/server/reports/newReturning";
+import { loadOpenedDetailsReport } from "@/server/reports/newReturning";
 import { MetricCard, MetricHeading, NewReturningDataTable } from "@/ui/MetricCard";
 import { NewReturningBarChart } from "@/ui/NewReturningBarChart";
 
@@ -34,14 +34,7 @@ export default async function OpenedDetailsPage(
   }
 
   const { range, period, surfaces } = parsed.value;
-  const headline = loadWhoOpenedBuckets(range, period, surfaces);
-  const [buckets, breakdown] = await Promise.all([
-    headline,
-    Promise.all(surfaces.map(async (surface) => ({
-      surface,
-      buckets: await (surfaces.length === 1 ? headline : loadWhoOpenedBuckets(range, period, [surface])),
-    }))),
-  ]);
+  const { buckets, breakdown } = await loadOpenedDetailsReport(range, period, surfaces);
   const scalePeak = Math.max(0, ...breakdown.flatMap(({ buckets }) =>
     buckets.map((bucket): number => bucket.newCount + bucket.returningCount),
   ));
