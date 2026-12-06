@@ -24,6 +24,10 @@
   margin-block-start: 24px;
 }
 
+.breakdown > .summary {
+  margin-block-start: 8px;
+}
+
 .surfaceGrid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));

@@ -10,16 +10,16 @@ import {
 import { loadWhoOpenedBuckets, loadWhoTrackedBuckets } from "@/server/reports/newReturning";
 import { loadWebsiteBuckets, loadWebsiteReportStatus } from "@/server/reports/websiteAnalytics";
 import { FilterBar } from "@/ui/FilterBar";
-import { MetricCard, MetricEmptyState, NewReturningDataTable } from "@/ui/MetricCard";
+import { MetricCard, MetricEmptyState } from "@/ui/MetricCard";
 import { NewReturningBarChart } from "@/ui/NewReturningBarChart";
 
 import { openedActivityNotes, trackedActivityNotes } from "./activityNotes";
 import { FilterErrorMessage } from "./FilterErrorMessage";
 import styles from "./level1.module.css";
 import {
+  WEBSITE_COVERAGE,
   WEBSITE_ENGAGEMENT,
   WEBSITE_UNITS,
-  WebsiteBucketsTable,
   WebsiteEmptyState,
   WebsiteEngagementChart,
 } from "./websiteMetrics";
@@ -69,43 +69,39 @@ export default async function Level1MetricsPage(
       </p>
       <FilterBar range={range} period={period} surfaces={surfaces} today={today} resetHref={LEVEL1_OVERVIEW_PATH} />
       <div className={styles.grid}>
-        <MetricCard title="Who paid us" testId="metric-who-paid-us" notes={[]}>
+        <MetricCard title="Who paid us" testId="metric-who-paid-us">
           <MetricEmptyState message="There is no paywall yet, so there is nothing to count." />
         </MetricCard>
         <MetricCard
           title="Who tracked"
           testId="metric-who-tracked"
+          description="People who added at least one transaction."
           notes={trackedActivityNotes(period)}
+          detailsLink={{ href: `${LEVEL1_OVERVIEW_PATH}/tracked?${detailsQuery}`, testId: "tracked-details-link" }}
         >
           <NewReturningBarChart title="Who tracked" period={period} buckets={trackedBuckets} />
-          <NewReturningDataTable period={period} buckets={trackedBuckets} />
         </MetricCard>
         <MetricCard
           title="Who opened the app"
           testId="metric-who-opened"
+          description="Unique people who opened the app across the selected surfaces."
           notes={openedActivityNotes(period, surfaces)}
+          detailsLink={{ href: `${LEVEL1_OVERVIEW_PATH}/opened?${detailsQuery}`, testId: "opened-details-link" }}
         >
           <NewReturningBarChart title="Who opened the app" period={period} buckets={openedBuckets} />
-          <NewReturningDataTable period={period} buckets={openedBuckets} />
         </MetricCard>
         <MetricCard
           title="Who saw us"
           testId="metric-who-saw-us"
-          notes={hasWebsiteCoverage ? [
-            WEBSITE_ENGAGEMENT,
-            WEBSITE_UNITS,
-            "Blank periods have no coverage. Faded marks show partial coverage or a period still in progress.",
-          ] : []}
+          description={hasWebsiteCoverage ? "Visitors who explored the site, actively read a page, or clicked a curated link." : undefined}
+          notes={[WEBSITE_ENGAGEMENT, WEBSITE_UNITS, WEBSITE_COVERAGE]}
+          detailsLink={{ href: `${LEVEL1_OVERVIEW_PATH}/website?${detailsQuery}`, testId: "website-details-link" }}
         >
           {hasWebsiteCoverage ? (
-            <>
-              <WebsiteEngagementChart period={period} buckets={websiteBuckets} />
-              <WebsiteBucketsTable period={period} buckets={websiteBuckets} />
-            </>
+            <WebsiteEngagementChart period={period} buckets={websiteBuckets} />
           ) : websiteStatus === "failed" ? (
             <p role="alert">The website report failed to load. Refresh to retry.</p>
           ) : <WebsiteEmptyState status={websiteStatus} />}
-          <a href={`${LEVEL1_OVERVIEW_PATH}/website?${detailsQuery}`} data-testid="website-details-link">Details</a>
         </MetricCard>
       </div>
     </>

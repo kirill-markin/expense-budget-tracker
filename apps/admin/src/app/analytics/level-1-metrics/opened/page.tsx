@@ -7,7 +7,7 @@ import {
   type Level1SearchParams,
 } from "@/server/reports/level1Filters";
 import { loadWhoOpenedBuckets } from "@/server/reports/newReturning";
-import { MetricCard, NewReturningDataTable } from "@/ui/MetricCard";
+import { MetricCard, MetricHeading, NewReturningDataTable } from "@/ui/MetricCard";
 import { NewReturningBarChart } from "@/ui/NewReturningBarChart";
 
 import { ActivityDetailsHeader } from "../ActivityDetailsHeader";
@@ -55,20 +55,20 @@ export default async function OpenedDetailsPage(
       </MetricCard>
 
       <section className={styles.breakdown} aria-labelledby="opened-breakdown-title" data-testid="opened-surface-breakdown">
-        <h2 id="opened-breakdown-title" className={styles.title}>By surface</h2>
-        <p className={styles.summary}>
-          Live recording counts signed-in use on Web and authenticated requests on API and MCP.
-          Historical API and MCP counts use activity dates and creation dates for API keys and OAuth connections,
-          so even unused credentials can count as opens.
-          The charts share a scale for unique people per {period}.
-        </p>
-        <p className={styles.summary}>
-          A person can count in several surface charts and counts once in the headline chart for the same {period}.
-          New and returning are based on their first open on any surface.
-        </p>
+        <MetricHeading
+          id="opened-breakdown-title"
+          title="By surface"
+          notes={[
+            "Live recording counts signed-in use on Web and authenticated requests on API and MCP.",
+            "Historical API and MCP counts use activity dates and creation dates for API keys and OAuth connections, so even unused credentials can count as opens.",
+            `A person can count in several surface charts and counts once in the headline chart for the same ${period}.`,
+            "New and returning are based on their first open on any surface.",
+          ]}
+        />
+        <p className={styles.summary}>The charts share a scale for unique people per {period}.</p>
         <div className={styles.surfaceGrid}>
           {breakdown.map(({ surface, buckets: surfaceBuckets }) => (
-            <MetricCard key={surface} title={SURFACE_LABELS[surface]} testId={`opened-surface-${surface}`} notes={[]}>
+            <MetricCard key={surface} title={SURFACE_LABELS[surface]} testId={`opened-surface-${surface}`}>
               <NewReturningBarChart
                 title={SURFACE_LABELS[surface]}
                 period={period}
