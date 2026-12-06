@@ -6,10 +6,12 @@ import { formatBucketLabel, formatCount, formatSelectedDays } from "@/ui/bucketF
 import { MetricEmptyState } from "@/ui/MetricCard";
 import tableStyles from "@/ui/MetricCard.module.css";
 
+import { WebsiteBarPlot, type ChartBucket } from "./websiteBarPlot";
 import styles from "./websiteMetrics.module.css";
 
 export const WEBSITE_UNITS = "Each bar counts a recognized browser once and a cookieless visitor once per UTC day. Any engaged day makes a recognized browser engaged for that bar.";
 export const WEBSITE_ENGAGEMENT = "Engaged means viewing two different pages, actively reading a page, or clicking a curated link on the same UTC day.";
+export const WEBSITE_COVERAGE = "Blank periods have no coverage. A mark at zero shows zero visitors in that cohort during covered time. Faded marks show partial coverage or a period still in progress.";
 
 export const WebsiteEmptyState = (props: Readonly<{ status: WebsiteReportStatus }>): ReactElement => {
   switch (props.status) {
@@ -61,64 +63,42 @@ export const WebsiteBucketsTable = (props: Readonly<{
   </details>
 );
 
-const PLOT_HEIGHT = 160;
-
-export const WebsiteEngagementChart = (props: Readonly<{
+type ChartProps = Readonly<{
   buckets: ReadonlyArray<WebsiteBucket>;
   period: ReportPeriod;
-}>): ReactElement => {
-  const { buckets, period } = props;
-  const peak = Math.max(0, ...buckets.map((bucket): number => (bucket.engaged ?? 0) + (bucket.notEngaged ?? 0)));
-  const tickStep = Math.max(1, Math.ceil(peak / 4));
-  const tickCount = Math.max(1, Math.ceil(peak / tickStep));
-  const scale = PLOT_HEIGHT / (tickCount * tickStep);
-  const ticks = Array.from({ length: tickCount + 1 }, (_, index): number => (tickCount - index) * tickStep);
-  const first = buckets[0];
-  const last = buckets.at(-1);
+}>;
+
+const COHORTS = {
+  engaged: { label: "Engaged", testId: "web-engaged-chart", colorClass: styles.engaged },
+  notEngaged: { label: "Not engaged", testId: "web-not-engaged-chart", colorClass: styles.notEngaged },
+} as const;
+
+const WebsiteCohortChart = (props: ChartProps & Readonly<{ cohort: keyof typeof COHORTS }>): ReactElement => {
+  const { buckets, period, cohort } = props;
+  const { label, testId, colorClass } = COHORTS[cohort];
+  const plotKey = `${period}:${buckets[0]?.selectedFrom}:${buckets.at(-1)?.selectedTo}`;
+  const chartBuckets = buckets.map((bucket): ChartBucket => ({
+    start: bucket.bucketStart,
+    label: formatBucketLabel(period, bucket.bucketStart),
+    selectedDays: formatSelectedDays(bucket),
+    count: bucket[cohort],
+    coverage: coverageLabel(bucket),
+    faded: bucket.coverage === "partial" || bucket.inProgress,
+  }));
 
   return (
-    <figure className={styles.chart} data-testid="web-engaged-chart">
+    <figure className={`${styles.chart} ${colorClass}`} data-testid={testId}>
       <figcaption className={styles.chartCaption}>
-        <strong>Web engaged</strong>
-        <span><i className={styles.engagedSwatch} />Engaged</span>
-        <span><i className={styles.notEngagedSwatch} />Not engaged</span>
+        <span className={styles.swatch} aria-hidden="true" />
+        {label}
       </figcaption>
-      <div className={styles.plot}>
-        <div className={styles.axis} aria-hidden="true">{ticks.map((tick) => <span key={tick}>{formatCount(tick)}</span>)}</div>
-        <svg viewBox={`0 0 ${buckets.length} ${PLOT_HEIGHT}`} preserveAspectRatio="none" aria-hidden="true">
-          {ticks.map((tick) => (
-            <line key={tick} x1="0" x2={buckets.length} y1={PLOT_HEIGHT - tick * scale} y2={PLOT_HEIGHT - tick * scale}
-              stroke="var(--grid-line)" vectorEffect="non-scaling-stroke" />
-          ))}
-          {buckets.map((bucket, index) => {
-            if (bucket.engaged === null || bucket.notEngaged === null) return null;
-            const engagedHeight = bucket.engaged * scale;
-            const notEngagedHeight = bucket.notEngaged * scale;
-            const totalHeight = engagedHeight + notEngagedHeight;
-            return (
-              <g key={bucket.bucketStart} opacity={bucket.coverage === "partial" || bucket.inProgress ? 0.5 : 1}>
-                {totalHeight === 0 ? (
-                  <rect x={index + 0.12} y={PLOT_HEIGHT - 2} width="0.76" height="2" fill="var(--muted)" />
-                ) : (
-                  <>
-                    <rect x={index + 0.12} y={PLOT_HEIGHT - engagedHeight} width="0.76" height={engagedHeight}
-                      fill="var(--chart-new)" />
-                    <rect x={index + 0.12} y={PLOT_HEIGHT - totalHeight} width="0.76" height={notEngagedHeight}
-                      fill="var(--chart-returning)" />
-                  </>
-                )}
-              </g>
-            );
-          })}
-        </svg>
-        {first !== undefined && (
-          <div className={styles.dates} aria-hidden="true">
-            <span>{formatBucketLabel(period, first.bucketStart)}</span>
-            {last !== undefined && last !== first && <span>{formatBucketLabel(period, last.bucketStart)}</span>}
-          </div>
-        )}
-        {peak === 0 && <span className={styles.zero}>0 eligible visitors</span>}
-      </div>
+      <WebsiteBarPlot key={plotKey} buckets={chartBuckets} period={period} label={label} />
     </figure>
   );
 };
+
+export const WebsiteEngagementChart = (props: ChartProps): ReactElement =>
+  <WebsiteCohortChart {...props} cohort="engaged" />;
+
+export const WebsiteNotEngagedChart = (props: ChartProps): ReactElement =>
+  <WebsiteCohortChart {...props} cohort="notEngaged" />;
