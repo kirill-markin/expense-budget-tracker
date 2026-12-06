@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { ReactElement } from "react";
 
+import { SURFACE_LABELS, SURFACES_SET_PARAM } from "@/server/reports/level1Filters";
 import type { DateRange, ReportPeriod } from "@/server/reports/period";
 import { ACTIVITY_SURFACES, type ActivitySurface } from "@/server/reports/usersList";
 
@@ -20,11 +21,6 @@ const PERIOD_OPTIONS: ReadonlyArray<Readonly<{ value: ReportPeriod; label: strin
   { value: "week", label: "Weeks" },
   { value: "month", label: "Months" },
 ];
-
-/** Sent with every submit; unchecked boxes send nothing, so it tells an empty selection from a bare URL. */
-export const SURFACES_SET_PARAM = "surfaces_set";
-
-const SURFACE_LABELS: Readonly<Record<ActivitySurface, string>> = { web: "Web", api: "API", mcp: "MCP" };
 
 /** A plain GET form: every filter lives in the URL, so it survives reload and needs no client state. */
 export const FilterBar = (props: Props): ReactElement => {

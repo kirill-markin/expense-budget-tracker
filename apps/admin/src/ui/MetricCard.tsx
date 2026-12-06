@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { ReactElement, ReactNode } from "react";
 
 import type { NewReturningBucket } from "@/server/reports/newReturning";
@@ -9,21 +10,53 @@ import styles from "./MetricCard.module.css";
 type MetricCardProps = Readonly<{
   title: string;
   testId: string;
-  notes: ReadonlyArray<string>;
+  notes?: ReadonlyArray<string>;
+  description?: string;
+  detailsLink?: Readonly<{ href: string; testId: string }>;
   children: ReactNode;
 }>;
 
+export const MetricHeading = (
+  props: Readonly<{ id: string; title: string; notes?: ReadonlyArray<string> }>,
+): ReactElement => {
+  const { id, title, notes } = props;
+  return (
+    <div className={styles.heading}>
+      <h2 id={id} className={styles.title}>{title}</h2>
+      {notes !== undefined && notes.length > 0 && (
+        <details>
+          <summary className={styles.methodologyToggle} aria-label={`${title} methodology`}>
+            <span aria-hidden="true">i</span>
+          </summary>
+          <ul className={styles.notes}>
+            {notes.map((note: string) => <li key={note}>{note}</li>)}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+};
+
 export const MetricCard = (props: MetricCardProps): ReactElement => {
-  const { title, testId, notes, children } = props;
+  const { title, testId, notes, description, detailsLink, children } = props;
   const headingId = `${testId}-title`;
   return (
     <section className={styles.card} aria-labelledby={headingId} data-testid={testId}>
-      <h2 id={headingId} className={styles.title}>{title}</h2>
-      {notes.length > 0 && (
-        <ul className={styles.notes}>
-          {notes.map((note: string) => <li key={note}>{note}</li>)}
-        </ul>
-      )}
+      <header className={styles.header}>
+        <MetricHeading id={headingId} title={title} notes={notes} />
+        {detailsLink !== undefined && (
+          <Link
+            href={detailsLink.href}
+            prefetch={false}
+            className={styles.detailsLink}
+            data-testid={detailsLink.testId}
+            aria-label={`Details for ${title}`}
+          >
+            Details
+          </Link>
+        )}
+      </header>
+      {description !== undefined && <p className={styles.description}>{description}</p>}
       {children}
     </section>
   );

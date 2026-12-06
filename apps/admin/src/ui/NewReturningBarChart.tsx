@@ -13,6 +13,7 @@ type Props = Readonly<{
   title: string;
   period: ReportPeriod;
   buckets: ReadonlyArray<NewReturningBucket>;
+  scalePeak?: number;
 }>;
 
 type Tooltip = Readonly<{
@@ -34,7 +35,6 @@ const CHAR_WIDTH = FONT_SIZE * 0.6;
 const AXIS_GAP = 8;
 const LABEL_GAP = 12;
 const Y_TICK_COUNT = 4;
-const SEGMENT_GAP = 1;
 
 const X_LABEL_LENGTH: Readonly<Record<ReportPeriod, number>> = { day: 10, week: 10, month: 7 };
 
@@ -64,12 +64,12 @@ const useContainerWidth = (): Readonly<{ width: number; containerRef: RefCallbac
 };
 
 export const NewReturningBarChart = (props: Props): ReactElement => {
-  const { title, period, buckets } = props;
+  const { title, period, buckets, scalePeak } = props;
   const { width, containerRef } = useContainerWidth();
   const [tooltip, setTooltip] = useState<Tooltip | null>(null);
 
   const peak = max(buckets, (bucket: NewReturningBucket): number => bucket.newCount + bucket.returningCount) ?? 0;
-  const y = scaleLinear().domain([0, Math.max(1, peak)]).nice().range([HEIGHT - MARGIN_BOTTOM, MARGIN_TOP]);
+  const y = scaleLinear().domain([0, Math.max(1, peak, scalePeak ?? 0)]).nice().range([HEIGHT - MARGIN_BOTTOM, MARGIN_TOP]);
   const yTicks = y.ticks(Y_TICK_COUNT).filter(Number.isInteger);
   const yLabelChars = Math.max(...yTicks.map((tick: number): number => formatCount(tick).length));
   const marginLeft = Math.ceil(yLabelChars * CHAR_WIDTH) + AXIS_GAP * 2;
@@ -165,7 +165,6 @@ export const NewReturningBarChart = (props: Props): ReactElement => {
             const barX = x(bucket.bucketStart);
             if (barX === undefined) throw new Error(`${title} chart has no band for ${bucket.bucketStart}`);
             const returningTop = y(bucket.returningCount);
-            const gap = bucket.returningCount > 0 && bucket.newCount > 0 ? SEGMENT_GAP : 0;
             const newTop = y(bucket.returningCount + bucket.newCount);
             const fadeClass = bucket.inProgress ? styles.inProgress : undefined;
             return (
@@ -183,7 +182,7 @@ export const NewReturningBarChart = (props: Props): ReactElement => {
                   x={barX}
                   y={newTop}
                   width={x.bandwidth()}
-                  height={Math.max(0, returningTop - newTop - gap)}
+                  height={returningTop - newTop}
                   fill="var(--chart-new)"
                 />
                 {showLabel(index) && (
