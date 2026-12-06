@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import pg from "pg";
 
-import { loadWhoOpenedBuckets, loadWhoTrackedBuckets, type NewReturningBucket } from "./newReturning";
+import { loadOpenedDetailsReport, loadWhoOpenedBuckets, loadWhoTrackedBuckets, type NewReturningBucket } from "./newReturning";
 import { defaultDateRange, parseDateRange } from "./period";
 
 const migrationDatabaseUrl = process.env.MIGRATION_DATABASE_URL ?? "";
@@ -77,9 +77,10 @@ test(
         // Alice first opens on Tuesday 2003-03-04 and returns on Thursday of the same week.
         [alice, "2003-03-04", "web"],
         [alice, "2003-03-06", "web"],
-        // Bob first opens over MCP in February, then on the web in March.
+        // Bob first opens over MCP in February, then on Web and API in March.
         [bob, "2003-02-10", "mcp"],
         [bob, "2003-03-05", "web"],
+        [bob, "2003-03-05", "api"],
         // Excluded people are active on every day that counts.
         ...[admin, excluded, "local"].flatMap((userId: string): ReadonlyArray<readonly [string, string, string]> => [
           [userId, "2003-02-10", "mcp"],
@@ -142,8 +143,28 @@ test(
       ]);
       assert.deepEqual(summarize(await loadWhoOpenedBuckets(range("2003-02-10", "2003-03-09"), "month", ["api"])), [
         ["2003-02-01", "2003-02-10", "2003-02-28", 0, 0],
-        ["2003-03-01", "2003-03-01", "2003-03-09", 0, 0],
+        ["2003-03-01", "2003-03-01", "2003-03-09", 0, 1],
       ]);
+
+      const detailsRange = range("2003-03-04", "2003-03-11");
+      const details = await loadOpenedDetailsReport(detailsRange, "week", allSurfaces);
+      const emptyWeek: ExpectedBucket = ["2003-03-10", "2003-03-10", "2003-03-11", 0, 0];
+      // Bob counts once in the headline and as returning on both Web and API.
+      assert.deepEqual(summarize(details.buckets), [
+        ["2003-03-03", "2003-03-04", "2003-03-09", 1, 1],
+        emptyWeek,
+      ]);
+      assert.deepEqual(details.breakdown.map(({ surface, buckets }) => ({ surface, buckets: summarize(buckets) })), [
+        { surface: "web", buckets: summarize(details.buckets) },
+        { surface: "api", buckets: [["2003-03-03", "2003-03-04", "2003-03-09", 0, 1], emptyWeek] },
+        { surface: "mcp", buckets: [["2003-03-03", "2003-03-04", "2003-03-09", 0, 0], emptyWeek] },
+      ]);
+      const api = details.breakdown.find(({ surface }) => surface === "api");
+      assert.ok(api);
+      assert.deepEqual(await loadOpenedDetailsReport(detailsRange, "week", ["api"]), {
+        buckets: api.buckets,
+        breakdown: [api],
+      });
 
       // Tracking has its own first day: Bob opened in February but first tracked in March.
       assert.deepEqual(summarize(await loadWhoTrackedBuckets(range("2003-03-03", "2003-03-09"), "week")), [
