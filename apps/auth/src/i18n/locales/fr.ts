@@ -30,13 +30,13 @@ export const feedback = {
 } satisfies ReturnType<typeof getLoginFeedback>;
 
 export const consent = {
-  title: "Connecter une application | Expense Budget Tracker",
-  heading: "Connecter {clientName} à Expense Budget Tracker ?",
+  title: "Connecter une application | Nentaf",
+  heading: "Connecter {clientName} à Nentaf ?",
   warningLabel: "Avant de continuer :",
-  warning: "Le nom affiché, « {clientName} », a été fourni par l’application. Expense Budget Tracker n’a pas vérifié qui gère cette application. Continuez uniquement si vous avez lancé cette connexion et si vous reconnaissez la destination ci-dessous.",
+  warning: "Le nom affiché, « {clientName} », a été fourni par l’application. Nentaf n’a pas vérifié qui gère cette application. Continuez uniquement si vous avez lancé cette connexion et si vous reconnaissez la destination ci-dessous.",
   callbackHeading: "Destination après autorisation",
   destinationNote: "Ce résumé de la destination vous aide à reconnaître la demande de connexion. L’URI de redirection exacte figure dans les détails techniques. La destination ne permet pas de vérifier qui gère l’application.",
-  permissionsHeading: "Autorisations dans Expense Budget Tracker",
+  permissionsHeading: "Autorisations dans Nentaf",
   permissionsIntro: "Cette application demande les autorisations suivantes :",
   readLabel: "Accès en lecture :",
   readDetails: "Consulter toutes les données financières des espaces de travail auxquels vous avez accès.",

@@ -30,13 +30,13 @@ export const feedback = {
 } satisfies ReturnType<typeof getLoginFeedback>;
 
 export const consent = {
-  title: "Kết nối ứng dụng | Expense Budget Tracker",
-  heading: "Kết nối {clientName} với Expense Budget Tracker?",
+  title: "Kết nối ứng dụng | Nentaf",
+  heading: "Kết nối {clientName} với Nentaf?",
   warningLabel: "Trước khi tiếp tục:",
-  warning: "Ứng dụng này tự cung cấp tên hiển thị {clientName}. Expense Budget Tracker chưa xác minh ai vận hành ứng dụng. Chỉ tiếp tục nếu chính bạn đã yêu cầu kết nối và nhận ra địa chỉ bên dưới.",
+  warning: "Ứng dụng này tự cung cấp tên hiển thị {clientName}. Nentaf chưa xác minh ai vận hành ứng dụng. Chỉ tiếp tục nếu chính bạn đã yêu cầu kết nối và nhận ra địa chỉ bên dưới.",
   callbackHeading: "Sau khi cho phép, bạn sẽ được chuyển về",
   destinationNote: "Địa chỉ tóm tắt này giúp bạn nhận ra kết nối. Xem URI chuyển hướng chính xác trong phần Chi tiết kỹ thuật. Địa chỉ không xác nhận danh tính bên vận hành ứng dụng.",
-  permissionsHeading: "Quyền truy cập trong Expense Budget Tracker",
+  permissionsHeading: "Quyền truy cập trong Nentaf",
   permissionsIntro: "Ứng dụng này yêu cầu các quyền sau:",
   readLabel: "Quyền đọc:",
   readDetails: "Xem toàn bộ dữ liệu tài chính trong các không gian làm việc mà bạn có quyền truy cập.",

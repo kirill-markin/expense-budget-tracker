@@ -30,13 +30,13 @@ export const feedback = {
 } satisfies ReturnType<typeof getLoginFeedback>;
 
 export const consent = {
-  title: "Hubungkan aplikasi | Expense Budget Tracker",
-  heading: "Hubungkan {clientName} ke Expense Budget Tracker?",
+  title: "Hubungkan aplikasi | Nentaf",
+  heading: "Hubungkan {clientName} ke Nentaf?",
   warningLabel: "Sebelum melanjutkan:",
-  warning: "Aplikasi yang meminta koneksi ini memberikan nama {clientName} yang ditampilkan. Expense Budget Tracker belum memverifikasi identitas pengelola aplikasi tersebut. Lanjutkan hanya jika Anda yang memulai koneksi ini dan mengenali tujuan di bawah.",
+  warning: "Aplikasi yang meminta koneksi ini memberikan nama {clientName} yang ditampilkan. Nentaf belum memverifikasi identitas pengelola aplikasi tersebut. Lanjutkan hanya jika Anda yang memulai koneksi ini dan mengenali tujuan di bawah.",
   callbackHeading: "Setelah memberi izin, Anda akan diarahkan kembali ke",
   destinationNote: "Ringkasan tujuan ini membantu Anda mengenali koneksi. Lihat URI pengalihan yang persis di bagian Detail teknis. Tujuan ini tidak membuktikan identitas pengelola aplikasi.",
-  permissionsHeading: "Akses di Expense Budget Tracker",
+  permissionsHeading: "Akses di Nentaf",
   permissionsIntro: "Aplikasi ini meminta akses berikut:",
   readLabel: "Akses baca:",
   readDetails: "Melihat semua data keuangan di ruang kerja yang dapat Anda akses.",
