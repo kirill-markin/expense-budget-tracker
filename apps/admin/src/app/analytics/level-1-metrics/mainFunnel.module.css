@@ -1,0 +1,87 @@
+.funnel {
+  margin-block-end: 16px;
+}
+
+.coverage,
+.summary {
+  margin-block: 0;
+  font-size: 0.9em;
+}
+
+.coverage {
+  color: var(--warning);
+}
+
+.summary,
+.rule,
+.stats dt {
+  color: var(--muted);
+}
+
+.stages {
+  margin-block: 0;
+  padding-inline-start: 1.75rem;
+  padding-inline-end: 0;
+}
+
+.stages li {
+  padding-block: 10px;
+  border-block-start: 1px solid var(--soft-border);
+}
+
+.stages li::marker {
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.stage {
+  display: grid;
+  gap: 8px 20px;
+}
+
+.stageTitle {
+  margin-block: 0;
+  font-size: 1em;
+}
+
+.rule {
+  margin-block: 2px 0;
+  font-size: 0.85em;
+}
+
+.track {
+  block-size: 10px;
+  background: var(--subtle-bg);
+}
+
+.bar {
+  block-size: 100%;
+  background: var(--chart-new);
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-block: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats dt {
+  font-size: 0.8em;
+}
+
+.stats dd {
+  margin-inline-start: 0;
+}
+
+@media (min-width: 800px) {
+  .stage {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(15rem, 0.65fr);
+    align-items: center;
+  }
+
+  .stats {
+    text-align: end;
+  }
+}
