@@ -76,7 +76,7 @@ DECLARE
 BEGIN
   IF v_user IS NOT NULL THEN
     INSERT INTO analytics.user_activity_events (user_id, event_name, occurred_at)
-    VALUES (v_user, TG_ARGV[0], clock_timestamp());
+    VALUES (v_user, TG_ARGV[0], statement_timestamp());
   END IF;
   RETURN NULL;
 END;

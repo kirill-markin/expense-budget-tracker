@@ -101,6 +101,10 @@ if [ "$TRACKING_EXISTS" != "1" ]; then
           ")
           if [ "$HAS_FILTERED_MODE_COLUMN" != "1" ]; then continue; fi
           ;;
+        0098_timestamped_user_activity.sql)
+          HAS_ACTIVITY_COVERAGE=$(run_psql -tAc "SELECT to_regclass('analytics.user_activity_coverage') IS NOT NULL")
+          if [[ "$HAS_ACTIVITY_COVERAGE" != "t" ]]; then continue; fi
+          ;;
       esac
       echo "INSERT INTO schema_migrations (filename) VALUES (:'fname') ON CONFLICT DO NOTHING" \
         | run_psql -v "fname=$BASENAME"
