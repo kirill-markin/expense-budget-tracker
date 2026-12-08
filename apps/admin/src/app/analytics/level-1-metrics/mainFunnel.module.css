@@ -13,75 +13,118 @@
 }
 
 .summary,
-.rule,
-.stats dt {
+.axisTitle,
+.tickLabel,
+.stats {
   color: var(--muted);
+}
+
+.chart {
+  overflow-x: auto;
+}
+
+.plot {
+  --plot-height: clamp(10rem, 19vw, 18rem);
+  display: grid;
+  grid-template-columns: max-content minmax(min-content, 1fr);
+  grid-template-rows: var(--plot-height) auto;
+  min-inline-size: min-content;
+  padding-block-start: max(4.25rem, calc(3lh + 6px));
+}
+
+.empty {
+  --plot-height: 7rem;
+  padding-block-start: 1.5rem;
+}
+
+.axisTitle,
+.tickLabel {
+  grid-area: 1 / 1;
+  padding-inline-end: 8px;
+  font-size: 0.75em;
+  text-align: end;
+}
+
+.axisTitle {
+  align-self: start;
+  transform: translateY(calc(-100% - 8px));
+}
+
+.tickLabel,
+.gridLine {
+  position: relative;
+  align-self: end;
+}
+
+.tickLabel {
+  transform: translateY(50%);
+}
+
+.gridLine {
+  grid-area: 1 / 2;
+  border-block-end: 1px solid var(--grid-line);
+}
+
+.baseline {
+  border-color: var(--grid-line-strong);
 }
 
 .stages {
+  position: relative;
+  grid-area: 1 / 2 / span 2;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(10rem, 1fr));
+  gap: 8px;
   margin-block: 0;
-  padding-inline-start: 1.75rem;
-  padding-inline-end: 0;
-}
-
-.stages li {
-  padding-block: 10px;
-  border-block-start: 1px solid var(--soft-border);
-}
-
-.stages li::marker {
-  color: var(--muted);
-  font-weight: 700;
+  padding-inline: 0;
+  list-style: none;
 }
 
 .stage {
   display: grid;
-  gap: 8px 20px;
+  grid-template-rows: var(--plot-height) auto;
+  text-align: center;
 }
 
 .stageTitle {
-  margin-block: 0;
-  font-size: 1em;
+  grid-row: 2;
+  margin-block: 8px 0;
+  font-size: 0.9em;
 }
 
-.rule {
-  margin-block: 2px 0;
-  font-size: 0.85em;
-}
-
-.track {
-  block-size: 10px;
-  background: var(--subtle-bg);
-}
-
-.bar {
-  block-size: 100%;
-  background: var(--chart-new);
+.column {
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
 }
 
 .stats {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  margin-block: 0;
-  font-variant-numeric: tabular-nums;
-}
-
-.stats dt {
+  flex: none;
   font-size: 0.8em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
 }
 
-.stats dd {
-  margin-inline-start: 0;
+.count {
+  color: var(--text);
+  font-size: 1.5em;
 }
 
-@media (min-width: 800px) {
-  .stage {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(15rem, 0.65fr);
-    align-items: center;
-  }
+.countUnit {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 
-  .stats {
-    text-align: end;
-  }
+.bar {
+  flex: none;
+  inline-size: 72%;
+  background: var(--chart-new);
 }
