@@ -114,7 +114,8 @@ const WRITE_FINAL_VERIFICATION_GUIDE = `### Final verification
 The final stage of any import is checksum verification. After the last write batch, read fresh data to verify how many rows were added and what balance each affected account now has:
 SELECT SUM(amount) AS balance FROM ledger_entries WHERE account_id = 'TARGET_ACCOUNT'
 For linked transfers, also verify that the two matching legs share the intended event_id. For reclassified entries, verify the saved kind and category.
-If a resulting balance is negative, or this looks like the first import for that account, it is worth clarifying the real current balance with the user. When imported history does not line up with the user's real balance, you may suggest a backdated adjustment entry so the account balance matches reality.
+An account appears with its first recorded transaction. Its balance is the sum of its recorded transactions, with no separate opening balance setting.
+Use statement balances only to reconcile the recorded balance. If incomplete history explains a difference, tell the user what the recorded balance covers and offer to import the missing transactions. If the user explicitly requests a balance adjustment, explain how the proposed entry would affect the budget before asking for approval.
 If the checksum does not match after fresh reads, compare day totals to localize the difference, show the exact affected entries with human-readable details, and fix only the inconsistent rows with targeted changes. Ask the user before broad, ambiguous, or destructive deletion.
 
 When it helps the user understand the result of a write that covers only part of a broader task, briefly say what changed and what you can verify still remains. For example, after recategorizing entries in one account, mention entries in other accounts if you verified they are still uncategorized.`;
