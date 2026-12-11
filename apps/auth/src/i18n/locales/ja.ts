@@ -30,13 +30,13 @@ export const feedback = {
 } satisfies ReturnType<typeof getLoginFeedback>;
 
 export const consent = {
-  title: "アプリの接続 | Expense Budget Tracker",
-  heading: "「{clientName}」を Expense Budget Tracker に接続しますか？",
+  title: "アプリの接続 | Nentaf",
+  heading: "「{clientName}」を Nentaf に接続しますか？",
   warningLabel: "続行する前にご確認ください。",
-  warning: "表示名「{clientName}」はアプリ自身が指定したものです。Expense Budget Tracker はこのアプリの運営者を確認していません。ご自身でこの接続を開始し、下の戻り先に心当たりがある場合のみ続行してください。",
+  warning: "表示名「{clientName}」はアプリ自身が指定したものです。Nentaf はこのアプリの運営者を確認していません。ご自身でこの接続を開始し、下の戻り先に心当たりがある場合のみ続行してください。",
   callbackHeading: "許可後の戻り先",
   destinationNote: "ここに表示するのは戻り先の概要です。正確なリダイレクト URI は「技術情報」で確認できます。戻り先は接続を見分ける目安であり、アプリの運営者を確認するものではありません。",
-  permissionsHeading: "Expense Budget Tracker へのアクセス権限",
+  permissionsHeading: "Nentaf へのアクセス権限",
   permissionsIntro: "このアプリは次のアクセス権限を求めています。",
   readLabel: "読み取り権限：",
   readDetails: "あなたがアクセスできるワークスペースの財務データをすべて閲覧できます。",

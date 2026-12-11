@@ -403,11 +403,11 @@ test("consent is no-store, anti-clickjacking, and same-origin protected", async 
   );
   const consentHtml = await consentPage.text();
   assert.match(consentHtml, /<html lang="en" dir="ltr">/u);
-  assert.match(consentHtml, /<h1>Connect <bdi dir="auto">Desktop &lt;MCP&gt;<\/bdi> to Expense Budget Tracker\?<\/h1>/u);
+  assert.match(consentHtml, /<h1>Connect <bdi dir="auto">Desktop &lt;MCP&gt;<\/bdi> to Nentaf\?<\/h1>/u);
   assert.match(consentHtml, /Desktop &lt;MCP&gt;/u);
   assert.equal(consentHtml.includes("Desktop <MCP>"), false);
   assert.match(consentHtml, /connecting app supplied the displayed name/u);
-  assert.match(consentHtml, /Expense Budget Tracker has not verified who operates it/u);
+  assert.match(consentHtml, /Nentaf has not verified who operates it/u);
   assert.match(consentHtml, /Continue only if you started this connection and recognize the destination below/u);
   assert.match(consentHtml, /After approval, you&#39;ll return to/u);
   assert.match(consentHtml, /<p class="callback">https:\/\/client\.example<\/p>/u);
@@ -447,7 +447,7 @@ test("consent is no-store, anti-clickjacking, and same-origin protected", async 
 test("consent isolates a bidi client name from trusted text", async (): Promise<void> => {
   const hostileClient: OAuthClient = {
     clientId: "ebt_cl_hostile-name",
-    clientName: "Reports <app>\u202EExpense Budget Tracker",
+    clientName: "Reports <app>\u202ENentaf",
     redirectUris: ["https://reports.example/callback"],
   };
   const app = createOAuthApp(createDependencies({
@@ -458,11 +458,11 @@ test("consent isolates a bidi client name from trusted text", async (): Promise<
 
   assert.equal(response.status, 200);
   const html = await response.text();
-  const escapedClientName = "Reports &lt;app&gt;\u202EExpense Budget Tracker";
+  const escapedClientName = "Reports &lt;app&gt;\u202ENentaf";
   const isolatedClientName = `<bdi dir="auto">${escapedClientName}</bdi>`;
   assert.equal(html.split(isolatedClientName).length - 1, 2);
-  assert.equal(html.includes(`<h1>Connect ${isolatedClientName} to Expense Budget Tracker?</h1>`), true);
-  assert.equal(html.includes(`displayed name <strong>${isolatedClientName}</strong>. Expense Budget Tracker has not verified who operates it.`), true);
+  assert.equal(html.includes(`<h1>Connect ${isolatedClientName} to Nentaf?</h1>`), true);
+  assert.equal(html.includes(`displayed name <strong>${isolatedClientName}</strong>. Nentaf has not verified who operates it.`), true);
 });
 
 test("consent uses the saved sign-in or app locale for the destination summary and write grant", async (): Promise<void> => {
