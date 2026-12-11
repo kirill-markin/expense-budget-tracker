@@ -789,7 +789,7 @@ test("get_schema rejects a workspaceId outside the caller's workspaces before re
   assert.deepEqual(payload.error?.details, { workspaceId: "workspace-9" });
 });
 
-test("get_guide returns the shared guide for every catalog topic", async (): Promise<void> => {
+test("get_guide returns the shared guide and adds Balances guidance only to query recipes", async (): Promise<void> => {
   for (const topic of AGENT_GUIDE_TOPICS) {
     const result = await executeChatToolCallWithDependencies(
       "get_guide",
@@ -806,11 +806,15 @@ test("get_guide returns the shared guide for every catalog topic", async (): Pro
     );
 
     assert.equal(result.succeeded, true);
-    assert.deepEqual(parseToolPayload(result.output), {
-      ok: true,
-      data: { topic, guide: AGENT_GUIDE_BY_TOPIC[topic] },
-      instructions: GET_GUIDE_TOOL.successInstructions,
-    });
+    const payload = parseToolPayload(result.output);
+    assert.equal(payload.ok, true);
+    assert.deepEqual(payload.data, { topic, guide: AGENT_GUIDE_BY_TOPIC[topic] });
+    if (topic === "query_recipes") {
+      assert.match(payload.instructions ?? "", /By currency table sums positive account balances/u);
+      assert.ok(payload.instructions?.startsWith(GET_GUIDE_TOOL.successInstructions));
+    } else {
+      assert.equal(payload.instructions, GET_GUIDE_TOOL.successInstructions);
+    }
   }
 });
 
