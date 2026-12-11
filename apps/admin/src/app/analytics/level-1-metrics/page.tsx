@@ -1,4 +1,4 @@
-import type { ReactElement } from "react";
+import { Suspense, type ReactElement } from "react";
 
 import { log, reportAdminError } from "@/server/logger";
 import {
@@ -16,6 +16,7 @@ import { NewReturningBarChart } from "@/ui/NewReturningBarChart";
 import { openedActivityNotes, trackedActivityNotes } from "./activityNotes";
 import { FilterErrorMessage } from "./FilterErrorMessage";
 import styles from "./level1.module.css";
+import { MainFunnel, MainFunnelLoading } from "./MainFunnel";
 import {
   WEBSITE_COVERAGE,
   WEBSITE_ENGAGEMENT,
@@ -28,7 +29,8 @@ export default async function Level1MetricsPage(
   props: Readonly<{ searchParams: Promise<Level1SearchParams> }>,
 ): Promise<ReactElement> {
   const searchParams = await props.searchParams;
-  const today = new Date().toISOString().slice(0, 10);
+  const asOf = new Date();
+  const today = asOf.toISOString().slice(0, 10);
   const parsed = parseLevel1Filters(searchParams, today);
 
   if (!parsed.ok) {
@@ -65,9 +67,12 @@ export default async function Level1MetricsPage(
     <>
       <h1 className={styles.title}>Level 1 metrics</h1>
       <p className={styles.summary}>
-        Funnel stages from last to first. {range.from} – {range.to}, UTC.
+        {range.from} – {range.to}, UTC.
       </p>
       <FilterBar range={range} period={period} surfaces={surfaces} today={today} resetHref={LEVEL1_OVERVIEW_PATH} />
+      <Suspense fallback={<MainFunnelLoading />}>
+        <MainFunnel range={range} asOf={asOf} />
+      </Suspense>
       <div className={styles.grid}>
         <MetricCard title="Who paid us" testId="metric-who-paid-us">
           <MetricEmptyState message="There is no paywall yet, so there is nothing to count." />

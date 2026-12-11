@@ -39,7 +39,10 @@ type PrepareOutcome = Readonly<{
   uploads: ReadonlyArray<Upload>;
 }>;
 
-type SourceOverrides = Readonly<{ sha256?: string }>;
+type SourceOverrides = Readonly<{
+  sha256?: string;
+  prepareSource?: typeof prepareSource;
+}>;
 
 /**
  * Prepare one source over a transfer that answers from memory.
@@ -71,7 +74,8 @@ const prepare = async (
       uploads.push({ putUrl, mediaType: mediaType2, content });
     },
   };
-  const response = await prepareSource(
+  const runPrepareSource = overrides.prepareSource ?? prepareSource;
+  const response = await runPrepareSource(
     {
       operation: "prepare",
       source: {
@@ -591,36 +595,49 @@ test("an archive with more entries than one source may produce is refused", asyn
   assert.equal(outcome.uploads.length, 0);
 });
 
-test("an archive entry declaring more than one stored file may hold is refused", async (): Promise<void> => {
-  const outcome = await prepare(
-    "/files/bomb.zip",
-    "application/zip",
-    withDeclaredEntryBytes(zipSync({ "big.csv": encode("x,y\n1,2\n") }), 100 * 1024 * 1024 + 1, null),
-    8,
-    null,
-    {},
-  );
-  const failed = requireFailed(outcome.response);
-  assert.match(failed.error, /expands to 104857601 bytes, past the 104857600 bytes one stored file may hold/u);
-  assert.equal(outcome.uploads.length, 0);
-});
+test("archive size limits refuse valid ZIPs before streaming", async (t): Promise<void> => {
+  const operationUrl = `${import.meta.resolve("./prepareOperation.js")}?zip-limit-test`;
+  // Keep the archives small and use the real fflate central-directory reader.
+  const contract = `export * from ${JSON.stringify(import.meta.resolve("./contract.js"))};
+    export const SANDBOX_FILE_MAX_BYTES = 8;
+    export const SANDBOX_PREPARE_MAX_DERIVATIVE_BYTES = 12;`;
+  const zipReader = `export { unzipSync } from ${JSON.stringify(import.meta.resolve("fflate"))};
+    export function Unzip() { throw new Error("ZIP streaming started before the size refusal"); }`;
+  const hooks = registerHooks({
+    resolve: (specifier, context, next) => {
+      if (context.parentURL === operationUrl && specifier === "./contract.js") {
+        return { url: `data:text/javascript,${encodeURIComponent(contract)}`, shortCircuit: true };
+      }
+      if (context.parentURL === operationUrl && specifier === "fflate") {
+        return { url: `data:text/javascript,${encodeURIComponent(zipReader)}`, shortCircuit: true };
+      }
 
-test("an archive declaring more in total than one archive may expand to is refused", async (): Promise<void> => {
-  const outcome = await prepare(
-    "/files/bomb.zip",
-    "application/zip",
-    withDeclaredEntryBytes(
-      zipSync({ "a.csv": encode("a"), "b.csv": encode("b"), "c.csv": encode("c") }),
-      90 * 1024 * 1024,
-      null,
-    ),
-    8,
-    null,
-    {},
-  );
-  const failed = requireFailed(outcome.response);
-  assert.match(failed.error, /past the 134217728 bytes one archive may expand to/u);
-  assert.equal(outcome.uploads.length, 0);
+      return next(specifier, context);
+    },
+  });
+  try {
+    const operation: typeof import("./prepareOperation.js") = await import(operationUrl);
+    await t.test("one entry exceeds the per-file limit", async () => {
+      const archive = zipSync({ "entry.txt": encode("single entry") });
+      const outcome = await prepare("/files/bundle.zip", "application/zip", archive, 8, null, operation);
+      assert.match(
+        requireFailed(outcome.response).error,
+        /its entry \\"entry\.txt\\" expands to 12 bytes, past the 8 bytes one stored file may hold/u,
+      );
+      assert.equal(outcome.uploads.length, 0);
+    });
+    await t.test("individually allowed entries exceed the archive limit together", async () => {
+      const archive = zipSync({ "a.txt": encode("first"), "b.txt": encode("second!!") });
+      const outcome = await prepare("/files/bundle.zip", "application/zip", archive, 8, null, operation);
+      assert.match(
+        requireFailed(outcome.response).error,
+        /it expands to at least 13 bytes, past the 12 bytes one archive may expand to/u,
+      );
+      assert.equal(outcome.uploads.length, 0);
+    });
+  } finally {
+    hooks.deregister();
+  }
 });
 
 /**
