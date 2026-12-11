@@ -11,7 +11,7 @@
 - A signed-in person who is not an admin gets a 403 page, and the log records their user id, not their email.
 - The app has no public API: its pages read the database on the server.
 - `ADMIN_AUTH_MODE=none` admits every request as a local admin. It is for local development only: the dev script binds 127.0.0.1, and the proxy also refuses a non-loopback `Host`.
-- The app connects as the role `admin_analytics` ([`0091`](../db/migrations/0091_admin_analytics_role.sql)). It can read only `analytics.user_open_days`, `analytics.user_track_days` and the `users` columns `user_id`, `email`, `created_at`, `first_seen_at`, `last_seen_at`: no workspace, ledger or chat data, and no writes.
+- The app connects as the read-only role `admin_analytics` ([`0091`](../db/migrations/0091_admin_analytics_role.sql)). It reads product analytics tables and the `users` columns `user_id`, `email`, `created_at`, `first_seen_at`, and `last_seen_at`. It has no access to workspace data, ledger entries, or chat messages.
 
 ## Data
 
@@ -29,6 +29,10 @@ Migration [`0092`](../db/migrations/0092_analytics_activity_backfill.sql) backfi
 - already pruned history is not recovered.
 
 Who counts: the Level 1 metrics read people through `counted_users` in [`countedUsers.ts`](../apps/admin/src/server/countedUsers.ts), which drops the `local` dev identity, `ADMIN_EMAILS` and `ANALYTICS_EXCLUDED_EMAILS`. Users lists everyone and marks the people who are not counted. On AWS the excluded list is the demo account `demoEmailDostip`, or empty when that is unset. Report queries live in [`apps/admin/src/server/reports/`](../apps/admin/src/server/reports/).
+
+The [new-user funnel](../apps/admin/src/server/reports/mainFunnel.ts) selects first-ever signed-in web opens by UTC date. Earlier open history from any surface rules out repeat entrants. Each person has one 168-hour window from entry, including time after the selected end date, to send an accepted built-in chat message, save a nonzero transaction by any route, return on a later UTC day, and save again. A later-day save can also count as the return. The grouping and surface controls keep their existing chart scopes.
+
+Exact ordering uses the timestamps and coverage boundary from [migration 0098](../db/migrations/0098_timestamped_user_activity.sql). The funnel flags ranges with partial or absent coverage and counts windows still in progress. During deployment the existing cards remain available while the funnel waits for the migration.
 
 ## Rollout
 

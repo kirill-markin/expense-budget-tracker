@@ -8,9 +8,9 @@
     "test": "node --import tsx --test --test-timeout=60000 \"src/**/*.test.ts\""
   },
   "dependencies": {
-    "fflate": "0.8.3",
-    "just-bash": "3.6.1",
-    "mammoth": "^1.13.0",
+    "fflate": "0.8.4",
+    "just-bash": "3.6.2",
+    "mammoth": "^1.13.1",
     "pdf-lib": "1.17.1",
     "pdfjs-dist": "6.5.438",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
