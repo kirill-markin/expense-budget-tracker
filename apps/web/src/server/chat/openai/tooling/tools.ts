@@ -581,6 +581,9 @@ const executeGetSchemaToolCall = async (
   }
 };
 
+const WEB_CHAT_BALANCE_INSTRUCTIONS = `On Balances, the Total + column in the By currency table sums positive account balances. The Total row shows that sum in the workspace reporting currency when conversion is available.
+If the user asks to exclude named accounts from a total, calculate the requested subtotal in chat. Point to the Total + footer as the matching on-screen figure only after verifying that the requested subtotal includes all positive balances and excludes all negative balances. The browser has no setting to exclude individual accounts from the overall balance.`;
+
 const executeGetGuideToolCall = (
   rawArguments: string,
   context: OpenAIToolContext,
@@ -593,10 +596,11 @@ const executeGetGuideToolCall = (
     if (!input.success) {
       throw buildInvalidToolArgumentsError(GET_GUIDE_TOOL.name, input.error.message);
     }
-    return buildDiscoverySuccessResult(
-      { topic: input.data.topic, guide: AGENT_GUIDE_BY_TOPIC[input.data.topic] },
-      GET_GUIDE_TOOL.successInstructions,
-    );
+    const { topic } = input.data;
+    const instructions = topic === "query_recipes"
+      ? `${GET_GUIDE_TOOL.successInstructions}\n\n${WEB_CHAT_BALANCE_INSTRUCTIONS}`
+      : GET_GUIDE_TOOL.successInstructions;
+    return buildDiscoverySuccessResult({ topic, guide: AGENT_GUIDE_BY_TOPIC[topic] }, instructions);
   } catch (error) {
     return buildDiscoveryErrorResult(error, GET_GUIDE_TOOL.name, context, dependencies);
   }
