@@ -47,6 +47,21 @@ export const renderLoginPage = (
       --text: #000000;
       --muted: #898989;
       --accent: #232323;
+      --danger: #c0392b;
+      color-scheme: light dark;
+    }
+
+    /* The web app's dark tokens (apps/web/src/app/styles/tokens.css). */
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #000000;
+        --panel: #000000;
+        --panel-border: #737373;
+        --text: #f2f2f2;
+        --muted: #aaaaaa;
+        --accent: #e0e0e0;
+        --danger: #ff8a80;
+      }
     }
 
     * { box-sizing: border-box; }
@@ -137,7 +152,7 @@ export const renderLoginPage = (
     }
 
     .login-error {
-      color: #c0392b;
+      color: var(--danger);
       font-size: 13px;
       margin-bottom: 12px;
     }

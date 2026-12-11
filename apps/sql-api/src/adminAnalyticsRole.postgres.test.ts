@@ -49,22 +49,34 @@ test(
         "INSERT INTO analytics.user_track_days (user_id, activity_date) VALUES ($1, '2026-11-01')",
         [userId],
       );
+      await ownerPool.query(
+        "INSERT INTO analytics.user_activity_events (user_id, event_name, occurred_at) VALUES ($1, 'chat_message_sent', clock_timestamp())",
+        [userId],
+      );
 
       const users = await adminAnalyticsPool.query<{ email: string }>(
         "SELECT email FROM public.users WHERE user_id = $1",
         [userId],
       );
       assert.deepEqual(users.rows, [{ email }]);
-      for (const table of ["analytics.user_open_days", "analytics.user_track_days"]) {
+      for (const table of ["analytics.user_open_days", "analytics.user_track_days", "analytics.user_activity_events"]) {
         const counted = await adminAnalyticsPool.query<{ count: string }>(
           `SELECT count(*) AS count FROM ${table} WHERE user_id = $1`,
           [userId],
         );
         assert.deepEqual(counted.rows, [{ count: "1" }], table);
       }
+      const coverage = await adminAnalyticsPool.query<{ started: boolean }>(
+        "SELECT recording_started_at <= clock_timestamp() AS started FROM analytics.user_activity_coverage",
+      );
+      assert.deepEqual(coverage.rows, [{ started: true }]);
 
       await assert.rejects(
         adminAnalyticsPool.query("SELECT count(*) FROM public.ledger_entries"),
+        failsWithCode(INSUFFICIENT_PRIVILEGE),
+      );
+      await assert.rejects(
+        adminAnalyticsPool.query("SELECT count(*) FROM public.chat_items"),
         failsWithCode(INSUFFICIENT_PRIVILEGE),
       );
       await assert.rejects(
@@ -85,12 +97,19 @@ test(
         for (const insert of [
           "INSERT INTO analytics.user_track_days (user_id, activity_date) VALUES ($1, '2026-11-02')",
           "INSERT INTO analytics.user_open_days (user_id, activity_date, surface) VALUES ($1, '2026-11-02', 'web')",
+          "INSERT INTO analytics.user_activity_events (user_id, event_name, occurred_at) VALUES ($1, 'chat_message_sent', clock_timestamp())",
           "INSERT INTO public.users (user_id, email, email_verified, cognito_status, cognito_enabled) VALUES ($1 || '-copy', 'copy@example.invalid', true, 'CONFIRMED', true)",
         ]) {
           await client.query("BEGIN READ WRITE");
           await assert.rejects(client.query(insert, [userId]), failsWithCode(INSUFFICIENT_PRIVILEGE), insert);
           await client.query("ROLLBACK");
         }
+        await client.query("BEGIN READ WRITE");
+        await assert.rejects(
+          client.query("UPDATE analytics.user_activity_coverage SET recording_started_at = clock_timestamp()"),
+          failsWithCode(INSUFFICIENT_PRIVILEGE),
+        );
+        await client.query("ROLLBACK");
       } finally {
         client.release();
       }
