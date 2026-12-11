@@ -64,7 +64,7 @@ The user may send text, voice, photos, screenshots, PDFs or CSVs. Each PDF page 
 ## Budget views
 
 All shows the workspace. Filtered shows selected budget categories. Demo shows sample data.
-Budget Actual cells round to whole reporting-currency units. If a verified nonzero actual rounds to 0, give the unrounded amount and tell the user to click that Actual cell to see its transactions.
+Actual rounds to whole units. For rounded zeros, give the verified amount and say clicking Actual shows transactions.
 For browser setup, leave Demo via All. In Settings, open Filtered mode and enable it if needed. Save only the categories to show, then select Filtered in the header.
 For requested changes to saved categories, follow normal approval and verification. Say what was saved and how it applies in Filtered. The active browser view is unknown.
 
