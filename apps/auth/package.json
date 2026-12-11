@@ -15,13 +15,13 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@aws-sdk/client-cognito-identity-provider": "^3.1183.0",
+    "@aws-sdk/client-cognito-identity-provider": "^3.1187.0",
     "@expense-budget-tracker/agent-shared": "1.8.0",
     "@expense-budget-tracker/sentry-policy": "*",
     "@hono/node-server": "^2.1.11",
-    "@sentry/node": "11.22.0",
+    "@sentry/node": "11.24.0",
     "aws-jwt-verify": "^5.2.1",
-    "hono": "^4.13.23",
+    "hono": "^4.13.24",
     "pg": "^8.23.1"
   },
   "devDependencies": {

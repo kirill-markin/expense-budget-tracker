@@ -30,13 +30,13 @@ export const feedback = {
 } satisfies ReturnType<typeof getLoginFeedback>;
 
 export const consent = {
-  title: "App verbinden | Expense Budget Tracker",
-  heading: "{clientName} mit Expense Budget Tracker verbinden?",
+  title: "App verbinden | Nentaf",
+  heading: "{clientName} mit Nentaf verbinden?",
   warningLabel: "Bevor du fortfährst:",
-  warning: "Die App hat den Namen {clientName} selbst angegeben. Expense Budget Tracker hat nicht geprüft, wer die App betreibt. Fahre nur fort, wenn du die Verbindung selbst gestartet hast und das unten angegebene Ziel wiedererkennst.",
+  warning: "Die App hat den Namen {clientName} selbst angegeben. Nentaf hat nicht geprüft, wer die App betreibt. Fahre nur fort, wenn du die Verbindung selbst gestartet hast und das unten angegebene Ziel wiedererkennst.",
   callbackHeading: "Nach deiner Zustimmung wirst du hierhin zurückgeleitet:",
   destinationNote: "Die Zusammenfassung des Weiterleitungsziels hilft dir, die Verbindung wiederzuerkennen. Die vollständige Weiterleitungs-URI findest du unter „Technische Details“. Das Ziel ist kein Nachweis dafür, wer die App betreibt.",
-  permissionsHeading: "Zugriff in Expense Budget Tracker",
+  permissionsHeading: "Zugriff in Nentaf",
   permissionsIntro: "Die App fordert folgende Berechtigungen an:",
   readLabel: "Lesezugriff:",
   readDetails: "Alle Finanzdaten in den Arbeitsbereichen einsehen, auf die du Zugriff hast.",

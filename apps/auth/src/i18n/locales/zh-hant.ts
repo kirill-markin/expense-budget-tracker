@@ -30,13 +30,13 @@ export const feedback = {
 } satisfies ReturnType<typeof getLoginFeedback>;
 
 export const consent = {
-  title: "連接應用程式 | Expense Budget Tracker",
-  heading: "要將 {clientName} 連接至 Expense Budget Tracker 嗎？",
+  title: "連接應用程式 | Nentaf",
+  heading: "要將 {clientName} 連接至 Nentaf 嗎？",
   warningLabel: "繼續之前，請留意：",
-  warning: "顯示的名稱「{clientName}」由要求連線的應用程式提供。Expense Budget Tracker 未驗證該應用程式由誰營運。只有在你主動發起這次連線，而且認得下方的目的地時，才應繼續。",
+  warning: "顯示的名稱「{clientName}」由要求連線的應用程式提供。Nentaf 未驗證該應用程式由誰營運。只有在你主動發起這次連線，而且認得下方的目的地時，才應繼續。",
   callbackHeading: "授權後，你將返回以下位置",
   destinationNote: "此處顯示目的地摘要，方便你辨認這次連線。確切的重新導向 URI 請見技術詳情。目的地無法證明應用程式營運者的身分。",
-  permissionsHeading: "存取 Expense Budget Tracker 的權限",
+  permissionsHeading: "存取 Nentaf 的權限",
   permissionsIntro: "此應用程式要求下列權限：",
   readLabel: "讀取權限：",
   readDetails: "查看你有權存取的工作空間內的所有財務資料。",

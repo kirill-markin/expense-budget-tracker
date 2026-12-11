@@ -1,7 +1,7 @@
 "use client";
 
 import { max, scaleBand, scaleLinear } from "d3";
-import { useCallback, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactElement, type RefCallback } from "react";
+import { useCallback, useEffect, useId, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactElement, type RefCallback } from "react";
 
 import type { NewReturningBucket } from "@/server/reports/newReturning";
 import type { ReportPeriod } from "@/server/reports/period";
@@ -13,6 +13,7 @@ type Props = Readonly<{
   title: string;
   period: ReportPeriod;
   buckets: ReadonlyArray<NewReturningBucket>;
+  scalePeak?: number;
 }>;
 
 type Tooltip = Readonly<{
@@ -34,7 +35,6 @@ const CHAR_WIDTH = FONT_SIZE * 0.6;
 const AXIS_GAP = 8;
 const LABEL_GAP = 12;
 const Y_TICK_COUNT = 4;
-const SEGMENT_GAP = 1;
 
 const X_LABEL_LENGTH: Readonly<Record<ReportPeriod, number>> = { day: 10, week: 10, month: 7 };
 
@@ -64,12 +64,34 @@ const useContainerWidth = (): Readonly<{ width: number; containerRef: RefCallbac
 };
 
 export const NewReturningBarChart = (props: Props): ReactElement => {
-  const { title, period, buckets } = props;
+  const { buckets, period } = props;
+  const [report, setReport] = useState({ buckets, period, revision: 0 });
+  if (report.buckets !== buckets || report.period !== period) {
+    setReport({ buckets, period, revision: report.revision + 1 });
+  }
+  return <NewReturningBarPlot key={report.revision} {...props} />;
+};
+
+const NewReturningBarPlot = (props: Props): ReactElement => {
+  const { title, period, buckets, scalePeak } = props;
   const { width, containerRef } = useContainerWidth();
+  const chartId = useId();
+  const [tabStopIndex, setTabStopIndex] = useState(0);
   const [tooltip, setTooltip] = useState<Tooltip | null>(null);
+  const isTooltipOpen = tooltip !== null;
+
+  useEffect(() => {
+    if (!isTooltipOpen) return;
+
+    const handleEscape = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === "Escape") setTooltip(null);
+    };
+    document.addEventListener("keydown", handleEscape);
+    return () => document.removeEventListener("keydown", handleEscape);
+  }, [isTooltipOpen]);
 
   const peak = max(buckets, (bucket: NewReturningBucket): number => bucket.newCount + bucket.returningCount) ?? 0;
-  const y = scaleLinear().domain([0, Math.max(1, peak)]).nice().range([HEIGHT - MARGIN_BOTTOM, MARGIN_TOP]);
+  const y = scaleLinear().domain([0, Math.max(1, peak, scalePeak ?? 0)]).nice().range([HEIGHT - MARGIN_BOTTOM, MARGIN_TOP]);
   const yTicks = y.ticks(Y_TICK_COUNT).filter(Number.isInteger);
   const yLabelChars = Math.max(...yTicks.map((tick: number): number => formatCount(tick).length));
   const marginLeft = Math.ceil(yLabelChars * CHAR_WIDTH) + AXIS_GAP * 2;
@@ -112,6 +134,35 @@ export const NewReturningBarChart = (props: Props): ReactElement => {
   const hideTooltip = (): void => setTooltip(null);
   const hovered = tooltip === null ? undefined : buckets[tooltip.index];
   const empty = peak === 0;
+  const bucketId = (index: number): string => `${chartId}-bucket-${index}`;
+
+  const handleBucketKey = (event: KeyboardEvent<SVGRectElement>, index: number): void => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+
+    let nextIndex: number;
+    switch (event.key) {
+      case "ArrowLeft":
+        nextIndex = index - 1;
+        break;
+      case "ArrowRight":
+        nextIndex = index + 1;
+        break;
+      case "Home":
+        nextIndex = 0;
+        break;
+      case "End":
+        nextIndex = lastIndex;
+        break;
+      default:
+        return;
+    }
+
+    event.preventDefault();
+    if (nextIndex < 0 || nextIndex > lastIndex || nextIndex === index) return;
+    const target = event.currentTarget.ownerDocument.getElementById(bucketId(nextIndex));
+    if (target === null) throw new Error(`${title} chart has no focus target for bar ${nextIndex}`);
+    target.focus();
+  };
 
   return (
     <div className={styles.chart}>
@@ -124,8 +175,13 @@ export const NewReturningBarChart = (props: Props): ReactElement => {
           viewBox={`0 0 ${width} ${HEIGHT}`}
           role="group"
           aria-label={`${title}: unique people per ${period}, new and returning`}
+          aria-describedby={`${chartId}-instructions`}
           onMouseLeave={hideTooltip}
         >
+          <desc id={`${chartId}-instructions`}>
+            Use the Left and Right arrow keys to explore periods, or Home and End to jump to the first or last period.
+            Press Escape to dismiss the period details.
+          </desc>
           {yTicks.map((tick: number) => (
             <g key={`y-${tick}`}>
               <line
@@ -165,7 +221,6 @@ export const NewReturningBarChart = (props: Props): ReactElement => {
             const barX = x(bucket.bucketStart);
             if (barX === undefined) throw new Error(`${title} chart has no band for ${bucket.bucketStart}`);
             const returningTop = y(bucket.returningCount);
-            const gap = bucket.returningCount > 0 && bucket.newCount > 0 ? SEGMENT_GAP : 0;
             const newTop = y(bucket.returningCount + bucket.newCount);
             const fadeClass = bucket.inProgress ? styles.inProgress : undefined;
             return (
@@ -183,7 +238,7 @@ export const NewReturningBarChart = (props: Props): ReactElement => {
                   x={barX}
                   y={newTop}
                   width={x.bandwidth()}
-                  height={Math.max(0, returningTop - newTop - gap)}
+                  height={returningTop - newTop}
                   fill="var(--chart-new)"
                 />
                 {showLabel(index) && (
@@ -204,16 +259,18 @@ export const NewReturningBarChart = (props: Props): ReactElement => {
                   width={x.step()}
                   height={baseline - MARGIN_TOP}
                   fill="transparent"
-                  tabIndex={0}
+                  id={bucketId(index)}
+                  tabIndex={index === tabStopIndex ? 0 : -1}
                   role="img"
                   aria-label={`${describeBucket(period, bucket)}. New: ${formatCount(bucket.newCount)}; returning: ${formatCount(bucket.returningCount)}; total: ${formatCount(bucket.newCount + bucket.returningCount)}.`}
                   data-testid="new-returning-bar-hit"
                   onMouseEnter={(event: MouseEvent<SVGRectElement>): void => showTooltip(index, event.currentTarget)}
-                  onFocus={(event: FocusEvent<SVGRectElement>): void => showTooltip(index, event.currentTarget)}
-                  onBlur={hideTooltip}
-                  onKeyDown={(event: KeyboardEvent<SVGRectElement>): void => {
-                    if (event.key === "Escape") hideTooltip();
+                  onFocus={(event: FocusEvent<SVGRectElement>): void => {
+                    setTabStopIndex(index);
+                    showTooltip(index, event.currentTarget);
                   }}
+                  onBlur={hideTooltip}
+                  onKeyDown={(event: KeyboardEvent<SVGRectElement>): void => handleBucketKey(event, index)}
                 />
               </g>
             );

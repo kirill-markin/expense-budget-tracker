@@ -17,7 +17,15 @@ import formStyles from "@/ui/FilterBar.module.css";
 import { MetricEmptyState } from "@/ui/MetricCard";
 
 import levelStyles from "../level1.module.css";
-import { WEBSITE_ENGAGEMENT, WEBSITE_UNITS, WebsiteBucketsTable, WebsiteEmptyState } from "../websiteMetrics";
+import {
+  WEBSITE_COVERAGE,
+  WEBSITE_ENGAGEMENT,
+  WEBSITE_UNITS,
+  WebsiteBucketsTable,
+  WebsiteEmptyState,
+  WebsiteEngagementChart,
+  WebsiteNotEngagedChart,
+} from "../websiteMetrics";
 import styles from "../websiteMetrics.module.css";
 import { ComparisonTable, dimensionLabel, VisitorDaysTable } from "./tables";
 
@@ -112,8 +120,23 @@ export default async function WebsiteDetailsPage(props: Readonly<{ searchParams:
       {report !== null && hasCoverage ? (
         <>
           <section className={styles.section} aria-labelledby="coverage-title">
-            <h2 id="coverage-title">Web engaged</h2>
-            <p className={levelStyles.summary}>{WEBSITE_ENGAGEMENT} {WEBSITE_UNITS}</p>
+            <header className={styles.chartHeader}>
+              <h2 id="coverage-title">Website engagement</h2>
+              <details>
+                <summary className={styles.methodologyToggle} aria-label="Website engagement methodology">
+                  <span aria-hidden="true">i</span>
+                </summary>
+                <ul className={styles.methodologyNotes}>
+                  <li>{WEBSITE_ENGAGEMENT}</li>
+                  <li>{WEBSITE_UNITS}</li>
+                  <li>{WEBSITE_COVERAGE}</li>
+                </ul>
+              </details>
+            </header>
+            <div className={`${levelStyles.grid} ${styles.chartPair}`}>
+              <WebsiteEngagementChart period={period} buckets={report.buckets} />
+              <WebsiteNotEngagedChart period={period} buckets={report.buckets} />
+            </div>
             <WebsiteBucketsTable period={period} buckets={report.buckets} />
           </section>
           <section className={styles.section} aria-labelledby="comparison-title">
