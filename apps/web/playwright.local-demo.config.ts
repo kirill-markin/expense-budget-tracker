@@ -1,5 +1,7 @@
 import { defineConfig } from "@playwright/test";
 
+import { CHAT_TEST_SENTRY_DSN } from "./e2e-local/fixtures/chatFailureSentry";
+
 const localBaseUrl = "http://localhost:3210";
 // Use a disposable local database initialized by scripts/migrate.sh for workspace tests.
 const workspaceDatabaseUrl = process.env.PLAYWRIGHT_WORKSPACE_DATABASE_URL || undefined;
@@ -24,6 +26,9 @@ export default defineConfig({
   webServer: {
     command: `AUTH_MODE=none CORS_ORIGIN=${localBaseUrl} npm run dev -- -H 127.0.0.1 -p 3210`,
     env: {
+      NEXT_PUBLIC_SENTRY_DSN: CHAT_TEST_SENTRY_DSN,
+      SENTRY_DSN: "",
+      SENTRY_AUTH_TOKEN: "",
       DATABASE_URL: workspaceDatabaseUrl ?? "postgresql://unused:unused@127.0.0.1:1/unused",
     },
     url: `${localBaseUrl}/api/live`,

@@ -1,4 +1,11 @@
 import { fetchWithCsrf } from "@/lib/csrf";
+import {
+  awaitChatResponse,
+  chatResponseFailureDetails,
+  ChatTransportError,
+  readChatHttpError,
+  toError,
+} from "../chatRequestFailure";
 
 export type ChatSessionStatus = "idle" | "running" | "interrupted";
 
@@ -259,30 +266,37 @@ const requireRequestCursor = (cursor: string | null): string | null =>
 export const readChatSessionSummaryPageResponse = async (
   response: Response,
 ): Promise<ChatSessionSummaryPage> => {
-  const responseBody = await response.text();
   if (!response.ok) {
-    throw new Error(
-      `Chat session catalog request failed: status=${response.status}, responseBody=${responseBody}`,
-    );
+    throw await readChatHttpError(response, (body) =>
+      `Chat session catalog request failed: status=${response.status}, responseBody=${body}`);
   }
 
+  let responseBody: string;
+  try {
+    responseBody = await response.text();
+  } catch (error) {
+    const cause = toError(error);
+    throw new ChatTransportError(cause.message, chatResponseFailureDetails(response, "response", "network"), { cause });
+  }
+
+  const details = chatResponseFailureDetails(response, "decode", "invalid-response");
   let payload: unknown;
   try {
     payload = JSON.parse(responseBody) as unknown;
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `Chat session catalog response was not valid JSON: ${reason}. Response body: ${responseBody}`,
+    const cause = toError(error);
+    throw new ChatTransportError(
+      `Chat session catalog response was not valid JSON: ${cause.message}. Response body: ${responseBody}`,
+      details,
+      { cause },
     );
   }
 
   try {
     return parseChatSessionSummaryPage(payload);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `${reason}. Response body: ${responseBody}`,
-    );
+    const cause = toError(error);
+    throw new ChatTransportError(`${cause.message}. Response body: ${responseBody}`, details, { cause });
   }
 };
 
@@ -299,14 +313,14 @@ export const fetchChatSessionSummaryPage = async (
     searchParams.set("cursor", validCursor);
   }
 
-  const response = await fetchWithCsrf(
+  const response = await awaitChatResponse(fetchWithCsrf(
     `/api/chat/sessions?${searchParams.toString()}`,
     {
       method: "GET",
       cache: "no-store",
       signal,
     },
-  );
+  ));
 
   return readChatSessionSummaryPageResponse(response);
 };

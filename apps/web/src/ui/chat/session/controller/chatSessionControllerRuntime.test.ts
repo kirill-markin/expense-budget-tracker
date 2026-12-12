@@ -910,6 +910,8 @@ test("network ambiguity converges through a same-body accepted retry", async ():
   };
   const attemptedBodies: Array<string> = [];
   const acceptances: Array<string> = [];
+  const failures: Array<Error | null> = [];
+  let connectedStreams = 0;
   Object.defineProperty(globalThis, "document", {
     configurable: true,
     value: { cookie: "__Host-csrf=test-token" },
@@ -951,9 +953,10 @@ test("network ambiguity converges through a same-body accepted retry", async ():
           applyMainContentInvalidationVersion: (): void => {},
         },
         onSessionIdReceived: (): void => {},
-        onLiveStreamConnected: (): void => {},
+        onLiveStreamConnected: (): void => { connectedStreams += 1; },
       });
       acceptances.push(result.requestAcceptance);
+      failures.push(result.streamFailure);
     },
   );
 
@@ -962,6 +965,9 @@ test("network ambiguity converges through a same-body accepted retry", async ():
     await runner.run(owner);
 
     assert.deepEqual(acceptances, ["unknown", "accepted"]);
+    assert.ok(failures[0] instanceof Error);
+    assert.equal(failures[1], null);
+    assert.equal(connectedStreams, 0);
     assert.deepEqual(attemptedBodies, [requestBody, requestBody]);
     const optimisticHistory = buildPendingChatSendHistory(
       [],

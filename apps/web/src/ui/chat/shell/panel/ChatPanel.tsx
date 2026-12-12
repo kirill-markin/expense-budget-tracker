@@ -12,6 +12,7 @@ import {
 import { useTranslation } from "react-i18next";
 
 import { cn } from "@/lib/cn";
+import { reportVisibleChatFailure, type ChatHistoryNotice } from "../../reportVisibleChatFailure";
 import {
   useChatLayout,
   type ChatLayoutScopeToken,
@@ -329,12 +330,12 @@ export const ChatPanel = (props: Props): ReactElement => {
 
   const recoverCurrentScopeInvalidSessionSelection = useCallback((
     sessionId: string,
-    errorMessage: string,
+    notice: ChatHistoryNotice,
   ): boolean =>
     isChatLayoutScopeCurrent(chatLayoutScopeToken)
     && chatWorkspace.recoverInvalidSessionSelection(
       sessionId,
-      errorMessage,
+      notice,
     ), [
     chatLayoutScopeToken,
     chatWorkspace.recoverInvalidSessionSelection,
@@ -1405,6 +1406,26 @@ export const ChatPanel = (props: Props): ReactElement => {
     }
 
     setDictationState("transcribing");
+    const readCurrentOperationTarget = (): ChatTarget | null => {
+      const ownership =
+        readChatTargetOperationOwnership(operation.ownership);
+      if (
+        !isMountedRef.current
+        || ownership === null
+        || !isChatDictationOperationCurrent(
+          operation.epoch,
+          dictationOperationEpochRef.current,
+        )
+        || activeDictationOperationRef.current?.epoch !== operation.epoch
+        || !isCurrentScopeSelection(
+          ownership.target,
+          ownership.selectionEpoch,
+        )
+      ) {
+        return null;
+      }
+      return ownership.target;
+    };
 
     try {
       const audioBlob = await stopMediaRecorder(
@@ -1412,26 +1433,6 @@ export const ChatPanel = (props: Props): ReactElement => {
         operation.recordedChunks,
       );
       stopMediaStream(operation.stream);
-      const readCurrentOperationTarget = (): ChatTarget | null => {
-        const ownership =
-          readChatTargetOperationOwnership(operation.ownership);
-        if (
-          !isMountedRef.current
-          || ownership === null
-          || !isChatDictationOperationCurrent(
-            operation.epoch,
-            dictationOperationEpochRef.current,
-          )
-          || activeDictationOperationRef.current?.epoch !== operation.epoch
-          || !isCurrentScopeSelection(
-            ownership.target,
-            ownership.selectionEpoch,
-          )
-        ) {
-          return null;
-        }
-        return ownership.target;
-      };
       const transcriptionTarget = readCurrentOperationTarget();
       if (transcriptionTarget === null) {
         return;
@@ -1469,16 +1470,9 @@ export const ChatPanel = (props: Props): ReactElement => {
         markChatComposerContentEdited,
       );
     } catch (error) {
-      if (
-        isMountedRef.current
-        && readChatTargetOperationOwnership(operation.ownership) !== null
-        && isChatDictationOperationCurrent(
-          operation.epoch,
-          dictationOperationEpochRef.current,
-        )
-        && activeDictationOperationRef.current?.epoch === operation.epoch
-      ) {
+      if (readCurrentOperationTarget() !== null) {
         alert(getMicrophoneErrorMessage(error, t));
+        reportVisibleChatFailure("transcription", error);
       }
     } finally {
       stopMediaStream(operation.stream);
@@ -1880,7 +1874,7 @@ export const ChatPanel = (props: Props): ReactElement => {
           chatWorkspace.state.pagination.hasLoadedFirstPage
         }
         historyHasMore={chatWorkspace.state.pagination.nextCursor !== null}
-        historyErrorMessage={chatWorkspace.historyErrorMessage}
+        historyNotice={chatWorkspace.historyNotice}
         onCopyTranscript={() => void handleCopyTranscript()}
         onCreateDraft={handleCreateDraft}
         onHistoryOpenChange={chatWorkspace.setHistoryOpen}

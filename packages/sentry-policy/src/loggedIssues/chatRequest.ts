@@ -8,7 +8,7 @@ export const CHAT_REQUEST_FAILED_TITLE = "Chat request failed.";
 
 const OPERATIONS = [
   "send", "stream", "history", "stop", "catalog", "new-session", "rename-session", "delete-session",
-  "attachment", "transcription",
+  "attachment", "transcription", "account-suggestions",
 ] as const;
 const STAGES = ["request", "response", "decode", "bootstrap", "retry", "poll", "reconcile"] as const;
 const KINDS = ["network", "http", "invalid-response", "interrupted", "remote-error", "timeout", "unexpected"] as const;
@@ -29,6 +29,9 @@ export function isChatRequestFailureEvent(event: Event): boolean {
   return event.type === undefined && event.level === "error" && event.tags?.[LOGGED_ISSUE_TAG] === CHAT_REQUEST_FAILED_ISSUE;
 }
 
+export const isChatRequestId = (value: unknown): value is string =>
+  typeof value === "string" && REQUEST_ID.test(value);
+
 export function sanitizeChatRequestFailure(event: Event): Pick<ErrorEvent, "tags" | "extra" | "fingerprint" | "exception"> | null {
   const { chat_operation: operation, chat_stage: stage, chat_kind: kind, http_status: status } = event.tags ?? {};
   if (
@@ -47,7 +50,7 @@ export function sanitizeChatRequestFailure(event: Event): Pick<ErrorEvent, "tags
       chat_kind: kind,
       ...(typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599 && { http_status: status }),
     },
-    ...(typeof requestId === "string" && REQUEST_ID.test(requestId) && { extra: { request_id: requestId } }),
+    ...(isChatRequestId(requestId) && { extra: { request_id: requestId } }),
     fingerprint: [CHAT_REQUEST_FAILED_ISSUE, operation, kind],
     exception: { values: [{
       type: sentryErrorType(event.exception?.values?.[0]?.type),

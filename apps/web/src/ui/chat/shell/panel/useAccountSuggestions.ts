@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 
+import { awaitChatResponse, chatResponseFailureDetails, ChatTransportError, readChatHttpError, readChatJsonResponse } from "../../chatRequestFailure";
 import type { AccountMentionSuggestion } from "./accountMentions";
 
 const accountSuggestionSchema = z.object({
@@ -15,37 +16,36 @@ const accountSuggestionsSchema = z.array(accountSuggestionSchema);
 export type AccountSuggestionsState = Readonly<{
   status: "loading" | "loaded" | "error";
   suggestions: ReadonlyArray<AccountMentionSuggestion>;
-  errorMessage: string | null;
+  failure: ChatTransportError | null;
 }>;
 
 const INITIAL_STATE: AccountSuggestionsState = {
   status: "loading",
   suggestions: [],
-  errorMessage: null,
+  failure: null,
 };
 
-const getErrorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
 export const loadAccountSuggestions = async (): Promise<ReadonlyArray<AccountMentionSuggestion>> => {
-  const response = await fetch("/api/account-suggestions", {
+  const response = await awaitChatResponse(fetch("/api/account-suggestions", {
     method: "GET",
     cache: "no-store",
-  });
+  }));
   if (!response.ok) {
-    const responseBody = await response.text();
-    throw new Error(
-      `Account suggestions request failed with status ${response.status}: ${responseBody}`,
-    );
+    throw await readChatHttpError(response, (body) =>
+      `Account suggestions request failed with status ${response.status}: ${body}`);
   }
 
-  const payload: unknown = await response.json();
+  const payload = await readChatJsonResponse(response);
   const parsed = accountSuggestionsSchema.safeParse(payload);
   if (!parsed.success) {
     const details = parsed.error.issues
       .map((issue) => `${issue.path.join(".") || "response"}: ${issue.message}`)
       .join("; ");
-    throw new Error(`Invalid account suggestions response: ${details}`);
+    throw new ChatTransportError(
+      `Invalid account suggestions response: ${details}`,
+      chatResponseFailureDetails(response, "decode", "invalid-response"),
+      { cause: parsed.error },
+    );
   }
 
   return parsed.data;
@@ -69,13 +69,13 @@ export const useAccountSuggestions = (): Readonly<{
 
     void request.then((suggestions): void => {
       if (sequence !== requestSequenceRef.current) return;
-      setState({ status: "loaded", suggestions, errorMessage: null });
+      setState({ status: "loaded", suggestions, failure: null });
     }).catch((error: unknown): void => {
       if (sequence !== requestSequenceRef.current) return;
       setState({
         status: "error",
         suggestions: [],
-        errorMessage: getErrorMessage(error),
+        failure: error instanceof ChatTransportError ? error : null,
       });
     });
   }, []);

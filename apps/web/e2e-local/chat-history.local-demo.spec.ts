@@ -7,6 +7,8 @@ import {
   type Route,
 } from "@playwright/test";
 
+import type { StoredMessage } from "../src/lib/chatHistory";
+import { CHAT_TEST_SENTRY_DSN } from "./fixtures/chatFailureSentry";
 import { readWorkspaceSettingsFixture } from "./fixtures/workspaceSettings";
 
 type CatalogStatus = "idle" | "running" | "interrupted";
@@ -52,6 +54,58 @@ const PREVIOUS_MESSAGE_ID = "00000000-0000-4000-8000-000000000002";
 const REPLY_MESSAGE_ID = "00000000-0000-4000-8000-000000000003";
 const INVALIDATION_STORAGE_KEY =
   "expense-tracker-main-content-invalidation";
+const CHAT_TEST_SENTRY_ORIGIN = new URL(CHAT_TEST_SENTRY_DSN).origin;
+
+type ChatFailureEnvelope = Readonly<{
+  body: string;
+  delivered: boolean;
+  event: Readonly<{
+    event_id: string;
+    level: string;
+    tags: Readonly<Record<string, string | number>>;
+    extra?: Readonly<{ request_id?: string }>;
+  }>;
+}>;
+
+const interceptChatFailureEnvelopes = async (
+  page: Page,
+  isOffline: () => boolean,
+): Promise<ChatFailureEnvelope[]> => {
+  const envelopes: ChatFailureEnvelope[] = [];
+  await page.route(`${CHAT_TEST_SENTRY_ORIGIN}/api/1/envelope/**`, async (route) => {
+    const body = route.request().postData();
+    if (body === null) throw new Error("Sentry test envelope has no body");
+    const event = JSON.parse(body.split("\n")[2]) as ChatFailureEnvelope["event"];
+    const delivered = !isOffline();
+    if (event.tags?.app_issue === "web.chat.request_failed") {
+      envelopes.push({ body, delivered, event });
+    }
+    if (delivered) {
+      await route.fulfill({ status: 200 });
+    } else {
+      await route.abort("internetdisconnected");
+    }
+  });
+  return envelopes;
+};
+
+const countQueuedChatFailures = (page: Page): Promise<number> =>
+  page.evaluate(async () => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("nentaf-sentry-chat-requests");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise<number>((resolve, reject) => {
+        const request = database.transaction("queue").objectStore("queue").count();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    } finally {
+      database.close();
+    }
+  });
 
 const createDeferred = (): Deferred => {
   let resolvePromise: (() => void) | null = null;
@@ -206,6 +260,10 @@ for (const scenario of [
     const prompt = "How much did I spend on groceries this month?";
     const partialReply = "This month, groceries totalled 214 EUR.";
     const finalReply = `${partialReply} That is 34 EUR more than last month.`;
+    const requestId = "c0ffeedd-abcd-4123-8abc-0123456789ab";
+    const gatewayBody = "Synthetic gateway response body";
+    let ingestOffline = scenario.recovery === "Retry";
+    const envelopes = await interceptChatFailureEnvelopes(page, () => ingestOffline);
     const message = (messageId: string, role: "user" | "assistant", text: string) => ({
       messageId,
       role,
@@ -261,7 +319,8 @@ for (const scenario of [
       if (reads === 5 && scenario.recovery === "Retry") {
         await route.fulfill({
           status: 503,
-          body: "Synthetic gateway response body",
+          headers: { "X-Request-Id": requestId },
+          body: gatewayBody,
         });
         return;
       }
@@ -317,13 +376,37 @@ for (const scenario of [
     await expect(panel).toContainText(prompt);
     await expect(panel.getByText(partialReply, { exact: true })).toBeVisible();
     if (scenario.recovery === "Retry") {
+      await expect(notice).toHaveCount(1);
       await expect(notice).toBeVisible();
-      await expect(panel).not.toContainText("Synthetic gateway response body");
+      await expect(panel).not.toContainText(gatewayBody);
+      await expect.poll(() => envelopes.length).toBe(1);
+      await expect.poll(() => countQueuedChatFailures(page)).toBe(1);
+      const { body, event } = envelopes[0];
+      expect(event.level).toBe("error");
+      expect(event.tags).toEqual({
+        service: "web",
+        app_issue: "web.chat.request_failed",
+        chat_operation: "history",
+        chat_stage: "poll",
+        chat_kind: "http",
+        http_status: 503,
+      });
+      expect(event.extra).toEqual({ request_id: requestId });
+      expect(turnId).not.toBeNull();
+      for (const privateValue of [sessionId, earlierReply, prompt, partialReply, gatewayBody, String(turnId)]) {
+        expect(body).not.toContain(privateValue);
+      }
       await page.clock.fastForward(10_000);
       expect(reads).toBe(5);
       await page.getByTestId("chat-snapshot-retry").click();
       await expect.poll(() => reads).toBe(6);
       await expect(notice).toHaveCount(0);
+      ingestOffline = false;
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await page.clock.runFor(250);
+      await expect.poll(() => envelopes.filter(({ delivered }) => delivered).map(({ event }) => event.event_id))
+        .toEqual([envelopes[0].event.event_id]);
+      await expect.poll(() => countQueuedChatFailures(page)).toBe(0);
     } else {
       await expect(notice).toHaveCount(0);
     }
@@ -335,6 +418,81 @@ for (const scenario of [
     await expect(notice).toHaveCount(0);
     expect(posts).toBe(1);
     expect(reads).toBe(readsBeforeFinalReply + 1);
+    const eventIds = new Set(envelopes.map(({ event }) => event.event_id));
+    expect(eventIds.size).toBe(scenario.recovery === "Retry" ? 1 : 0);
+    if (scenario.recovery === "Retry") expect(envelopes.length).toBeGreaterThan(1);
+  });
+}
+
+for (const target of ["an existing chat", "a newly adopted chat"] as const) {
+  test(`reports a server stream error once when ${target} history returns the same failed reply`, async ({
+    page, context, baseURL,
+  }) => {
+    if (baseURL === undefined) throw new Error("Local Demo Playwright baseURL is required");
+
+    const fresh = target === "a newly adopted chat";
+    const sessionId = "session-sse-visible-error";
+    const errorMessage = "Synthetic private provider failure";
+    const prompt = "Synthetic private prompt";
+    const requestId = "c0ffeedd-abcd-4123-8abc-0123456789ab";
+    const envelopes = await interceptChatFailureEnvelopes(page, () => false);
+    let turnId: string | null = null;
+    let reads = 0;
+    const startedAt = Date.parse("2026-01-15T10:00:00Z");
+    await mockWorkspaceDependencies(page);
+    await setWorkspaceCookies(context, baseURL, "en");
+    await context.addCookies([{ name: "demo", value: "true", url: baseURL }]);
+    await page.route((url) => url.pathname === "/api/chat" || (fresh && url.pathname === "/api/chat/new"), async (route) => {
+      if (route.request().method() === "POST") {
+        const request = route.request().postDataJSON() as { turnId: string };
+        turnId = fresh ? RUNNING_TURN_ID : request.turnId;
+        await route.fulfill({
+          headers: {
+            "Content-Type": "text/event-stream",
+            "X-Chat-Session-Id": sessionId,
+            "X-Request-Id": requestId,
+          },
+          body: `data: ${JSON.stringify({ type: "error", message: errorMessage })}\n\ndata: null\n\n`,
+        });
+        return;
+      }
+
+      reads += 1;
+      const settledTurnId = turnId;
+      await route.fulfill({
+        json: {
+          sessionId,
+          runState: "idle",
+          activeTurnId: null,
+          updatedAt: startedAt + reads,
+          mainContentInvalidationVersion: 0,
+          messages: settledTurnId === null ? [] : [
+            { messageId: settledTurnId, role: "user", content: [{ type: "text", text: prompt }], timestamp: startedAt, isError: false, isStopped: false },
+            { messageId: REPLY_MESSAGE_ID, role: "assistant", content: [{ type: "text", text: errorMessage }], timestamp: startedAt, isError: true, isStopped: false },
+          ],
+        },
+      });
+    });
+
+    await page.goto(fresh ? "/chat" : `/chat?session=${sessionId}`);
+    const composer = page.getByTestId("chat-composer-input");
+    await composer.fill(prompt);
+    await page.getByTestId("chat-submit").click();
+    await expect.poll(() => reads).toBe(fresh ? 1 : 2);
+    await expect(composer).toBeEditable();
+    await expect(page.getByTestId("chat-panel").getByText(errorMessage, { exact: true })).toHaveCount(1);
+    await expect.poll(() => envelopes.map(({ event }) => event.tags)).toEqual([{
+      service: "web",
+      app_issue: "web.chat.request_failed",
+      chat_operation: "stream",
+      chat_stage: "response",
+      chat_kind: "remote-error",
+      http_status: 200,
+    }]);
+    expect(envelopes[0].event.extra).toEqual({ request_id: requestId });
+    expect(envelopes[0].body).not.toContain(errorMessage);
+    expect(envelopes[0].body).not.toContain(prompt);
+    expect(envelopes[0].body).not.toContain(sessionId);
   });
 }
 
@@ -351,6 +509,617 @@ const signalDemoSessionChange = async (page: Page, sessionId: string): Promise<v
     channel.close();
   }, sessionId);
 };
+
+const snapshotMessage = (
+  messageId: string,
+  role: "user" | "assistant",
+  text: string,
+  timestamp: number,
+  isError: boolean,
+): StoredMessage => ({
+  messageId,
+  role,
+  content: [{ type: "text", text }],
+  timestamp,
+  isError,
+  isStopped: false,
+});
+
+for (const target of ["existing chat", "adopted chat", "adopted chat before its first history read"] as const) {
+  test(`deduplicates a visible failure after leaving and returning to the same ${target}`, async ({
+    page, context, baseURL,
+  }) => {
+    if (baseURL === undefined) throw new Error("Local Demo Playwright baseURL is required");
+
+    const adopted = target !== "existing chat";
+    const leaveBeforeFirstSnapshot = target === "adopted chat before its first history read";
+    const sessionId = "session-late-visible-error";
+    const savedError = "Late persisted failure";
+    const streamError = "The live reply failed before history was read";
+    const localError = leaveBeforeFirstSnapshot ? streamError
+      : adopted ? "No response stream available" : "Failed to fetch";
+    const prompt = "Send this once";
+    const envelopes = await interceptChatFailureEnvelopes(page, () => false);
+    const allowFirstSnapshot = createDeferred();
+    let persistedTurnId: string | null = null;
+    let phase: "initial" | "running" | "failed" = "initial";
+    let reads = 0;
+    let posts = 0;
+
+    await page.clock.install();
+    await mockWorkspaceDependencies(page);
+    await setWorkspaceCookies(context, baseURL, "en");
+    await context.addCookies([{ name: "demo", value: "true", url: baseURL }]);
+    await page.route((url) => url.pathname === "/api/chat" || (adopted && url.pathname === "/api/chat/new"), async (route) => {
+      if (route.request().method() === "POST") {
+        posts += 1;
+        persistedTurnId = adopted
+          ? RUNNING_TURN_ID
+          : (route.request().postDataJSON() as { turnId: string }).turnId;
+        if (adopted) {
+          await route.fulfill({
+            headers: { "Content-Type": "text/event-stream", "X-Chat-Session-Id": sessionId },
+            body: leaveBeforeFirstSnapshot
+              ? `data: ${JSON.stringify({ type: "error", message: streamError })}\n\n`
+              : "data: null\n\n",
+          });
+        } else {
+          await route.abort("connectionreset");
+        }
+        return;
+      }
+
+      reads += 1;
+      if (leaveBeforeFirstSnapshot && reads === 1) {
+        await allowFirstSnapshot.promise;
+        await route.abort();
+        return;
+      }
+      const updatedAt = Date.parse("2026-01-15T10:00:00Z") + reads;
+      const messages: StoredMessage[] = [];
+      if ((adopted || phase !== "initial") && persistedTurnId !== null) {
+        messages.push(snapshotMessage(persistedTurnId, "user", prompt, updatedAt, false));
+      }
+      if (phase === "failed") {
+        messages.push(snapshotMessage(REPLY_MESSAGE_ID, "assistant", savedError, updatedAt, true));
+      }
+      await route.fulfill({ json: {
+        sessionId,
+        runState: phase === "running" ? "running" : adopted || phase === "failed" ? "interrupted" : "idle",
+        activeTurnId: phase === "running" ? persistedTurnId : null,
+        updatedAt,
+        mainContentInvalidationVersion: 0,
+        messages,
+      } });
+    });
+
+    await page.goto(adopted ? "/chat" : `/chat?session=${sessionId}`);
+    const panel = page.getByTestId("chat-panel");
+    const composer = page.getByTestId("chat-composer-input");
+    const submit = page.getByTestId("chat-submit");
+    await composer.fill(prompt);
+    await submit.click();
+    await expect(panel).toContainText(localError);
+    await expect.poll(() => envelopes.map(({ event }) => event.tags)).toEqual([
+      expect.objectContaining(leaveBeforeFirstSnapshot
+        ? { chat_operation: "stream", chat_stage: "response", chat_kind: "remote-error" }
+        : adopted
+        ? { chat_operation: "stream", chat_stage: "decode", chat_kind: "invalid-response" }
+        : { chat_operation: "send", chat_stage: "request", chat_kind: "network" }),
+    ]);
+    await expect(page).toHaveURL((url) => url.searchParams.get("session") === sessionId);
+    await expect.poll(() => reads).toBe(adopted ? 1 : 2);
+    expect(persistedTurnId).not.toBeNull();
+    expect(envelopes[0].body).not.toContain(String(persistedTurnId));
+
+    await page.getByTestId("chat-new").click();
+    await expect(page).toHaveURL((url) => !url.searchParams.has("session"));
+    await expect(panel).not.toContainText(localError);
+    allowFirstSnapshot.resolve();
+
+    phase = "running";
+    await page.goBack();
+    await expect(page).toHaveURL((url) => url.searchParams.get("session") === sessionId);
+    await expect(panel).toContainText(prompt);
+    await expect(submit).toHaveAccessibleName("Stop");
+
+    phase = "failed";
+    await signalDemoSessionChange(page, sessionId);
+    await expect(panel).toContainText(savedError);
+    await expect(submit).toHaveAccessibleName("Send");
+    await page.clock.runFor(250);
+    expect(reads).toBe(adopted ? 3 : 4);
+    expect(posts).toBe(1);
+    expect(envelopes).toHaveLength(1);
+  });
+}
+
+for (const newerTurn of ["running", "interrupted", "stopped"] as const) {
+  test(`reports the previously followed failure when a newer chat turn is ${newerTurn}`, async ({
+    page, context, baseURL,
+  }) => {
+    if (baseURL === undefined) throw new Error("Local Demo Playwright baseURL is required");
+
+    const sessionId = "session-followed-turn-failures";
+    const partialReply = "The previously followed reply was partially saved";
+    const previousFailure = "The previously followed reply failed";
+    const nextFailure = "The next reply failed independently";
+    const nextTurnId = "00000000-0000-4000-8000-000000000004";
+    const nextReplyId = "00000000-0000-4000-8000-000000000005";
+    const envelopes = await interceptChatFailureEnvelopes(page, () => false);
+    const allowNewerRunningSnapshot = createDeferred();
+    let reads = 0;
+    let stops = 0;
+
+    await page.clock.install();
+    await mockWorkspaceDependencies(page);
+    await setWorkspaceCookies(context, baseURL, "en");
+    await context.addCookies([{ name: "demo", value: "true", url: baseURL }]);
+    await page.route((url) => url.pathname === "/api/chat/stop", async (route) => {
+      expect(newerTurn).toBe("stopped");
+      expect(route.request().postDataJSON()).toEqual({ sessionId, turnId: nextTurnId });
+      stops += 1;
+      await route.fulfill({ json: {
+        ok: true, sessionId, turnId: nextTurnId, cancellationConfirmed: true, stopped: true, stillRunning: false,
+      } });
+    });
+    await page.route((url) => url.pathname === "/api/chat", async (route) => {
+      reads += 1;
+      const read = reads;
+      if (read === 2) await allowNewerRunningSnapshot.promise;
+      // Both runs can start in the same millisecond. Ownership advances before history is replaced.
+      const updatedAt = Date.parse("2026-01-15T10:00:00Z")
+        + (read === 2 && newerTurn !== "running" ? 1 : read);
+      const messages = [snapshotMessage(RUNNING_TURN_ID, "user", "Previous prompt", updatedAt, false)];
+      if (read > 1) {
+        messages.push(
+          snapshotMessage(PREVIOUS_MESSAGE_ID, "assistant", partialReply, updatedAt, false),
+          snapshotMessage(REPLY_MESSAGE_ID, "assistant", previousFailure, updatedAt, true),
+          snapshotMessage(nextTurnId, "user", "Next prompt", updatedAt, false),
+        );
+      }
+      if (read > 2) {
+        messages.push(newerTurn === "stopped"
+          ? { ...snapshotMessage(nextReplyId, "assistant", "", updatedAt, false), content: [], isStopped: true }
+          : snapshotMessage(nextReplyId, "assistant", nextFailure, updatedAt, true));
+      }
+      await route.fulfill({ json: {
+        sessionId,
+        runState: read <= 2 ? "running" : newerTurn === "stopped" ? "idle" : "interrupted",
+        activeTurnId: read === 1 ? RUNNING_TURN_ID : read === 2 ? nextTurnId : null,
+        updatedAt,
+        mainContentInvalidationVersion: 0,
+        messages,
+      } });
+    });
+
+    await page.goto(`/chat?session=${sessionId}`);
+    const panel = page.getByTestId("chat-panel");
+    const composer = page.getByTestId("chat-composer-input");
+    const submit = page.getByTestId("chat-submit");
+    await expect(submit).toHaveAccessibleName("Stop");
+    await signalDemoSessionChange(page, sessionId);
+    await expect(composer).toBeDisabled();
+    allowNewerRunningSnapshot.resolve();
+    await expect(composer).toBeEditable();
+
+    const tags = () => envelopes.map(({ event }) => event.tags);
+    const olderReport = expect.objectContaining({
+      chat_operation: "stream", chat_stage: "reconcile", chat_kind: "remote-error",
+    });
+    if (newerTurn === "running") {
+      await expect(panel).toContainText(previousFailure);
+      await expect.poll(tags).toEqual([olderReport]);
+    } else {
+      await expect(panel).not.toContainText(previousFailure);
+      expect(envelopes).toHaveLength(0);
+    }
+    await expect(submit).toHaveAccessibleName("Stop");
+
+    if (newerTurn === "stopped") {
+      await submit.click();
+      await expect(panel).toContainText("Stopped");
+      expect(stops).toBe(1);
+    } else {
+      await page.clock.fastForward(10_000);
+      await expect(panel).toContainText(nextFailure);
+    }
+    await expect(panel).toContainText(partialReply);
+    await expect(panel).toContainText(previousFailure);
+    await expect(submit).toHaveAccessibleName("Send");
+    await expect.poll(tags).toEqual(newerTurn === "stopped" ? [olderReport] : [
+      newerTurn === "running" ? olderReport : expect.objectContaining({
+        chat_operation: "stream", chat_stage: "poll", chat_kind: "remote-error",
+      }),
+      expect.objectContaining({ chat_operation: "stream", chat_stage: "poll", chat_kind: "interrupted" }),
+    ]);
+    if (newerTurn !== "stopped") {
+      expect(envelopes[0].event.event_id).not.toBe(envelopes[1].event.event_id);
+    }
+    for (const { body } of envelopes) {
+      for (const privateValue of [sessionId, RUNNING_TURN_ID, nextTurnId, previousFailure, nextFailure]) {
+        expect(body).not.toContain(privateValue);
+      }
+    }
+  });
+}
+
+for (const outcome of ["server failure", "user cancellation"] as const) {
+  test(`reconciles an exact Stop racing a ${outcome}`, async ({ page, context, baseURL }) => {
+    if (baseURL === undefined) throw new Error("Local Demo Playwright baseURL is required");
+
+    const sessionId = "session-stop-settlement";
+    const savedError = "This exact reply failed before Stop reached the server";
+    const cancelled = outcome === "user cancellation";
+    const envelopes = await interceptChatFailureEnvelopes(page, () => false);
+    let persistedOutcome: "running" | "failed" | "cancelled" = "running";
+    let stops = 0;
+    let reads = 0;
+
+    await page.clock.install();
+    await mockWorkspaceDependencies(page);
+    await setWorkspaceCookies(context, baseURL, "en");
+    await context.addCookies([{ name: "demo", value: "true", url: baseURL }]);
+    await page.route((url) => url.pathname === "/api/chat/stop", async (route) => {
+      expect(route.request().postDataJSON()).toEqual({ sessionId, turnId: RUNNING_TURN_ID });
+      stops += 1;
+      const stopped = persistedOutcome === "running";
+      if (stopped) persistedOutcome = "cancelled";
+      expect(stopped).toBe(cancelled);
+      await route.fulfill({ json: {
+        ok: true, sessionId, turnId: RUNNING_TURN_ID, cancellationConfirmed: true,
+        stopped, stillRunning: false,
+      } });
+    });
+    await page.route((url) => url.pathname === "/api/chat", async (route) => {
+      reads += 1;
+      const updatedAt = Date.parse("2026-01-15T10:00:00Z") + reads;
+      const messages = [snapshotMessage(RUNNING_TURN_ID, "user", "The exact Stop prompt", updatedAt, false)];
+      const settled = persistedOutcome !== "running";
+      if (settled) {
+        messages.push(persistedOutcome === "cancelled"
+          ? { ...snapshotMessage(REPLY_MESSAGE_ID, "assistant", "", updatedAt, false), content: [], isStopped: true }
+          : snapshotMessage(REPLY_MESSAGE_ID, "assistant", savedError, updatedAt, true));
+      }
+      await route.fulfill({ json: {
+        sessionId, runState: settled ? "idle" : "running", activeTurnId: settled ? null : RUNNING_TURN_ID,
+        updatedAt, mainContentInvalidationVersion: 0, messages,
+      } });
+    });
+
+    await page.goto(`/chat?session=${sessionId}`);
+    const panel = page.getByTestId("chat-panel");
+    const submit = page.getByTestId("chat-submit");
+    await expect(submit).toHaveAccessibleName("Stop");
+    if (!cancelled) persistedOutcome = "failed";
+    await submit.click();
+    await expect(panel).toContainText(cancelled ? "Stopped" : savedError);
+    await expect(submit).toHaveAccessibleName("Send");
+    if (!cancelled) {
+      await expect.poll(() => envelopes.map(({ event }) => event.tags)).toEqual([{
+        service: "web",
+        app_issue: "web.chat.request_failed",
+        chat_operation: "stream",
+        chat_stage: "reconcile",
+        chat_kind: "remote-error",
+      }]);
+    }
+    await signalDemoSessionChange(page, sessionId);
+    await expect.poll(() => reads).toBe(3);
+    await expect(page.getByTestId("chat-composer-input")).toBeEditable();
+    await page.clock.runFor(250);
+    expect(envelopes).toHaveLength(cancelled ? 0 : 1);
+    expect(stops).toBe(1);
+  });
+}
+
+for (const stopNewerTurn of [false, true]) {
+  test(`keeps watching a submitted turn after an older history applies on return${stopNewerTurn ? " and a newer turn is stopped before admission" : ""}`, async ({
+    page, context, baseURL,
+  }) => {
+    if (baseURL === undefined) throw new Error("Local Demo Playwright baseURL is required");
+
+    const sessionId = "session-late-admission-after-return";
+    const prompt = "Submit before leaving the conversation";
+    const newerPrompt = "Stop this turn before admission";
+    const oldReply = "The old saved answer";
+    const savedError = "The late accepted reply failed";
+    const envelopes = await interceptChatFailureEnvelopes(page, () => false);
+    const admitPost = createDeferred();
+    const finishNewerPost = createDeferred();
+    let turnId: string | null = null;
+    let newerTurnId: string | null = null;
+    let admitted = false;
+    let reads = 0;
+
+    await page.clock.install();
+    await mockWorkspaceDependencies(page);
+    await setWorkspaceCookies(context, baseURL, "en");
+    await context.addCookies([{ name: "demo", value: "true", url: baseURL }]);
+    await page.route((url) => url.pathname === "/api/chat/stop", async (route) => {
+      expect(stopNewerTurn).toBe(true);
+      expect(route.request().postDataJSON()).toEqual({ sessionId, turnId: newerTurnId });
+      admitPost.resolve();
+      await expect.poll(() => admitted).toBe(true);
+      await route.fulfill({ json: {
+        ok: true, sessionId, turnId: newerTurnId, cancellationConfirmed: true, stopped: false, stillRunning: false,
+      } });
+    });
+    await page.route((url) => url.pathname === "/api/chat", async (route) => {
+      if (route.request().method() === "POST") {
+        const { turnId: submittedTurnId } = route.request().postDataJSON() as { turnId: string };
+        if (turnId !== null) {
+          expect(stopNewerTurn).toBe(true);
+          newerTurnId = submittedTurnId;
+          await finishNewerPost.promise;
+          await route.abort();
+          return;
+        }
+        turnId = submittedTurnId;
+        await admitPost.promise;
+        admitted = true;
+        await route.fulfill({ status: 202, headers: { "X-Chat-Request-Acceptance": "accepted" } });
+        return;
+      }
+
+      reads += 1;
+      const updatedAt = Date.parse("2026-01-15T10:00:00Z") + reads;
+      const messages = [
+        snapshotMessage(RUNNING_TURN_ID, "user", "Earlier prompt", updatedAt, false),
+        snapshotMessage(PREVIOUS_MESSAGE_ID, "assistant", oldReply, updatedAt, false),
+      ];
+      if (admitted && turnId !== null) {
+        messages.push(
+          snapshotMessage(turnId, "user", prompt, updatedAt, false),
+          snapshotMessage(REPLY_MESSAGE_ID, "assistant", savedError, updatedAt, true),
+        );
+      }
+      await route.fulfill({ json: {
+        sessionId, runState: stopNewerTurn && admitted ? "interrupted" : "idle", activeTurnId: null, updatedAt,
+        mainContentInvalidationVersion: 0, messages,
+      } });
+    });
+
+    await page.goto(`/chat?session=${sessionId}`);
+    const panel = page.getByTestId("chat-panel");
+    const composer = page.getByTestId("chat-composer-input");
+    await expect(panel).toContainText(oldReply);
+    await composer.fill(prompt);
+    await page.getByTestId("chat-submit").click();
+    await expect.poll(() => turnId).not.toBeNull();
+
+    await page.getByTestId("chat-new").click();
+    await expect(page).toHaveURL((url) => !url.searchParams.has("session"));
+    await expect(panel).not.toContainText(oldReply);
+    await page.goBack();
+    await expect(page).toHaveURL((url) => url.searchParams.get("session") === sessionId);
+    await expect(panel).toContainText(oldReply);
+    await expect(panel).not.toContainText(prompt);
+    expect(reads).toBe(2);
+    expect(admitted).toBe(false);
+    expect(envelopes).toHaveLength(0);
+
+    if (stopNewerTurn) {
+      await composer.fill(newerPrompt);
+      const submit = page.getByTestId("chat-submit");
+      await submit.click();
+      await expect.poll(() => newerTurnId).not.toBeNull();
+      await expect(submit).toHaveAccessibleName("Stop");
+      await submit.click();
+      await expect(panel).toContainText("Stopped");
+      await expect(panel).toContainText(newerPrompt);
+      finishNewerPost.resolve();
+    } else {
+      admitPost.resolve();
+      await expect.poll(() => admitted).toBe(true);
+      await signalDemoSessionChange(page, sessionId);
+    }
+    await expect(panel).toContainText(prompt);
+    await expect(panel).toContainText(savedError);
+    const reportTags = () => envelopes.map(({ event }) => event.tags);
+    await expect.poll(reportTags).toEqual([{
+      service: "web",
+      app_issue: "web.chat.request_failed",
+      chat_operation: "stream",
+      chat_stage: "reconcile",
+      chat_kind: stopNewerTurn ? "interrupted" : "remote-error",
+    }]);
+    await signalDemoSessionChange(page, sessionId);
+    await expect.poll(() => reads).toBe(4);
+    await expect(composer).toBeEditable();
+    await page.clock.runFor(250);
+    expect(envelopes).toHaveLength(1);
+  });
+}
+
+test("reports a followed failure only when history becomes visible after a pending send", async ({
+  page, context, baseURL,
+}) => {
+  if (baseURL === undefined) throw new Error("Local Demo Playwright baseURL is required");
+
+  const sessionId = "session-pending-send-visible-error";
+  const priorFailure = "An unrelated historical reply failed";
+  const followedFailure = "A followed reply failed while the local send was pending";
+  const prompt = "Local prompt awaiting admission";
+  const nextTurnId = "00000000-0000-4000-8000-000000000004";
+  const priorTurnId = "00000000-0000-4000-8000-000000000005";
+  const envelopes = await interceptChatFailureEnvelopes(page, () => false);
+  const allowPostResponse = createDeferred();
+  const allowFirstRemoteSnapshot = createDeferred();
+  const allowSecondRemoteSnapshot = createDeferred();
+  let submittedTurnId: string | null = null;
+  let reads = 0;
+
+  await page.clock.install();
+  await mockWorkspaceDependencies(page);
+  await setWorkspaceCookies(context, baseURL, "en");
+  await context.addCookies([{ name: "demo", value: "true", url: baseURL }]);
+  await page.route((url) => url.pathname === "/api/chat", async (route) => {
+    if (route.request().method() === "POST") {
+      const request = route.request().postDataJSON() as { turnId: string };
+      submittedTurnId = request.turnId;
+      await allowPostResponse.promise;
+      await route.fulfill({
+        status: 202,
+        headers: { "X-Chat-Request-Acceptance": "accepted", "X-Chat-Session-Id": sessionId },
+      });
+      return;
+    }
+
+    reads += 1;
+    const read = reads;
+    if (read === 2) await allowFirstRemoteSnapshot.promise;
+    if (read === 3) await allowSecondRemoteSnapshot.promise;
+    const updatedAt = Date.parse("2026-01-15T10:00:00Z") + read;
+    const messages = [
+      snapshotMessage(priorTurnId, "user", "Earlier prompt", updatedAt, false),
+      snapshotMessage(PREVIOUS_MESSAGE_ID, "assistant", priorFailure, updatedAt, true),
+    ];
+    if (read >= 2) {
+      messages.push(snapshotMessage(RUNNING_TURN_ID, "user", "Followed prompt", updatedAt, false));
+    }
+    if (read >= 3) {
+      messages.push(
+        snapshotMessage(REPLY_MESSAGE_ID, "assistant", followedFailure, updatedAt, true),
+        snapshotMessage(nextTurnId, "user", "Newer remote prompt", updatedAt, false),
+      );
+    }
+    if (read >= 4 && submittedTurnId !== null) {
+      messages.push(snapshotMessage(submittedTurnId, "user", prompt, updatedAt, false));
+    }
+    await route.fulfill({ json: {
+      sessionId,
+      runState: read === 1 ? "idle" : "running",
+      activeTurnId: read === 1 ? null : read === 2 ? RUNNING_TURN_ID : read === 3 ? nextTurnId : submittedTurnId,
+      updatedAt,
+      mainContentInvalidationVersion: 0,
+      messages,
+    } });
+  });
+
+  await page.goto(`/chat?session=${sessionId}`);
+  const panel = page.getByTestId("chat-panel");
+  const composer = page.getByTestId("chat-composer-input");
+  await expect(panel).toContainText(priorFailure);
+  await composer.fill(prompt);
+  await page.getByTestId("chat-submit").click();
+  await expect.poll(() => submittedTurnId).not.toBeNull();
+
+  for (const allowSnapshot of [allowFirstRemoteSnapshot, allowSecondRemoteSnapshot]) {
+    await signalDemoSessionChange(page, sessionId);
+    await expect(composer).toBeDisabled();
+    allowSnapshot.resolve();
+    await expect(composer).toBeEditable();
+    await page.clock.runFor(250);
+    await expect(panel).not.toContainText(followedFailure);
+    expect(envelopes).toHaveLength(0);
+  }
+  expect(reads).toBe(3);
+
+  allowPostResponse.resolve();
+  await expect(panel).toContainText(followedFailure);
+  await expect.poll(() => envelopes.map(({ event }) => event.tags)).toEqual([
+    expect.objectContaining({ chat_operation: "stream", chat_stage: "reconcile", chat_kind: "remote-error" }),
+  ]);
+  await signalDemoSessionChange(page, sessionId);
+  await expect.poll(() => reads).toBe(5);
+  await expect(composer).toBeEditable();
+  await page.clock.runFor(250);
+  expect(envelopes).toHaveLength(1);
+});
+
+test("reports a malformed SSE payload shown in a new draft with safe response metadata", async ({
+  page, context, baseURL,
+}) => {
+  if (baseURL === undefined) throw new Error("Local Demo Playwright baseURL is required");
+
+  const privatePrompt = "Private malformed-stream prompt";
+  const requestId = "c0ffeedd-abcd-4123-8abc-0123456789ab";
+  const envelopes = await interceptChatFailureEnvelopes(page, () => false);
+  await mockWorkspaceDependencies(page);
+  await setWorkspaceCookies(context, baseURL, "en");
+  await context.addCookies([{ name: "demo", value: "true", url: baseURL }]);
+  await page.route("**/api/chat/new", (route) => route.fulfill({
+    headers: { "Content-Type": "text/event-stream", "X-Request-Id": requestId },
+    body: "data: null\n\n",
+  }));
+
+  await page.goto("/chat");
+  await page.getByTestId("chat-composer-input").fill(privatePrompt);
+  await page.getByTestId("chat-submit").click();
+  await expect(page.getByTestId("chat-panel")).toContainText("No response stream available");
+  await expect.poll(() => envelopes.map(({ event }) => event.tags)).toEqual([{
+    service: "web",
+    app_issue: "web.chat.request_failed",
+    chat_operation: "stream",
+    chat_stage: "decode",
+    chat_kind: "invalid-response",
+    http_status: 200,
+  }]);
+  expect(envelopes[0].event.extra).toEqual({ request_id: requestId });
+  expect(envelopes[0].body).not.toContain(privatePrompt);
+});
+
+for (const laterTurn of ["absent", "interrupted"] as const) {
+  test(`keeps a malformed adopted stream quiet when history restores the reply and a later turn is ${laterTurn}`, async ({
+    page, context, baseURL,
+  }) => {
+    if (baseURL === undefined) throw new Error("Local Demo Playwright baseURL is required");
+
+    const sessionId = "session-adopted-malformed-stream";
+    const prompt = "Prompt for the adopted session";
+    const savedReply = "The adopted session recovered its saved answer";
+    const laterError = "Only the later turn was interrupted";
+    const envelopes = await interceptChatFailureEnvelopes(page, () => false);
+    let snapshotReads = 0;
+
+    await page.clock.install();
+    await mockWorkspaceDependencies(page);
+    await setWorkspaceCookies(context, baseURL, "en");
+    await context.addCookies([{ name: "demo", value: "true", url: baseURL }]);
+    await page.route("**/api/chat/new", (route) => route.fulfill({
+      headers: { "Content-Type": "text/event-stream", "X-Chat-Session-Id": sessionId },
+      body: "data: null\n\n",
+    }));
+    await page.route((url) => url.pathname === "/api/chat", async (route) => {
+      snapshotReads += 1;
+      const updatedAt = Date.parse("2026-01-15T10:00:00Z") + snapshotReads;
+      const messages = [
+        snapshotMessage(RUNNING_TURN_ID, "user", prompt, updatedAt, false),
+        snapshotMessage(REPLY_MESSAGE_ID, "assistant", savedReply, updatedAt, false),
+      ];
+      if (laterTurn === "interrupted") {
+        messages.push(
+          snapshotMessage("00000000-0000-4000-8000-000000000004", "user", "A later prompt", updatedAt, false),
+          snapshotMessage("00000000-0000-4000-8000-000000000005", "assistant", laterError, updatedAt, true),
+        );
+      }
+      await route.fulfill({ json: {
+        sessionId,
+        runState: laterTurn === "interrupted" ? "interrupted" : "idle",
+        activeTurnId: null,
+        updatedAt,
+        mainContentInvalidationVersion: 0,
+        messages,
+      } });
+    });
+
+    await page.goto("/chat");
+    await page.getByTestId("chat-composer-input").fill(prompt);
+    await page.getByTestId("chat-submit").click();
+    await expect(page).toHaveURL((url) => url.searchParams.get("session") === sessionId);
+    const panel = page.getByTestId("chat-panel");
+    await expect(panel).toContainText(savedReply);
+    if (laterTurn === "interrupted") {
+      await expect(panel).toContainText(laterError);
+    }
+    await expect(panel).not.toContainText("No response stream available");
+    await expect(page.getByTestId("chat-submit")).toHaveAccessibleName("Send");
+    await page.clock.runFor(250);
+    expect(snapshotReads).toBe(1);
+    expect(envelopes).toHaveLength(0);
+  });
+}
 
 for (const delivery of ["never persists", "is accepted late"] as const) {
   test(`recovers history while the submitted turn ${delivery}`, async ({ page, context, baseURL }) => {
@@ -1423,7 +2192,8 @@ test("a successful catalog retry restores an eligible automatic session after bo
 
   const recoveredSessionId = "session-catalog-recovered";
   const currentActivity = new Date().toISOString();
-  let catalogRequestCount = 0;
+  let retryRequested = false;
+  let retryCatalogRequests = 0;
   let snapshotRequestCount = 0;
   let createRequestCount = 0;
 
@@ -1435,8 +2205,7 @@ test("a successful catalog retry restores an eligible automatic session after bo
     }
   });
   await page.route(/\/api\/chat\/sessions\?/u, async (route): Promise<void> => {
-    catalogRequestCount += 1;
-    if (catalogRequestCount === 1) {
+    if (!retryRequested) {
       await route.fulfill({
         status: 503,
         contentType: "text/plain",
@@ -1444,6 +2213,7 @@ test("a successful catalog retry restores an eligible automatic session after bo
       });
       return;
     }
+    retryCatalogRequests += 1;
     await fulfillCatalog(route, [{
       sessionId: recoveredSessionId,
       title: "Recovered session",
@@ -1474,11 +2244,12 @@ test("a successful catalog retry restores an eligible automatic session after bo
   await expect(page.getByTestId("chat-history-error")).toContainText(
     "Chat session catalog request failed: status=503",
   );
-  expect(catalogRequestCount).toBe(1);
+  expect(retryCatalogRequests).toBe(0);
   expect(snapshotRequestCount).toBe(0);
 
+  retryRequested = true;
   await page.getByTestId("chat-history-open").click();
-  await expect.poll((): number => catalogRequestCount).toBe(2);
+  await expect.poll(() => retryCatalogRequests).toBe(1);
   await expect.poll((): number => snapshotRequestCount).toBe(1);
   await expect(page.getByTestId("chat-history-error")).toHaveCount(0);
   await expect(page).toHaveURL(
@@ -1859,4 +2630,76 @@ test("surfaces an unauthorized explicit session and resolves to a safe catalog r
   await page.getByTestId("chat-history-close").click();
   await expect(page.getByTestId("chat-history-dialog")).not.toBeVisible();
   await expect(page.getByTestId("chat-history-error")).toHaveCount(0);
+});
+
+test("reports the second unavailable session only after its recovery notice is visible", { tag: "@workspace" }, async ({
+  page, context, baseURL,
+}) => {
+  if (baseURL === undefined) throw new Error("Local Demo Playwright baseURL is required");
+
+  const firstUnavailable = "session-first-unavailable";
+  const secondUnavailable = "session-second-unavailable";
+  const safeSession = "session-safe-after-recovery";
+  const secondRequestId = "c0ffeedd-abcd-4123-8abc-0123456789ab";
+  const activity = new Date();
+  const catalog: CatalogSession[] = [
+    { sessionId: safeSession, title: "Safe chat", status: "idle", lastMessageAt: activity.toISOString(), mainContentInvalidationVersion: 0 },
+    { sessionId: secondUnavailable, title: "Second unavailable chat", status: "idle", lastMessageAt: new Date(activity.getTime() - 1_000).toISOString(), mainContentInvalidationVersion: 0 },
+  ];
+  const envelopes = await interceptChatFailureEnvelopes(page, () => false);
+  let recoveryCatalogReads = 0;
+  let firstSessionWasUnavailable = false;
+  let catalogCanRecover = false;
+  let secondSnapshotReads = 0;
+  const secondHistoryEvents = () => envelopes.filter(({ event }) => event.extra?.request_id === secondRequestId);
+
+  await installVisibilityControl(page, "visible");
+  await mockWorkspaceDependencies(page);
+  await setWorkspaceCookies(context, baseURL, "en");
+  await page.route(/\/api\/chat\/sessions\?/u, async (route) => {
+    if (firstSessionWasUnavailable) {
+      recoveryCatalogReads += 1;
+      if (!catalogCanRecover) {
+        await route.fulfill({ status: 503, body: "Synthetic catalog unavailable" });
+        return;
+      }
+    }
+    await fulfillCatalog(route, catalog);
+  });
+  await page.route(/\/api\/chat\?sessionId=/u, async (route) => {
+    const sessionId = new URL(route.request().url()).searchParams.get("sessionId");
+    if (sessionId === firstUnavailable) {
+      firstSessionWasUnavailable = true;
+      await route.fulfill({ status: 403, body: "Forbidden" });
+      return;
+    }
+    if (sessionId === secondUnavailable) {
+      secondSnapshotReads += 1;
+      await route.fulfill({ status: 403, headers: { "X-Request-Id": secondRequestId }, body: "Forbidden" });
+      return;
+    }
+    expect(sessionId).toBe(safeSession);
+    await fulfillSnapshot(route, safeSession, "idle");
+  });
+
+  await page.goto(`/chat?session=${firstUnavailable}`);
+  const notice = page.getByTestId("chat-history-error");
+  await expect(notice).toContainText("Chat session catalog request failed: status=503");
+  await expect.poll(() => envelopes.filter(({ event }) => event.tags.chat_operation === "catalog")).toHaveLength(1);
+  await page.getByTestId(`chat-history-session-${secondUnavailable}`).click();
+
+  await expect.poll(() => secondSnapshotReads).toBe(1);
+  await expect(page.getByTestId(`chat-history-session-${safeSession}`)).toHaveAttribute("aria-current", "true");
+  await expect(notice).toContainText("Chat session catalog request failed: status=503");
+  expect(recoveryCatalogReads).toBe(1);
+  expect(secondHistoryEvents()).toHaveLength(0);
+
+  catalogCanRecover = true;
+  await setTestVisibility(page, "hidden");
+  await setTestVisibility(page, "visible");
+  await expect.poll(() => recoveryCatalogReads).toBe(2);
+  await expect(notice).toHaveText("This chat is unavailable. A safe chat was selected.");
+  await expect.poll(() => secondHistoryEvents().map(({ event }) => event.tags)).toEqual([
+    expect.objectContaining({ chat_operation: "history", chat_stage: "bootstrap", chat_kind: "http", http_status: 403 }),
+  ]);
 });
