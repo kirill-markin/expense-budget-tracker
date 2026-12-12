@@ -11,6 +11,12 @@ export type ChatHistoryNotice = Readonly<{
   }> | null;
 }>;
 
+export type ChatReplyFailureTracking = {
+  reported: boolean;
+};
+
+export type ChatReplyFailuresBySession = Map<string, Map<string | null, ChatReplyFailureTracking>>;
+
 const reportedFailures = new WeakSet<ChatTransportError>();
 
 export const reportVisibleChatFailure = (

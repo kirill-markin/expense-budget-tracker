@@ -8,7 +8,7 @@ import {
   OPENAI_IMAGE_MIME_TYPES,
 } from "@/lib/chatImageFormats";
 import { CHAT_MODEL_ID } from "@/lib/chatModels";
-import type { StoredMessage } from "@/lib/chatHistory";
+import { mergeStreamedAssistantText, type StoredMessage } from "@/lib/chatHistory";
 import { resolveBrowserTimezone } from "@/lib/timezone";
 import type { UnconvertedContentPart } from "@/server/chat/types";
 import type { PendingAttachment } from "../../shell/panel/FileAttachment";
@@ -794,10 +794,11 @@ const findPersistedChatReply = (
   return promptIndex >= 0 && reply?.role === "assistant" ? reply : undefined;
 };
 
-type PersistedChatTurn = Readonly<{
-  isLatest: boolean;
-  reply: "missing" | "answered" | "failed" | "cancelled";
-}>;
+type PersistedChatReply =
+  | Readonly<{ reply: "missing" | "answered" | "cancelled" }>
+  | Readonly<{ reply: "failed"; errorMessage: StoredMessage }>;
+
+type PersistedChatTurn = PersistedChatReply & Readonly<{ isLatest: boolean }>;
 
 export const findPersistedChatTurn = (
   messages: ReadonlyArray<StoredMessage>,
@@ -808,21 +809,22 @@ export const findPersistedChatTurn = (
     return null;
   }
 
-  let reply: PersistedChatTurn["reply"] = "missing";
-  for (let index = promptIndex + 1; index < messages.length; index += 1) {
+  let outcome: PersistedChatReply = { reply: "missing" };
+  let index = promptIndex + 1;
+  for (; index < messages.length; index += 1) {
     const message = messages[index];
     if (message.role === "user") {
-      return { isLatest: false, reply };
+      break;
     }
     if (message.isError && !message.isStopped) {
-      reply = "failed";
-    } else if (reply !== "failed" && message.isStopped) {
-      reply = "cancelled";
-    } else if (reply === "missing") {
-      reply = "answered";
+      outcome = { reply: "failed", errorMessage: message };
+    } else if (outcome.reply !== "failed" && message.isStopped) {
+      outcome = { reply: "cancelled" };
+    } else if (outcome.reply === "missing") {
+      outcome = { reply: "answered" };
     }
   }
-  return { isLatest: true, reply };
+  return { ...outcome, isLatest: index === messages.length };
 };
 
 export const hasPersistedChatReplyText = (
@@ -843,6 +845,34 @@ export const hasPersistedChatReplyText = (
         : saved.streamPosition.itemId === part.streamPosition?.itemId
           && saved.streamPosition.contentIndex === part.streamPosition?.contentIndex)
       && saved.text.startsWith(part.text)));
+};
+
+export const mergeInterruptedChatReplyText = (
+  messages: ReadonlyArray<StoredMessage>,
+  turnId: string,
+  streamedContent: ReadonlyArray<UnconvertedContentPart>,
+): ReadonlyArray<StoredMessage> => {
+  const turn = findPersistedChatTurn(messages, turnId);
+  if (turn?.reply !== "failed") {
+    return messages;
+  }
+
+  const replyIndex = findPersistedChatPromptIndex(messages, turnId) + 1;
+  const reply = messages[replyIndex];
+  if (reply.isError) {
+    const streamedReply: StoredMessage = {
+      role: "assistant",
+      content: streamedContent,
+      timestamp: reply.timestamp,
+      isError: false,
+      isStopped: false,
+    };
+    return [...messages.slice(0, replyIndex), streamedReply, ...messages.slice(replyIndex)];
+  }
+  const content = mergeStreamedAssistantText(reply.content, streamedContent);
+  return content === reply.content
+    ? messages
+    : messages.map((message, index) => index === replyIndex ? { ...message, content } : message);
 };
 
 export type ChatExactTurnOwnership = Readonly<{

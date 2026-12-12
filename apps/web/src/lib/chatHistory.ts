@@ -196,6 +196,38 @@ export const appendAssistantTextContent = (
   });
 };
 
+export const mergeStreamedAssistantText = (
+  savedContent: ReadonlyArray<UnconvertedContentPart>,
+  streamedContent: ReadonlyArray<UnconvertedContentPart>,
+): ReadonlyArray<UnconvertedContentPart> => {
+  const savedText = savedContent.filter((part) => part.type === "text");
+  const streamedText = streamedContent.filter((part) => part.type === "text");
+  let mergedContent = savedContent;
+  for (const [index, streamed] of streamedText.entries()) {
+    if (!isOrderedAssistantPart(streamed)) {
+      continue;
+    }
+    let savedIndex = findTextPartIndex(mergedContent, streamed.streamPosition);
+    const savedByOrder = savedText[index];
+    if (savedIndex < 0 && savedByOrder !== undefined && savedByOrder.streamPosition === undefined) {
+      savedIndex = mergedContent.indexOf(savedByOrder);
+    }
+
+    const saved = mergedContent[savedIndex];
+    if (saved === undefined) {
+      mergedContent = insertOrderedAssistantPart(mergedContent, streamed);
+    } else if (
+      saved.type === "text"
+      && streamed.text.length > saved.text.length
+      && streamed.text.startsWith(saved.text)
+    ) {
+      mergedContent = mergedContent.map((part, partIndex) =>
+        partIndex === savedIndex ? { ...saved, text: streamed.text } : part);
+    }
+  }
+  return mergedContent;
+};
+
 export const upsertToolCallContent = (
   content: ReadonlyArray<UnconvertedContentPart>,
   toolCall: ToolCallContentPart,

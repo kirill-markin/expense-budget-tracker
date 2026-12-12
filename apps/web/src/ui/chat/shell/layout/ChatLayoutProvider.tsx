@@ -12,6 +12,7 @@ import {
   type Dispatch,
   type ReactElement,
   type ReactNode,
+  type RefObject,
   type SetStateAction,
 } from "react";
 
@@ -53,6 +54,7 @@ import {
   type ChatDraftScope,
 } from "./chatDraftStorage";
 import { useChatViewport } from "./chatViewport";
+import type { ChatReplyFailuresBySession } from "../../reportVisibleChatFailure";
 
 type ChatLayoutContextValue = Readonly<{
   isOpen: boolean;
@@ -60,6 +62,7 @@ type ChatLayoutContextValue = Readonly<{
   chatWidth: number;
   setChatWidth: (width: number) => void;
   chatWorkspace: ChatWorkspaceController;
+  replyFailuresBySessionRef: RefObject<ChatReplyFailuresBySession>;
   chatLayoutScopeToken: ChatLayoutScopeToken;
   isChatLayoutScopeCurrent: (token: ChatLayoutScopeToken) => boolean;
   chatTargetAdoptionTransition: ChatTargetAdoptionTransition | null;
@@ -597,6 +600,7 @@ const ScopedChatLayoutProvider = (
     scopeKey,
   } = props;
   const chatWorkspace = useChatWorkspaceController({ scope: stableDraftScope });
+  const replyFailuresBySessionRef = useRef<ChatReplyFailuresBySession>(new Map());
   const selectedWorkspaceTarget = chatWorkspace.state.target;
   const chatTargetKey = getChatTargetKey(selectedWorkspaceTarget);
   const selectedDraftStorageKey = getChatDraftStorageKey(
@@ -1539,6 +1543,7 @@ const ScopedChatLayoutProvider = (
       chatWidth,
       setChatWidth,
       chatWorkspace,
+      replyFailuresBySessionRef,
       chatLayoutScopeToken,
       isChatLayoutScopeCurrent,
       chatTargetAdoptionTransition,

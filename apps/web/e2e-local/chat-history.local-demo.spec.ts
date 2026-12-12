@@ -1630,7 +1630,8 @@ test("preserves the adopted draft reply until the saved first answer arrives", a
   const prompt = "Start a new chat.";
   const shorterReply = "The first answer";
   const streamedReply = `${shorterReply} has more visible text.`;
-  const finalReply = `${streamedReply} This is the saved final reply.`;
+  const finalReply = "The saved final reply supersedes the streamed draft.";
+  const newerTurnError = "A later turn was independently interrupted.";
   const releaseRunningSnapshot = createDeferred();
   const releaseFinalSnapshot = createDeferred();
   let reads = 0;
@@ -1661,7 +1662,7 @@ test("preserves the adopted draft reply until the saved first answer arrives", a
     const updatedAt = Date.parse("2026-01-15T10:00:00Z") + reads;
     await route.fulfill({ json: {
       sessionId,
-      runState: isRunning ? "running" : "idle",
+      runState: isRunning ? "running" : "interrupted",
       activeTurnId: isRunning ? RUNNING_TURN_ID : null,
       updatedAt,
       mainContentInvalidationVersion: 0,
@@ -1682,6 +1683,10 @@ test("preserves the adopted draft reply until the saved first answer arrives", a
           isError: false,
           isStopped: false,
         },
+        ...(isRunning ? [] : [
+          snapshotMessage(PREVIOUS_MESSAGE_ID, "user", "A later prompt", updatedAt, false),
+          snapshotMessage("00000000-0000-4000-8000-000000000004", "assistant", newerTurnError, updatedAt, true),
+        ]),
       ],
     } });
   });
@@ -1709,11 +1714,241 @@ test("preserves the adopted draft reply until the saved first answer arrives", a
 
     releaseFinalSnapshot.resolve();
     await expect(panel.getByText(finalReply, { exact: true })).toBeVisible();
+    await expect(panel).toContainText(newerTurnError);
+    await expect(panel).not.toContainText(streamedReply);
     await expect(submit).toHaveAccessibleName("Send");
     expect(posts).toBe(1);
   } finally {
     releaseRunningSnapshot.resolve();
     releaseFinalSnapshot.resolve();
+  }
+});
+
+for (const hasNewerTurn of [false, true]) {
+  const scenario = hasNewerTurn ? "with a newer running turn" : "with no newer turn";
+  test(`keeps the live text and saved error for the exact interrupted reply ${scenario}`, async ({
+    page, context, baseURL,
+  }) => {
+    if (baseURL === undefined) throw new Error("Local Demo Playwright baseURL is required");
+
+    const sessionId = "session-snapshot-interrupted-reply";
+    const shorterReply = "The streamed answer";
+    const streamedReply = `${shorterReply} extended past the saved draft.`;
+    const savedError = "The server restarted before the answer finished.";
+    const errorWithoutDraft = "The server restarted before writing a draft.";
+    const newerTurnId = "00000000-0000-4000-8000-000000000004";
+    const newerReplyId = "00000000-0000-4000-8000-000000000005";
+    const newerPrompt = "Write a follow-up";
+    const newerReply = "This is the saved follow-up.";
+    const streamPosition = {
+      itemId: "assistant-output",
+      responseIndex: 0,
+      outputIndex: 0,
+      contentIndex: 0,
+      sequenceNumber: 1,
+    };
+    const envelopes = await interceptChatFailureEnvelopes(page, () => false);
+    let includeDraft = true;
+    let reads = 0;
+
+    await mockWorkspaceDependencies(page);
+    await setWorkspaceCookies(context, baseURL, "en");
+    await context.addCookies([{ name: "demo", value: "true", url: baseURL }]);
+    await page.route((url) => url.pathname === "/api/chat", async (route) => {
+      expect(route.request().method()).toBe("GET");
+      expect(new URL(route.request().url()).searchParams.get("sessionId")).toBe(sessionId);
+      reads += 1;
+      const updatedAt = Date.parse("2026-01-15T10:00:00Z") + reads;
+      const messages = [snapshotMessage(RUNNING_TURN_ID, "user", "Write an answer", updatedAt, false)];
+      if (includeDraft) {
+        messages.push({
+          ...snapshotMessage(REPLY_MESSAGE_ID, "assistant", shorterReply, updatedAt, false),
+          content: [{ type: "text", text: shorterReply, streamPosition }],
+        });
+      }
+      messages.push(snapshotMessage(
+        PREVIOUS_MESSAGE_ID, "assistant", includeDraft ? savedError : errorWithoutDraft, updatedAt, true,
+      ));
+      if (hasNewerTurn) {
+        messages.push(snapshotMessage(newerTurnId, "user", newerPrompt, updatedAt, false));
+        if (!includeDraft) {
+          messages.push(snapshotMessage(newerReplyId, "assistant", newerReply, updatedAt, false));
+        }
+      }
+      const newerTurnIsRunning = hasNewerTurn && includeDraft;
+      await route.fulfill({ json: {
+        sessionId,
+        runState: newerTurnIsRunning ? "running" : hasNewerTurn ? "idle" : "interrupted",
+        activeTurnId: newerTurnIsRunning ? newerTurnId : null,
+        updatedAt,
+        mainContentInvalidationVersion: 0,
+        messages,
+      } });
+    });
+
+    await page.goto("/chat");
+    const panel = page.getByTestId("chat-panel");
+    const submit = page.getByTestId("chat-submit");
+    const composer = page.getByTestId("chat-composer-input");
+    await expect(composer).toBeEditable();
+    await page.evaluate(({ sessionId, streamedReply, streamPosition }): void => {
+      const originalFetch = window.fetch.bind(window);
+      window.fetch = async (input, init): Promise<Response> => {
+        if (input !== "/api/chat/new" || init?.method !== "POST") {
+          return originalFetch(input, init);
+        }
+        const body = new ReadableStream<Uint8Array>({
+          start(controller): void {
+            const frame = JSON.stringify({ type: "delta", text: streamedReply, ...streamPosition });
+            controller.enqueue(new TextEncoder().encode(`data: ${frame}\n\n`));
+            init.signal?.addEventListener("abort", () => controller.error(init.signal?.reason), { once: true });
+          },
+        });
+        return new Response(body, {
+          headers: { "Content-Type": "text/event-stream", "X-Chat-Session-Id": sessionId },
+        });
+      };
+    }, { sessionId, streamedReply, streamPosition });
+    await composer.fill("Write an answer");
+    await submit.click();
+    await expect(panel).toContainText(streamedReply);
+    await expect(submit).toHaveAccessibleName("Stop");
+    expect(reads).toBe(0);
+    expect(envelopes).toHaveLength(0);
+
+    await signalDemoSessionChange(page, sessionId);
+    await expect(panel.getByText(savedError, { exact: true })).toBeVisible();
+    await expect(panel.getByText(streamedReply, { exact: true })).toBeVisible();
+    await expect(submit).toHaveAccessibleName(hasNewerTurn ? "Stop" : "Send");
+    const replyTags = {
+      chat_operation: "stream",
+      chat_stage: "reconcile",
+      chat_kind: hasNewerTurn ? "remote-error" : "interrupted",
+    };
+    await expect.poll(() => envelopes.map(({ event }) => event.tags)).toEqual([
+      expect.objectContaining(replyTags),
+    ]);
+    for (const privateValue of [sessionId, RUNNING_TURN_ID, streamedReply, savedError]) {
+      expect(envelopes[0].body).not.toContain(privateValue);
+    }
+
+    includeDraft = false;
+    await signalDemoSessionChange(page, sessionId);
+    await expect(panel).toContainText(errorWithoutDraft);
+    await expect(panel.getByText(streamedReply, { exact: true })).toBeVisible();
+    if (hasNewerTurn) {
+      await expect(panel).toContainText(newerPrompt);
+      await expect(panel).toContainText(newerReply);
+    }
+    await expect(submit).toHaveAccessibleName("Send");
+    expect(envelopes).toHaveLength(1);
+  });
+}
+
+test("reports the exact followed reply only when the workspace sidebar reopens", { tag: "@workspace" }, async ({
+  page, context, baseURL,
+}) => {
+  if (baseURL === undefined) throw new Error("Local Demo Playwright baseURL is required");
+
+  const sessionId = "session-sidebar-followed-turn";
+  const prompt = "Follow my sidebar reply";
+  const partialReply = "The sidebar reply is running.";
+  const savedError = "The followed sidebar reply was interrupted.";
+  const historicalError = "An unfollowed historical reply failed.";
+  const historicalTurnId = "00000000-0000-4000-8000-000000000004";
+  const historicalReplyId = "00000000-0000-4000-8000-000000000005";
+  const releaseReopenedSnapshot = createDeferred();
+  const envelopes = await interceptChatFailureEnvelopes(page, () => false);
+  let running = true;
+  let reads = 0;
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.clock.install();
+  await mockWorkspaceDependencies(page);
+  await page.addInitScript((invalidationChannel): void => {
+    const post = BroadcastChannel.prototype.postMessage;
+    BroadcastChannel.prototype.postMessage = function (message: InvalidationMessage): void {
+      if (this.name === invalidationChannel && message.version === 1) {
+        // Queue a discrete close in the same task as the snapshot update.
+        document.querySelector<HTMLButtonElement>('[data-testid="chat-sidebar-close"]')?.click();
+      }
+      post.call(this, message);
+    };
+  }, INVALIDATION_STORAGE_KEY);
+  await setWorkspaceCookies(context, baseURL, "en");
+  await context.addCookies([{ name: "chat-open", value: "true", url: baseURL }]);
+  await page.route(/\/api\/chat\/sessions\?/u, async (route) => {
+    await fulfillCatalog(route, [{
+      sessionId,
+      title: prompt,
+      lastMessageAt: new Date().toISOString(),
+      status: running ? "running" : "interrupted",
+      mainContentInvalidationVersion: 0,
+    }]);
+  });
+  await page.route((url) => url.pathname === "/api/chat", async (route) => {
+    expect(route.request().method()).toBe("GET");
+    expect(new URL(route.request().url()).searchParams.get("sessionId")).toBe(sessionId);
+    reads += 1;
+    if (reads > 2) {
+      await releaseReopenedSnapshot.promise;
+    }
+    const updatedAt = Date.parse("2026-01-15T10:00:00Z") + reads;
+    const messages = [
+      snapshotMessage(historicalTurnId, "user", "Historical prompt", updatedAt, false),
+      snapshotMessage(historicalReplyId, "assistant", historicalError, updatedAt, true),
+      snapshotMessage(RUNNING_TURN_ID, "user", prompt, updatedAt, false),
+      snapshotMessage(REPLY_MESSAGE_ID, "assistant", running ? partialReply : savedError, updatedAt, !running),
+    ];
+    await route.fulfill({ json: {
+      sessionId,
+      runState: running ? "running" : "interrupted",
+      activeTurnId: running ? RUNNING_TURN_ID : null,
+      updatedAt,
+      mainContentInvalidationVersion: running ? 0 : 1,
+      messages,
+    } });
+  });
+
+  await page.goto("/");
+  const panel = page.getByTestId("chat-panel");
+  const close = page.getByTestId("chat-sidebar-close");
+  const open = page.getByTestId("chat-sidebar-open");
+  await expect(panel).toContainText(partialReply);
+  await expect(panel).toContainText(historicalError);
+  expect(reads).toBe(1);
+
+  try {
+    running = false;
+    await page.clock.fastForward(10_000);
+    await expect(panel).toHaveCount(0);
+    await page.clock.runFor(250);
+    expect(reads).toBe(2);
+    expect(envelopes).toHaveLength(0);
+
+    await open.click();
+    await expect.poll(() => reads).toBeGreaterThan(2);
+    await expect(panel).not.toContainText(savedError);
+    expect(envelopes).toHaveLength(0);
+
+    releaseReopenedSnapshot.resolve();
+    await expect(panel).toContainText(savedError);
+    await expect(panel).toContainText(historicalError);
+    await expect.poll(() => envelopes.map(({ event }) => event.tags)).toEqual([
+      expect.objectContaining({ chat_operation: "stream", chat_stage: "bootstrap", chat_kind: "interrupted" }),
+    ]);
+
+    await close.click();
+    await expect(panel).toHaveCount(0);
+    await open.click();
+    await expect(panel).toContainText(savedError);
+    await page.clock.runFor(250);
+    expect(envelopes).toHaveLength(1);
+    for (const privateValue of [sessionId, RUNNING_TURN_ID, historicalTurnId, partialReply, savedError, historicalError]) {
+      expect(envelopes[0].body).not.toContain(privateValue);
+    }
+  } finally {
+    releaseReopenedSnapshot.resolve();
   }
 });
 

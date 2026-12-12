@@ -5,6 +5,7 @@ import {
   useEffect,
   useReducer,
   useRef,
+  type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
 import type { ChatRequestFailureMetadata } from "@expense-budget-tracker/sentry-policy";
@@ -18,7 +19,12 @@ import type { StreamPosition, UnconvertedContentPart } from "@/server/chat/types
 import type { PendingAttachment } from "../../shell/panel/FileAttachment";
 import type { ChatSessionSnapshot } from "../bootstrap/chatSessionSnapshot";
 import { ChatTransportError } from "../../chatRequestFailure";
-import { reportVisibleChatFailure, type ChatHistoryNotice } from "../../reportVisibleChatFailure";
+import {
+  reportVisibleChatFailure,
+  type ChatHistoryNotice,
+  type ChatReplyFailureTracking,
+  type ChatReplyFailuresBySession,
+} from "../../reportVisibleChatFailure";
 import {
   ACTIVE_RUN_SNAPSHOT_POLL_INTERVAL_MS,
   shouldSuppressStreamFailure,
@@ -62,6 +68,7 @@ import {
   isChatStopSettlementOwned,
   isChatTurnCancellationSettlementOwned,
   isChatTurnOwnerForSession,
+  mergeInterruptedChatReplyText,
   postStopChatSession,
   prepareChatSendRequest,
   reconcileConfirmedChatStopSnapshot,
@@ -106,6 +113,7 @@ type UseChatSessionControllerParams = Readonly<{
   target: ChatTarget;
   selectionEpoch: number;
   isWorkspaceReady: boolean;
+  replyFailuresBySessionRef: RefObject<ChatReplyFailuresBySession>;
   isSelectionCurrent: (
     target: ChatTarget,
     selectionEpoch: number,
@@ -178,10 +186,6 @@ type ChatSnapshotLoadResult =
 
 type ChatHistoryStage = Extract<ChatRequestFailureMetadata["stage"], "bootstrap" | "retry" | "poll" | "reconcile">;
 
-type ChatReplyFailureTracking = {
-  reported: boolean;
-};
-
 const reportReplyFailure = (
   reply: ChatReplyFailureTracking,
   operation: "send" | "new-session" | "stream",
@@ -213,38 +217,23 @@ type StreamedChatReply = Readonly<{
   content: ReadonlyArray<UnconvertedContentPart>;
 }>;
 
+type SavedChatReplyFailure = Readonly<{
+  guard: ChatSelectionGuard;
+  reply: ChatReplyFailureTracking;
+  stage: ChatHistoryStage;
+  kind: "interrupted" | "remote-error";
+}>;
+
 const createChatStreamedReplyRecorder = () => {
   let content: ReadonlyArray<UnconvertedContentPart> = [];
-  return {
-    append(text: string, streamPosition: StreamPosition): void {
-      content = appendAssistantTextContent(content, { text, streamPosition });
-    },
-    capture(
-      sessionId: string,
-      selectionEpoch: number,
-      turnId: string | null,
-    ): StreamedChatReply | null {
-      return content.length === 0
-        ? null
-        : { sessionId, selectionEpoch, turnId, content };
-    },
+  return (text: string, streamPosition: StreamPosition): ReadonlyArray<UnconvertedContentPart> => {
+    content = appendAssistantTextContent(content, { text, streamPosition });
+    return content;
   };
 };
 
 const findFirstPersistedChatTurnId = (messages: ReadonlyArray<StoredMessage>): string | null =>
   messages.find((message) => message.role === "user")?.messageId ?? null;
-
-const isSnapshotBehindStreamedChatReply = (
-  snapshot: ChatSessionSnapshot,
-  reply: StreamedChatReply,
-): boolean => {
-  // A fresh chat's first user message carries the server-assigned turn ID.
-  const turnId = reply.turnId
-    ?? findFirstPersistedChatTurnId(snapshot.messages);
-  return turnId !== null
-    && snapshot.activeTurnId === turnId
-    && !hasPersistedChatReplyText(snapshot.messages, turnId, reply.content);
-};
 
 type PendingChatTurnCancellation = OwnedChatTurn;
 
@@ -316,6 +305,7 @@ export const useChatSessionController = (
   params: UseChatSessionControllerParams,
 ): ChatSessionController => {
   const { t } = useTranslation();
+  const { replyFailuresBySessionRef } = params;
   const {
     messages,
     replaceMessages,
@@ -345,9 +335,7 @@ export const useChatSessionController = (
   const pendingChatTransportRef = useRef<AbortController | null>(null);
   const activeChatTurnRef = useRef<OwnedChatTurn | null>(null);
   const streamedChatReplyRef = useRef<StreamedChatReply | null>(null);
-  const replyFailuresBySessionRef = useRef(
-    new Map<string, Map<string | null, ChatReplyFailureTracking>>(),
-  );
+  const savedReplyFailuresRef = useRef(new WeakMap<StoredMessage, SavedChatReplyFailure>());
   const pendingChatTurnCancellationRef =
     useRef<PendingChatTurnCancellation | null>(null);
   const confirmedChatTurnCancellationRef =
@@ -396,7 +384,7 @@ export const useChatSessionController = (
     const reply = { reported: false };
     replies.set(persistedTurnId, reply);
     return reply;
-  }, []);
+  }, [replyFailuresBySessionRef]);
 
   useEffect(() => {
     stateRef.current = state;
@@ -460,6 +448,13 @@ export const useChatSessionController = (
     abortController.abort();
   }, []);
 
+  const isTranscriptDisplayReady =
+    transcriptSelectionEpochRef.current === params.selectionEpoch
+    && (
+      state.bootstrapStatus !== "loading"
+      || state.lastSnapshotUpdatedAt !== null
+      || state.historyFailure !== null
+    );
   const isAssistantRunActive = selectIsAssistantRunActive(state);
   const isStopping = selectIsSelectedSessionStopping(state);
   const composerAction: ChatComposerAction = state.currentSessionId === null
@@ -751,11 +746,23 @@ export const useChatSessionController = (
       }
     }
 
+    const recordedReply = streamedChatReplyRef.current;
+    const streamedReply = recordedReply?.sessionId === sessionId
+      && recordedReply.selectionEpoch === guard.selectionEpoch
+      ? recordedReply
+      : null;
+    // A fresh chat's first user message carries the server-assigned turn ID.
+    const streamedTurnId = streamedReply === null
+      ? null
+      : streamedReply.turnId ?? findFirstPersistedChatTurnId(payload.messages);
+    const streamedTurnFailed = streamedTurnId !== null
+      && findPersistedChatTurn(payload.messages, streamedTurnId)?.reply === "failed";
+
     if (
       selectedLiveStream !== null
       && !isPendingTurnUnresolved
       && !retainsExactTurnStream
-      && (payload.runState !== "running" || pendingChatTurn !== null)
+      && (payload.runState !== "running" || pendingChatTurn !== null || streamedTurnFailed)
       && !isSelectedStreamRetainedByStop(
         selectedLiveStream,
         sessionId,
@@ -770,11 +777,11 @@ export const useChatSessionController = (
       dispatchAction({ type: "live_stream_disconnected" });
     }
 
-    const streamedReply = streamedChatReplyRef.current;
-    const isSavedReplyBehindStream = streamedReply?.sessionId === sessionId
-      && streamedReply.selectionEpoch === guard.selectionEpoch
+    const isSavedReplyBehindStream = streamedReply !== null
+      && streamedTurnId !== null
       && payload.runState === "running"
-      && isSnapshotBehindStreamedChatReply(payload, streamedReply);
+      && payload.activeTurnId === streamedTurnId
+      && !hasPersistedChatReplyText(payload.messages, streamedTurnId, streamedReply.content);
     const shouldReplaceHistory = !isPendingTurnUnresolved
       && !retainsExactTurnStream
       && !isSavedReplyBehindStream
@@ -795,10 +802,18 @@ export const useChatSessionController = (
       "snapshot",
     );
 
-    const appliedMessages = stoppedHistory ?? (shouldReplaceHistory ? payload.messages : null);
+    const reconciledMessages = shouldReplaceHistory && streamedTurnFailed
+      && streamedReply !== null && streamedTurnId !== null
+      ? mergeInterruptedChatReplyText(payload.messages, streamedTurnId, streamedReply.content)
+      : payload.messages;
+    const appliedMessages = stoppedHistory ?? (shouldReplaceHistory ? reconciledMessages : null);
     if (appliedMessages !== null) {
-      streamedChatReplyRef.current = null;
-      replaceMessages(appliedMessages);
+      streamedChatReplyRef.current = stoppedHistory === null
+        && streamedReply !== null
+        && streamedTurnId !== null
+        && (streamedTurnFailed || payload.activeTurnId === streamedTurnId)
+        ? { ...streamedReply, turnId: streamedTurnId }
+        : null;
 
       const replies = replyFailuresBySessionRef.current.get(sessionId);
       if (replies !== undefined) {
@@ -811,15 +826,14 @@ export const useChatSessionController = (
             continue;
           }
           if (persistedTurn.reply === "failed") {
-            reportReplyFailure(reply, "stream", new ChatTransportError(
-              "Chat history delivered an error for a followed reply",
-              {
-                stage,
-                kind: persistedTurn.isLatest && payload.runState === "interrupted"
-                  ? "interrupted"
-                  : "remote-error",
-              },
-            ));
+            savedReplyFailuresRef.current.set(persistedTurn.errorMessage, {
+              guard,
+              reply,
+              stage,
+              kind: persistedTurn.isLatest && payload.runState === "interrupted"
+                ? "interrupted"
+                : "remote-error",
+            });
           } else if (turnId !== payload.activeTurnId) {
             replies.delete(turnId);
           }
@@ -828,6 +842,7 @@ export const useChatSessionController = (
           replyFailuresBySessionRef.current.delete(sessionId);
         }
       }
+      replaceMessages(appliedMessages);
     }
 
     return {
@@ -841,10 +856,28 @@ export const useChatSessionController = (
     isSelectedStreamRetainedByStop,
     params.observeSessionInvalidation,
     publishChatHistoryFailure,
+    replyFailuresBySessionRef,
     replaceMessages,
     t,
     watchReplyFailure,
   ]);
+
+  useEffect(() => {
+    if (!isTranscriptDisplayReady) {
+      return;
+    }
+    for (const message of messages) {
+      const failure = savedReplyFailuresRef.current.get(message);
+      if (failure === undefined || !isGuardCurrent(failure.guard)) {
+        continue;
+      }
+      savedReplyFailuresRef.current.delete(message);
+      reportReplyFailure(failure.reply, "stream", new ChatTransportError(
+        "Chat history delivered an error for a followed reply",
+        { stage: failure.stage, kind: failure.kind },
+      ));
+    }
+  }, [isGuardCurrent, isTranscriptDisplayReady, messages]);
 
   useEffect(() => {
     if (
@@ -1107,7 +1140,7 @@ export const useChatSessionController = (
         pendingChatTurn.guard.selectionEpoch;
       activeStreamUnadoptedDraftIdRef.current = null;
       activeStreamAdoptedSessionIdRef.current = pendingChatTurn.sessionId;
-      const streamedReply = createChatStreamedReplyRecorder();
+      const recordStreamedReply = createChatStreamedReplyRecorder();
       const streamResult = await streamChatResponse({
         url: "/api/chat",
         requestBody: pendingChatTurn.requestBody,
@@ -1118,8 +1151,17 @@ export const useChatSessionController = (
         t,
         handlers: {
           appendAssistantChunk: (text, streamPosition): void => {
-            if (isOwnerCurrent()) {
-              streamedReply.append(text, streamPosition);
+            if (
+              isOwnerCurrent()
+              && activeStreamAbortRef.current === attemptAbortController
+              && !attemptAbortController.signal.aborted
+            ) {
+              streamedChatReplyRef.current = {
+                sessionId: pendingChatTurn.sessionId,
+                selectionEpoch: pendingChatTurn.guard.selectionEpoch,
+                turnId: pendingChatTurn.turnId,
+                content: recordStreamedReply(text, streamPosition),
+              };
               appendAssistantChunk(text, streamPosition);
             }
           },
@@ -1177,11 +1219,6 @@ export const useChatSessionController = (
       if (!isOwnerCurrent()) {
         return;
       }
-      streamedChatReplyRef.current = streamedReply.capture(
-        pendingChatTurn.sessionId,
-        pendingChatTurn.guard.selectionEpoch,
-        pendingChatTurn.turnId,
-      );
       if (streamResult.requestAcceptance === "accepted") {
         pendingChatTurnRef.current = {
           ...pendingChatTurn,
@@ -1316,6 +1353,7 @@ export const useChatSessionController = (
     params.observeSessionInvalidation,
     params.refreshCatalog,
     publishSessionChange,
+    replyFailuresBySessionRef,
     replaceMessages,
     t,
     upsertReasoningSummary,
@@ -1574,6 +1612,42 @@ export const useChatSessionController = (
     pendingChatTurnRunner,
   ]);
 
+  useEffect(() => {
+    isControllerMountedRef.current = true;
+    return () => {
+      isControllerMountedRef.current = false;
+      stopOperationRef.current?.abortController.abort();
+      stopOperationRef.current = null;
+      abortSelectedSessionPoll();
+      stopSnapshotReconciliationRef.current?.abortController.abort();
+      stopSnapshotReconciliationRef.current = null;
+      confirmedChatTurnCancellationRef.current = null;
+      pendingChatTurnRef.current?.retryAbortController.abort();
+      pendingChatTurnRunner.cancelActive();
+      pendingChatTurnCancellationRunner.cancelActive();
+      if (
+        activeStreamAbortRef.current !== null
+        && shouldAbortChatStreamForControllerCleanup(
+          activeStreamUnadoptedDraftIdRef.current,
+        )
+      ) {
+        activeStreamAbortRef.current.abort();
+        activeStreamAbortRef.current = null;
+        activeStreamSelectionEpochRef.current = null;
+        activeStreamUnadoptedDraftIdRef.current = null;
+        activeStreamAdoptedSessionIdRef.current = null;
+      }
+      for (const abortController of snapshotAbortControllersRef.current) {
+        abortController.abort();
+      }
+      snapshotAbortControllersRef.current.clear();
+    };
+  }, [
+    abortSelectedSessionPoll,
+    pendingChatTurnCancellationRunner,
+    pendingChatTurnRunner,
+  ]);
+
   // The selection epoch is the lifecycle key. Same-epoch draft adoption is
   // an in-place target rekey and must not restart or detach this stream.
   useEffect(() => {
@@ -1647,42 +1721,6 @@ export const useChatSessionController = (
   const retryHistory = useCallback((): void => {
     retrySelectedHistoryRef.current?.();
   }, []);
-
-  useEffect(() => {
-    isControllerMountedRef.current = true;
-    return () => {
-      isControllerMountedRef.current = false;
-      stopOperationRef.current?.abortController.abort();
-      stopOperationRef.current = null;
-      abortSelectedSessionPoll();
-      stopSnapshotReconciliationRef.current?.abortController.abort();
-      stopSnapshotReconciliationRef.current = null;
-      confirmedChatTurnCancellationRef.current = null;
-      pendingChatTurnRef.current?.retryAbortController.abort();
-      pendingChatTurnRunner.cancelActive();
-      pendingChatTurnCancellationRunner.cancelActive();
-      if (
-        activeStreamAbortRef.current !== null
-        && shouldAbortChatStreamForControllerCleanup(
-          activeStreamUnadoptedDraftIdRef.current,
-        )
-      ) {
-        activeStreamAbortRef.current.abort();
-        activeStreamAbortRef.current = null;
-        activeStreamSelectionEpochRef.current = null;
-        activeStreamUnadoptedDraftIdRef.current = null;
-        activeStreamAdoptedSessionIdRef.current = null;
-      }
-      for (const abortController of snapshotAbortControllersRef.current) {
-        abortController.abort();
-      }
-      snapshotAbortControllersRef.current.clear();
-    };
-  }, [
-    abortSelectedSessionPoll,
-    pendingChatTurnCancellationRunner,
-    pendingChatTurnRunner,
-  ]);
 
   useEffect(() => {
     if (
@@ -1990,7 +2028,7 @@ export const useChatSessionController = (
       params.observeSessionInvalidation(sessionId, 0, "snapshot");
     };
 
-    const streamedReply = createChatStreamedReplyRecorder();
+    const recordStreamedReply = createChatStreamedReplyRecorder();
     const streamResult = await streamChatResponse({
       url: transport.url,
       requestBody: transport.requestBody,
@@ -2001,8 +2039,20 @@ export const useChatSessionController = (
       t,
       handlers: {
         appendAssistantChunk: (text, streamPosition): void => {
-          if (isControllerMountedRef.current && isGuardCurrent(runGuard)) {
-            streamedReply.append(text, streamPosition);
+          if (
+            isControllerMountedRef.current
+            && isGuardCurrent(runGuard)
+            && activeStreamAbortRef.current === abortController
+            && !abortController.signal.aborted
+          ) {
+            if (runGuard.target.kind === "session") {
+              streamedChatReplyRef.current = {
+                sessionId: runGuard.target.sessionId,
+                selectionEpoch: runGuard.selectionEpoch,
+                turnId: null,
+                content: recordStreamedReply(text, streamPosition),
+              };
+            }
             appendAssistantChunk(text, streamPosition);
           }
         },
@@ -2093,11 +2143,6 @@ export const useChatSessionController = (
       streamResult.requestAcceptance === "accepted"
       && runGuard.target.kind === "session"
     ) {
-      streamedChatReplyRef.current = streamedReply.capture(
-        runGuard.target.sessionId,
-        runGuard.selectionEpoch,
-        null,
-      );
       publishSessionChange(runGuard.target.sessionId);
     }
 
@@ -2444,13 +2489,7 @@ export const useChatSessionController = (
     messages,
     runState: state.runState,
     isHistoryLoaded: state.isHistoryLoaded,
-    isTranscriptDisplayReady:
-      transcriptSelectionEpochRef.current === params.selectionEpoch
-      && (
-        state.bootstrapStatus !== "loading"
-        || state.lastSnapshotUpdatedAt !== null
-        || state.historyFailure !== null
-      ),
+    isTranscriptDisplayReady,
     historyFailure: transcriptSelectionEpochRef.current === params.selectionEpoch
       ? state.historyFailure
       : null,
