@@ -649,12 +649,14 @@ export const ChatPanel = (props: Props): ReactElement => {
     runState,
     isHistoryLoaded,
     isTranscriptDisplayReady,
+    historyFailure,
     isAssistantRunActive,
     isLiveStreamConnected,
     isStopping,
     composerAction,
     sendMessage,
     stopMessage,
+    retryHistory,
   } = useChatSessionController({
     workspaceId,
     target: chatWorkspace.state.target,
@@ -1830,7 +1832,7 @@ export const ChatPanel = (props: Props): ReactElement => {
     : copyStatus === "error"
       ? t("chat.copyFailed")
       : t("chat.copyTranscript");
-  const transcriptActionsDisabled = !isHistoryLoaded || messages.length === 0;
+  const transcriptActionsDisabled = !isTranscriptDisplayReady || messages.length === 0;
   const dictationStatusLabel = dictationState === "requesting_permission"
     ? t("chat.dictationWaitingPermission")
     : dictationState === "recording"
@@ -1894,6 +1896,25 @@ export const ChatPanel = (props: Props): ReactElement => {
         selectionEpoch={chatWorkspace.selectionEpoch}
         isDisplayReady={isTranscriptDisplayReady}
       />
+      {historyFailure !== null && (
+        <div className={styles.snapshotNotice}>
+          <span role="alert" data-testid="chat-snapshot-notice">
+            {historyFailure === "workspace_reload_required"
+              ? t("chat.historyWorkspaceReload")
+              : t("chat.historyRefreshFailed")}
+          </span>
+          {historyFailure === "retry" && (
+            <button
+              className={styles.snapshotRetry}
+              data-testid="chat-snapshot-retry"
+              type="button"
+              onClick={retryHistory}
+            >
+              {t("chat.historyRetry")}
+            </button>
+          )}
+        </div>
+      )}
       <ChatComposer
         key={composerLifecycleKey}
         inputText={inputText}

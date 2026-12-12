@@ -127,6 +127,38 @@ test("workspace reload conflicts keep history blocked", (): void => {
   assert.equal(blockedState.currentSessionId, "session-a");
   assert.equal(blockedState.bootstrapStatus, "blocked");
   assert.equal(blockedState.isHistoryLoaded, false);
+  assert.equal(blockedState.historyFailure, "workspace_reload_required");
+});
+
+test("a failed refresh keeps the run active and the notice until history is applied or selection changes", (): void => {
+  const selected = reduceChatSessionControllerState(
+    createInitialChatSessionControllerState(),
+    { type: "selection_changed", sessionId: "session-a" },
+  );
+  const snapshot = {
+    type: "snapshot_applied",
+    sessionId: "session-a",
+    runState: "running",
+    updatedAt: 20,
+    mainContentInvalidationVersion: 0,
+  } as const;
+  const running = reduceChatSessionControllerState(selected, snapshot);
+  const failed = reduceChatSessionControllerState(running, { type: "bootstrap_failed" });
+  const refreshing = reduceChatSessionControllerState(failed, {
+    type: "external_session_change_observed",
+    sessionId: "session-a",
+  });
+  const recovered = reduceChatSessionControllerState(refreshing, snapshot);
+  const newSelection = reduceChatSessionControllerState(refreshing, {
+    type: "selection_changed",
+    sessionId: "session-b",
+  });
+
+  assert.equal(failed.runState, "running");
+  assert.equal(refreshing.historyFailure, "retry");
+  assert.equal(recovered.historyFailure, null);
+  assert.equal(recovered.runState, "running");
+  assert.equal(newSelection.historyFailure, null);
 });
 
 test("matching cross-tab session changes block sending until the snapshot refreshes", (): void => {

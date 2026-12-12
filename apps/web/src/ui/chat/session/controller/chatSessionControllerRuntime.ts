@@ -22,6 +22,7 @@ import {
   drainChatStreamChunk,
   type ChatStreamTransportHandlers,
 } from "../../stream/chatStreamTransport";
+import { ACTIVE_RUN_SNAPSHOT_POLL_INTERVAL_MS } from "../../stream/streamRecovery";
 
 type TranslationParams = Readonly<Record<string, string | number>>;
 
@@ -660,10 +661,6 @@ export type ChatConfirmedStopSnapshotDisposition =
   | "settled"
   | "superseded";
 
-export type ChatConfirmedStopSnapshotFailureDisposition =
-  | "retry"
-  | "fail";
-
 export type ReconcileConfirmedChatStopSnapshotParams<Snapshot> = Readonly<{
   signal: AbortSignal;
   isOwnerCurrent: () => boolean;
@@ -671,9 +668,6 @@ export type ReconcileConfirmedChatStopSnapshotParams<Snapshot> = Readonly<{
   resolveSnapshot: (
     snapshot: Snapshot,
   ) => ChatConfirmedStopSnapshotDisposition;
-  classifyFailure: (
-    error: unknown,
-  ) => ChatConfirmedStopSnapshotFailureDisposition;
   waitForRetry: (signal: AbortSignal) => Promise<void>;
 }>;
 
@@ -691,11 +685,7 @@ export const reconcileConfirmedChatStopSnapshot = async <Snapshot>(
           snapshot: null,
         };
       }
-      if (params.classifyFailure(error) === "fail") {
-        throw error;
-      }
-      await params.waitForRetry(params.signal);
-      continue;
+      throw error;
     }
 
     if (params.signal.aborted || !params.isOwnerCurrent()) {
@@ -779,6 +769,28 @@ export const resolveChatSendReconciliationDisposition = (
   snapshot.messages.some((message) => message.messageId === turnId)
     ? "preserve_success"
     : "acceptance_unknown";
+
+export const hasPersistedChatReplyText = (
+  messages: ReadonlyArray<StoredMessage>,
+  turnId: string,
+  streamedContent: ReadonlyArray<UnconvertedContentPart>,
+): boolean => {
+  const promptIndex = messages.findIndex((message) =>
+    message.role === "user" && message.messageId === turnId);
+  const reply = messages[promptIndex + 1];
+  if (promptIndex < 0 || reply?.role !== "assistant") {
+    return false;
+  }
+
+  const persistedText = reply.content.filter((part) => part.type === "text");
+  return streamedContent.filter((part) => part.type === "text").every((part, index) =>
+    persistedText.some((saved, savedIndex) =>
+      (saved.streamPosition === undefined
+        ? savedIndex === index
+        : saved.streamPosition.itemId === part.streamPosition?.itemId
+          && saved.streamPosition.contentIndex === part.streamPosition?.contentIndex)
+      && saved.text.startsWith(part.text)));
+};
 
 export type ChatExactTurnOwnership = Readonly<{
   pendingTurn: ChatSendReconciliationOwner | null;
@@ -1138,7 +1150,8 @@ export type ChatSnapshotFailureDisposition =
   | "block_workspace_reload"
   | "fail";
 
-export const CHAT_SESSION_SYNC_TRANSIENT_RETRY_LIMIT = 1;
+const CHAT_SNAPSHOT_TRANSIENT_RETRY_LIMIT = 1;
+const CHAT_SNAPSHOT_TRANSIENT_RETRY_DELAY_MS = 1_000;
 
 export type ChatSessionSyncRefreshCoordinator = Readonly<{
   isRefreshInFlight: boolean;
@@ -1147,12 +1160,11 @@ export type ChatSessionSyncRefreshCoordinator = Readonly<{
 
 type CleanupChatSessionSyncEffectParams = Readonly<{
   unsubscribe: () => void;
-  clearRetryTimeout: () => void;
   abortActiveRequest: () => void;
   reportError: (error: Error) => void;
 }>;
 
-export type ChatSessionSyncFailureDisposition =
+type ChatSnapshotRetryDisposition =
   | Exclude<ChatSnapshotFailureDisposition, "fail">
   | "retry_transient"
   | "surface_transient"
@@ -1262,15 +1274,9 @@ export const cleanupChatSessionSyncEffect = (
     }
   } finally {
     try {
-      params.clearRetryTimeout();
+      params.abortActiveRequest();
     } catch (error) {
       cleanupErrors.push(toError(error));
-    } finally {
-      try {
-        params.abortActiveRequest();
-      } catch (error) {
-        cleanupErrors.push(toError(error));
-      }
     }
   }
   for (const error of cleanupErrors) {
@@ -1478,49 +1484,6 @@ export class ChatSessionSnapshotTransportError extends Error {
   }
 }
 
-export const classifyConfirmedChatStopSnapshotFailure = (
-  error: unknown,
-): ChatConfirmedStopSnapshotFailureDisposition => {
-  if (error instanceof ChatSessionSnapshotTransportError) {
-    return error.kind === "network" ? "retry" : "fail";
-  }
-  if (error instanceof ChatSessionSnapshotRequestError) {
-    return error.status >= 500
-      || error.kind === "active_response_conflict"
-      ? "retry"
-      : "fail";
-  }
-
-  return "fail";
-};
-
-export const resolveDefinitiveChatSendSnapshotFailureHistory = (
-  error: unknown,
-  pendingTurn: ChatSendReconciliationOwner & PendingChatTurnTranscript,
-  currentPendingTurn: ChatSendReconciliationOwner | null,
-  currentSessionId: string | null,
-  errorMessage: string,
-  timestamp: number,
-): ReadonlyArray<StoredMessage> | null => {
-  if (
-    classifyConfirmedChatStopSnapshotFailure(error) !== "fail"
-    || !isChatSendReconciliationOwnerCurrent(
-      pendingTurn,
-      currentPendingTurn,
-      currentSessionId,
-    )
-  ) {
-    return null;
-  }
-
-  return buildFailedChatSendHistory(
-    pendingTurn.authoritativeMessages,
-    pendingTurn.submittedContent,
-    errorMessage,
-    timestamp,
-  );
-};
-
 export const isUnavailableChatSessionSnapshotError = (
   error: unknown,
 ): error is ChatSessionSnapshotRequestError =>
@@ -1550,26 +1513,26 @@ export const resolveChatSnapshotFailureDisposition = (
   }
 };
 
-const isTransientChatSessionSyncFailure = (error: unknown): boolean =>
+const isTransientChatSnapshotFailure = (error: unknown): boolean =>
   (
     error instanceof ChatSessionSnapshotTransportError
     && error.kind === "network"
   )
   || (
     error instanceof ChatSessionSnapshotRequestError
-    && error.status >= 500
+    && [500, 502, 503, 504].includes(error.status)
   );
 
-export const resolveChatSessionSyncFailureDisposition = (
+export const resolveChatSnapshotRetryDisposition = (
   error: unknown,
   transientRetryAttempt: number,
-): ChatSessionSyncFailureDisposition => {
+): ChatSnapshotRetryDisposition => {
   if (
     !Number.isSafeInteger(transientRetryAttempt)
     || transientRetryAttempt < 0
   ) {
     throw new Error(
-      "Chat session sync retry attempt must be a non-negative safe integer: "
+      "Chat snapshot retry attempt must be a non-negative safe integer: "
       + `attempt=${String(transientRetryAttempt)}`,
     );
   }
@@ -1577,12 +1540,46 @@ export const resolveChatSessionSyncFailureDisposition = (
   if (disposition !== "fail") {
     return disposition;
   }
-  if (!isTransientChatSessionSyncFailure(error)) {
+  if (!isTransientChatSnapshotFailure(error)) {
     return "surface_failure";
   }
-  return transientRetryAttempt < CHAT_SESSION_SYNC_TRANSIENT_RETRY_LIMIT
+  return transientRetryAttempt < CHAT_SNAPSHOT_TRANSIENT_RETRY_LIMIT
     ? "retry_transient"
     : "surface_transient";
+};
+
+export const retryChatSnapshotRequest = async (
+  params: Readonly<{
+    loadSnapshot: () => Promise<ChatSessionSnapshot>;
+    isRequestCurrent: () => boolean;
+    waitForRetry: (delayMs: number) => Promise<void>;
+  }>,
+): Promise<ChatSessionSnapshot> => {
+  let transientRetryAttempt = 0;
+  while (true) {
+    try {
+      return await params.loadSnapshot();
+    } catch (error) {
+      const disposition = resolveChatSnapshotRetryDisposition(
+        error,
+        transientRetryAttempt,
+      );
+      if (!params.isRequestCurrent()) {
+        throw error;
+      }
+      if (disposition === "retry_active_response") {
+        await params.waitForRetry(ACTIVE_RUN_SNAPSHOT_POLL_INTERVAL_MS);
+      } else if (disposition === "retry_transient") {
+        transientRetryAttempt += 1;
+        await params.waitForRetry(CHAT_SNAPSHOT_TRANSIENT_RETRY_DELAY_MS);
+      } else {
+        throw error;
+      }
+      if (!params.isRequestCurrent()) {
+        throw error;
+      }
+    }
+  }
 };
 
 export const fetchChatSessionSnapshot = async (
