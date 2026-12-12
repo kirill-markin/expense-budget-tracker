@@ -4,8 +4,6 @@ import { makeFetchTransport } from "@sentry/nextjs";
 
 import { createSentryBrowserChatStore } from "./sentryBrowserChatStore";
 
-const TRANSIENT_INGEST_STATUSES: ReadonlySet<number> = new Set([408, 500, 502, 503, 504]);
-
 export const makeSentryBrowserChatTransport = (metadata: SentryReleaseMetadata): typeof makeFetchTransport => (options): Transport => {
   const fetchTransport = makeFetchTransport(options);
   let rateLimits: ReturnType<typeof updateRateLimits> = {};
@@ -34,12 +32,8 @@ export const makeSentryBrowserChatTransport = (metadata: SentryReleaseMetadata):
       }
 
       const response = await send(sanitized);
-      const status = response.statusCode;
-      if (status === undefined || TRANSIENT_INGEST_STATUSES.has(status)) {
-        throw new Error(`Sentry chat envelope delivery must retry (ingest status ${status ?? "unavailable"}).`);
-      }
-      // A rejected envelope, including a 429, must let the SDK advance the queue.
-      return status >= 400 ? {} : response;
+      // HTTP rejections drop the envelope. Advance the SDK queue after applying the response limits.
+      return response.statusCode !== undefined && response.statusCode >= 400 ? {} : response;
     },
     flush: fetchTransport.flush,
   }))({ ...options, createStore: () => createSentryBrowserChatStore(metadata), flushAtStartup: true });

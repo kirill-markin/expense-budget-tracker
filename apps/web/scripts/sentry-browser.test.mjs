@@ -471,7 +471,7 @@ test("each visible chat failure produces a sanitized event with stable grouping"
   assert.ok(!JSON.stringify(sent).includes(PRIVATE));
 });
 
-test("Chromium revalidates the IndexedDB queue and retries only recoverable delivery failures", {
+test("Chromium revalidates the IndexedDB queue and drops events rejected by Sentry", {
   skip: process.env.SENTRY_BROWSER_CHROMIUM !== "1",
   timeout: 30_000,
 }, async (t) => {
@@ -490,7 +490,6 @@ test("Chromium revalidates the IndexedDB queue and retries only recoverable deli
   };
   const currentMetadata = { environment: "production", release: "0123456789abcdef0123456789abcdef01234567" };
   const oldMetadata = { ...currentMetadata, release: "a".repeat(40) };
-  const dateRetryAfter = (sentAt) => new Date(Date.parse(sentAt) + 30_000).toUTCString();
   const envelope = (id, metadata) => [
     { event_id: id, sent_at: "2026-01-01T00:00:00.000Z", dsn: PRIVATE },
     { type: "event", filename: PRIVATE },
@@ -541,13 +540,8 @@ test("Chromium revalidates the IndexedDB queue and retries only recoverable deli
     if (event.event_id === rejectedId) return route.fulfill({ status: 400 });
     if (event.event_id === throttledId) return route.fulfill({ status: 429, headers: { "X-Sentry-Rate-Limits": "10:error:key" } });
     if (!event.tags.app_issue) return route.fulfill({ status: 503 });
-    if (event.event_id === queuedId && attempts.length === 1) return route.fulfill({ status: 503 });
-    if (event.event_id === queuedId && (attempts.length === 2 || attempts.length === 3)) {
-      const retryAfter = attempts.length === 2 ? "30" : dateRetryAfter(header.sent_at);
-      return route.fulfill({ status: 503, headers: { "Retry-After": retryAfter, "X-Sentry-Rate-Limits": "60:transaction:key" } });
-    }
-    if (event.event_id === nextId && !attempts.slice(0, -1).some(({ event }) => event.event_id === nextId)) {
-      return route.fulfill({ status: 503 });
+    if (event.event_id === queuedId) {
+      return route.fulfill({ status: 503, headers: { "Retry-After": "30", "X-Sentry-Rate-Limits": "60:transaction:key" } });
     }
     return route.fulfill({ status: 200 });
   });
@@ -595,44 +589,27 @@ test("Chromium revalidates the IndexedDB queue and retries only recoverable deli
   assert.equal(attempts[0].event.release, undefined);
   assert.equal(attempts[0].event.environment, oldMetadata.environment);
   assert.equal(attempts[0].event.exception.values[0].value, "Chat request failed.");
-  await expect.poll(async () => (await readQueue())[0]).toBe(attempts[0].body);
+  await expect.poll(() => readQueue()).toHaveLength(3);
+  assert.ok((await readQueue()).every((row) => JSON.parse(row.split("\n")[0]).event_id !== queuedId));
 
-  await advanceToNextAttempt(2, 1000);
-  await expect.poll(async () => (await readQueue())[0]).toBe(attempts[1].body);
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await page.clock.runFor(100);
-  await expect.poll(() => readQueue()).toHaveLength(4);
-  assert.deepEqual(ids(), [queuedId, queuedId]);
-  await advanceToNextAttempt(3, 5000);
-  assert.deepEqual(ids(), [queuedId, queuedId, queuedId]);
-  const firstRetryDelay = Date.parse(attempts[2].header.sent_at) - Date.parse(attempts[1].header.sent_at);
-  assert.ok(firstRetryDelay >= 30_000);
-  assert.ok(firstRetryDelay < 60_000, "The transaction limit must not delay chat errors.");
+  await expect.poll(() => readQueue()).toHaveLength(3);
+  assert.deepEqual(ids(), [queuedId]);
+  await advanceToNextAttempt(2, 5000);
+  assert.deepEqual(ids(), [queuedId, rejectedId]);
+  const retryDelay = Date.parse(attempts[1].header.sent_at) - Date.parse(attempts[0].header.sent_at);
+  assert.ok(retryDelay >= 30_000);
+  assert.ok(retryDelay < 60_000, "The transaction limit must not delay chat errors.");
 
-  await expect.poll(async () => (await readQueue())[0]).toBe(attempts[2].body);
-  await page.evaluate(() => window.dispatchEvent(new Event("online")));
-  await page.clock.runFor(100);
-  await expect.poll(() => readQueue()).toHaveLength(4);
-  assert.deepEqual(ids(), [queuedId, queuedId, queuedId]);
-  await advanceToNextAttempt(4, 5000);
-  assert.deepEqual(ids(), [queuedId, queuedId, queuedId, queuedId]);
-  assert.ok(Date.parse(attempts[3].header.sent_at) >= Date.parse(dateRetryAfter(attempts[2].header.sent_at)));
-  const secondRetryDelay = Date.parse(attempts[3].header.sent_at) - Date.parse(attempts[2].header.sent_at);
-  assert.ok(secondRetryDelay < 60_000, "The transaction limit must not delay chat errors.");
-
-  await advanceToNextAttempt(5, 100);
-  await advanceToNextAttempt(6, 100);
+  await advanceToNextAttempt(3, 100);
   await expect.poll(() => readQueue()).toHaveLength(1);
   await page.clock.runFor(1000);
-  assert.deepEqual(ids(), [queuedId, queuedId, queuedId, queuedId, rejectedId, throttledId]);
-  await advanceToNextAttempt(7, 1000);
-  assert.equal(attempts[6].event.event_id, nextId);
-  assert.ok(Date.parse(attempts[6].header.sent_at) - Date.parse(attempts[5].header.sent_at) >= 10_000);
-  assert.equal(attempts[6].event.release, undefined);
-  await expect.poll(() => readQueue()).toEqual([attempts[6].body]);
-  await advanceToNextAttempt(8, 1000);
-  assert.equal(attempts[7].event.event_id, nextId);
-  assert.equal(attempts[7].event.release, undefined);
+  assert.deepEqual(ids(), [queuedId, rejectedId, throttledId]);
+  await advanceToNextAttempt(4, 1000);
+  assert.equal(attempts[3].event.event_id, nextId);
+  assert.ok(Date.parse(attempts[3].header.sent_at) - Date.parse(attempts[2].header.sent_at) >= 10_000);
+  assert.equal(attempts[3].event.release, undefined);
   await expect.poll(() => readQueue()).toEqual([]);
 
   offline = true;
@@ -641,23 +618,23 @@ test("Chromium revalidates the IndexedDB queue and retries only recoverable deli
       cause: new TypeError(marker), operation: "send", stage: "request", kind: "network", requestId,
     });
   }, { marker: PRIVATE, requestId });
-  await expectAttempts(9);
-  await expect.poll(() => readQueue()).toEqual([attempts[8].body]);
+  await expectAttempts(5);
+  await expect.poll(() => readQueue()).toEqual([attempts[4].body]);
   offline = false;
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
-  await advanceToNextAttempt(10, 100);
-  assert.equal(attempts[9].event.event_id, attempts[8].event.event_id);
-  assert.equal(attempts[9].event.release, currentMetadata.release);
-  assert.equal(attempts[9].event.environment, currentMetadata.environment);
-  assert.equal(attempts[9].event.transaction, "/chat");
-  assert.deepEqual(attempts[9].event.fingerprint, ["web.chat.request_failed", "send", "network"]);
+  await advanceToNextAttempt(6, 100);
+  assert.equal(attempts[5].event.event_id, attempts[4].event.event_id);
+  assert.equal(attempts[5].event.release, currentMetadata.release);
+  assert.equal(attempts[5].event.environment, currentMetadata.environment);
+  assert.equal(attempts[5].event.transaction, "/chat");
+  assert.deepEqual(attempts[5].event.fingerprint, ["web.chat.request_failed", "send", "network"]);
   await expect.poll(() => readQueue()).toEqual([]);
 
   await page.evaluate((marker) => window.sentryFixture.captureNextBrowserError(new Error(marker)), PRIVATE);
-  await expectAttempts(11);
-  assert.deepEqual(attempts[10].event.tags, { service: "web" });
+  await expectAttempts(7);
+  assert.deepEqual(attempts[6].event.tags, { service: "web" });
   await page.clock.runFor(60_000);
-  assert.equal(attempts.length, 11);
+  assert.equal(attempts.length, 7);
   assert.deepEqual(await readQueue(), []);
   assert.ok(attempts.every(({ body }) => !body.includes(PRIVATE)));
 });
