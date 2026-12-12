@@ -13,7 +13,9 @@ import {
   isSentryHttpMethod,
   isSentryUserId,
   parseSentryConfig,
+  sanitizeStoredChatRequestEnvelope,
   type SentryArtifact,
+  type SentryReleaseMetadata,
 } from "./index.js";
 
 const DSN = "https://0123456789abcdef0123456789abcdef@example.invalid/123";
@@ -210,6 +212,101 @@ test("exception copying ignores input array methods and reads public scalars onc
   assert.equal(reads, 1);
   assert.equal(filtered?.exception?.values?.[0].value, "An operation received an incompatible value.");
   assert.doesNotMatch(JSON.stringify(filtered), new RegExp(SECRET, "u"));
+});
+
+test("chat request failures retain only fixed diagnostics through repeated filtering", () => {
+  const policy = createSentryBeforeSend({ service: "web", metadata: METADATA, artifacts: () => ARTIFACTS });
+  const requestId = "c0ffeedd-abcd-4123-8abc-0123456789ab";
+  const event: Event = {
+    level: "error",
+    tags: {
+      service: SECRET, app_issue: "web.chat.request_failed", chat_operation: "send", chat_stage: "response",
+      chat_kind: "http", http_status: 503, workspace: SECRET,
+    },
+    extra: { request_id: requestId, response: SECRET },
+    fingerprint: [SECRET],
+    user: { id: USER_ID, email: SECRET },
+    transaction: "/chat",
+    request: { url: `https://example.invalid/${SECRET}` },
+    exception: { values: [
+      { type: "TypeError", value: SECRET, stacktrace: { frames: [{ filename: BROWSER_URL, lineno: 1 }] } },
+      { type: SECRET, value: SECRET },
+    ] },
+  };
+  const filtered = policy(event);
+  assert.ok(filtered);
+  assert.deepEqual(policy(filtered), filtered);
+  assert.deepEqual(filtered.tags, {
+    service: "web", app_issue: "web.chat.request_failed", chat_operation: "send", chat_stage: "response",
+    chat_kind: "http", http_status: 503,
+  });
+  assert.deepEqual(filtered.extra, { request_id: requestId });
+  assert.deepEqual(filtered.fingerprint, ["web.chat.request_failed", "send", "http"]);
+  assert.deepEqual(filtered.user, { id: USER_ID });
+  assert.equal(filtered.transaction, "/chat");
+  assert.equal(filtered.exception?.values?.length, 1);
+  assert.equal(filtered.exception?.values?.[0].value, "Chat request failed.");
+  assert.equal(filtered.exception?.values?.[0].stacktrace, undefined);
+  assert.doesNotMatch(JSON.stringify(filtered), new RegExp(SECRET, "u"));
+
+  for (const tag of ["chat_operation", "chat_stage", "chat_kind"]) {
+    assert.equal(policy({ ...event, tags: { ...event.tags, [tag]: SECRET } }), null);
+  }
+  for (const status of [0, 99, 600, 503.5, "503", SECRET]) {
+    const invalid = policy({ ...event, tags: { ...event.tags, http_status: status }, extra: { request_id: SECRET } });
+    assert.ok(invalid);
+    assert.equal(invalid.tags?.http_status, undefined);
+    assert.equal(invalid.extra, undefined);
+  }
+});
+
+test("stored chat envelopes retain a release only when it matches the current build", () => {
+  const previousRelease = "a".repeat(40);
+  const event: Event = {
+    ...METADATA,
+    event_id: EVENT_ID,
+    level: "error",
+    tags: {
+      service: "web", app_issue: "web.chat.request_failed", chat_operation: "history",
+      chat_stage: "retry", chat_kind: "http", http_status: 503,
+    },
+    request: { url: `https://example.invalid/chat?${SECRET}`, data: SECRET },
+  };
+  const headers = { event_id: EVENT_ID, sent_at: "2026-01-01T00:00:00.000Z" };
+  const replay = (payload: Event, metadata: SentryReleaseMetadata) =>
+    sanitizeStoredChatRequestEnvelope([{ ...headers, dsn: SECRET }, [[{ type: "event" }, payload]]], metadata);
+  const sanitized = replay(event, METADATA);
+  assert.deepEqual(sanitized?.[0], headers);
+  const payload = sanitized?.[1][0][1] as Event | undefined;
+  assert.equal(payload?.release, METADATA.release);
+  assert.equal(payload?.environment, METADATA.environment);
+  assert.deepEqual(payload?.tags, event.tags);
+  assert.doesNotMatch(JSON.stringify(sanitized), new RegExp(SECRET, "u"));
+
+  for (const environment of [SECRET, "", undefined]) {
+    assert.equal(replay({ ...event, environment }, METADATA), null);
+  }
+  assert.equal(replay({ ...event, tags: {} }, METADATA), null);
+
+  for (const release of [previousRelease, `release/${SECRET}`, `${SECRET}@example.invalid`, undefined]) {
+    const filtered = replay({ ...event, release }, METADATA);
+    assert.ok(filtered);
+    assert.equal((filtered[1][0][1] as Event).release, undefined);
+    assert.doesNotMatch(JSON.stringify(filtered), new RegExp(SECRET, "u"));
+  }
+
+  const withoutBuildRelease = replay(event, { environment: METADATA.environment });
+  assert.ok(withoutBuildRelease);
+  assert.equal((withoutBuildRelease[1][0][1] as Event).release, undefined);
+
+  const selfHosted = { environment: "production", release: "web@1.2.3+local" };
+  const matchingLabel = replay({ ...event, ...selfHosted }, selfHosted);
+  assert.equal((matchingLabel?.[1][0][1] as Event | undefined)?.release, selfHosted.release);
+  for (const release of [previousRelease, "web@1.2.2+local"]) {
+    const filtered = replay({ ...event, release }, selfHosted);
+    assert.ok(filtered);
+    assert.equal((filtered[1][0][1] as Event).release, undefined);
+  }
 });
 
 test("safe descriptions and known codes survive for each exception in a chain", () => {

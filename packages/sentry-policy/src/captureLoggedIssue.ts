@@ -1,13 +1,28 @@
 import { getClient, isEnabled, withScope, type EventHint, type SeverityLevel } from "@sentry/core";
 
-import { LOGGED_ISSUE_ORIGINAL_EXCEPTION } from "./errorDiagnostics.js";
+import { LOGGED_ISSUE_ORIGINAL_EXCEPTION, sentryErrorType } from "./errorDiagnostics.js";
+import { CHAT_REQUEST_FAILED_TITLE, type ChatRequestFailureMetadata } from "./loggedIssues/chatRequest.js";
 import { isLoggedIssue, LOGGED_ISSUE_TAG, type LoggedIssue } from "./loggedIssues/index.js";
+import type { CHAT_REQUEST_FAILED_ISSUE } from "./loggedIssues/web-browser.js";
 
-type LoggedError = Readonly<{ issue: LoggedIssue; error: Error }>;
-type LoggedWarning = Readonly<{ issue: LoggedIssue; error: Error | null }>;
+export type GenericLoggedIssue = Exclude<LoggedIssue, typeof CHAT_REQUEST_FAILED_ISSUE>;
+
+type LoggedError =
+  | Readonly<{ issue: GenericLoggedIssue; error: Error }>
+  | Readonly<{ issue: typeof CHAT_REQUEST_FAILED_ISSUE; error: Error; chatRequest: ChatRequestFailureMetadata }>;
+type LoggedWarning = Readonly<{ issue: GenericLoggedIssue; error: Error | null }>;
 type LoggedSeverity = Extract<SeverityLevel, "error" | "warning">;
 
-function captureLoggedIssue({ issue, error }: LoggedWarning, level: LoggedSeverity): void {
+function chatExceptionType(error: Error): string {
+  try {
+    return sentryErrorType(error.name);
+  } catch {
+    return "Error";
+  }
+}
+
+function captureLoggedIssue(report: LoggedError | LoggedWarning, level: LoggedSeverity): void {
+  const { issue, error } = report;
   if (!isLoggedIssue(issue)) return;
 
   try {
@@ -19,6 +34,17 @@ function captureLoggedIssue({ issue, error }: LoggedWarning, level: LoggedSeveri
       scope.setTag(LOGGED_ISSUE_TAG, issue);
       // The browser SDK deduplicates before the privacy policy rebuilds the fingerprint.
       scope.setFingerprint([issue, level]);
+      if ("chatRequest" in report) {
+        const { operation, stage, kind, status, requestId } = report.chatRequest;
+        scope.captureEvent({
+          level,
+          tags: { chat_operation: operation, chat_stage: stage, chat_kind: kind, http_status: status },
+          extra: { request_id: requestId },
+          exception: { values: [{ type: chatExceptionType(report.error), value: CHAT_REQUEST_FAILED_TITLE }] },
+        });
+        return;
+      }
+
       if (error === null) {
         scope.captureEvent({ level, message: issue });
         return;

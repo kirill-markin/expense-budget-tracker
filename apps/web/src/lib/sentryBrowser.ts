@@ -1,8 +1,13 @@
 import {
   annotateSentryExceptionCodes,
+  captureLoggedError,
+  CHAT_REQUEST_FAILED_ISSUE,
+  createSentryBeforeSend,
   createSentryErrorTransport,
   getSentryPageRoute,
+  isChatRequestFailureEvent,
   isSentryUserId,
+  type ChatRequestFailureMetadata,
   type SentryArtifact,
   type SentryArtifactInventory,
   type SentryConfig,
@@ -12,6 +17,12 @@ import { getFilenameToDebugIdMap } from "@sentry/core";
 import * as Sentry from "@sentry/nextjs";
 
 export { captureLoggedError, captureLoggedWarning } from "@expense-budget-tracker/sentry-policy";
+
+export type ChatRequestFailure = ChatRequestFailureMetadata & Readonly<{ cause: Error }>;
+
+export function reportChatRequestFailure({ cause, ...chatRequest }: ChatRequestFailure): void {
+  captureLoggedError({ issue: CHAT_REQUEST_FAILED_ISSUE, error: cause, chatRequest });
+}
 
 const CHUNK_PATH = /^\/_next\/static\/chunks\/(?:[a-z0-9_.@~()[\]$-]+\/)*[a-z0-9_.@~()[\]$-]+\.js$/iu;
 const DEBUG_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
@@ -59,13 +70,23 @@ export function initNextBrowserSentry(
   const policy: SentryEventPolicyOptions = {
     service: "web", metadata: config, artifacts: nextBrowserArtifacts(browser.location.origin),
   };
+  const sanitize = createSentryBeforeSend(policy);
+  const dedupe = Sentry.dedupeIntegration();
 
   Sentry.init({
     ...config,
     // The default Next integration can remove an origin before the allowlist checks it.
     defaultIntegrations: false,
     stackParser: Sentry.defaultStackParser,
-    integrations: [Sentry.globalHandlersIntegration(), Sentry.dedupeIntegration(), Sentry.linkedErrorsIntegration()],
+    integrations: [
+      Sentry.globalHandlersIntegration(),
+      {
+        ...dedupe,
+        processEvent: (event, hint, client) =>
+          isChatRequestFailureEvent(event) || !dedupe.processEvent ? event : dedupe.processEvent(event, hint, client),
+      },
+      Sentry.linkedErrorsIntegration(),
+    ],
     beforeSendLog: () => null,
     beforeSendMetric: () => null,
     sendClientReports: false,
@@ -86,20 +107,15 @@ export function initNextBrowserSentry(
     beforeSend: (event, hint) => {
       if (isNextServerError(hint.originalException)) return null;
 
+      const root = browser.document.documentElement;
+      const activeRoot = root && !root.inert ? root : undefined;
+      const userId = activeRoot?.dataset.sentryUserId;
       const anonymousEvent = {
         ...annotateSentryExceptionCodes(event, hint.originalException),
-        user: undefined,
-        transaction: undefined,
-      };
-      const root = browser.document.documentElement;
-      if (root === null || root.inert) return anonymousEvent;
-
-      const userId = root.dataset.sentryUserId;
-      return {
-        ...anonymousEvent,
         user: isSentryUserId(userId) ? { id: userId } : undefined,
-        transaction: getBrowserPageRoute(browser.location.pathname),
+        transaction: activeRoot ? getBrowserPageRoute(browser.location.pathname) : undefined,
       };
+      return isChatRequestFailureEvent(event) ? sanitize(anonymousEvent) : anonymousEvent;
     },
     transport: createSentryErrorTransport(transport, policy),
   });

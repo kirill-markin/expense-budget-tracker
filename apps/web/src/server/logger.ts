@@ -1,5 +1,5 @@
 import type { SqlPolicyError } from "@expense-budget-tracker/agent-shared/sql-policy";
-import { captureLoggedError, captureLoggedWarning, type LoggedIssue } from "@expense-budget-tracker/sentry-policy";
+import { captureLoggedError, captureLoggedWarning, type GenericLoggedIssue, type LoggedIssue } from "@expense-budget-tracker/sentry-policy";
 import type { ChatModelRoutingLogEvent } from "@/server/chat/modelRouting";
 import type { ChatHistoryBoundary } from "@/server/chat/openai/responses/history";
 import type { ModelCallTimeoutLimit } from "@/server/chat/openai/responses/modelCall";
@@ -835,7 +835,7 @@ type LoggedFailure<Event extends LogEvent> = Readonly<{
   writeLog: typeof log;
 }>;
 
-function reportError({ issue, error }: Readonly<{ issue: LoggedIssue; error: Error | null }>): void {
+function reportError({ issue, error }: Readonly<{ issue: GenericLoggedIssue; error: Error | null }>): void {
   captureLoggedError({ issue, error: error ?? new Error(issue) });
 }
 
