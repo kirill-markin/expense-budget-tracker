@@ -1,4 +1,4 @@
-import { CHAT_MODEL_ID } from "@/lib/chatModels";
+import { CHAT_REQUEST_MODEL_ID } from "@/lib/chatModels";
 import { isDemoModeFromRequest } from "@/lib/demoMode";
 import { ti } from "@/i18n/serverT";
 import { handleRoute } from "@/server/api/handleRoute";
@@ -7,6 +7,7 @@ import {
   buildChatRequestDiagnostics,
   extractChatRequestContext,
   InvalidChatTimezoneError,
+  isSupportedChatRequestModel,
   parseFreshChatRequestBody,
   type ChatRequestContext,
   type FreshChatRequestBody,
@@ -170,9 +171,9 @@ export const postFreshChatSessionRouteWithDeps = async (
         return new Response(message, { status: 400 });
       }
 
-      if (body.model !== CHAT_MODEL_ID) {
+      if (!isSupportedChatRequestModel(body.model)) {
         return new Response(
-          `Unsupported model: ${body.model}. Expected ${CHAT_MODEL_ID}`,
+          `Unsupported model: ${body.model}. Expected ${CHAT_REQUEST_MODEL_ID}`,
           { status: 400 },
         );
       }
