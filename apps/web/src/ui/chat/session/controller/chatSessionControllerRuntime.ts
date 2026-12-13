@@ -7,7 +7,7 @@ import {
   normalizeHeicImageMimeType,
   OPENAI_IMAGE_MIME_TYPES,
 } from "@/lib/chatImageFormats";
-import { CHAT_MODEL_ID } from "@/lib/chatModels";
+import { CHAT_REQUEST_MODEL_ID } from "@/lib/chatModels";
 import { mergeStreamedAssistantText, type StoredMessage } from "@/lib/chatHistory";
 import { resolveBrowserTimezone } from "@/lib/timezone";
 import type { UnconvertedContentPart } from "@/server/chat/types";
@@ -1158,7 +1158,7 @@ export const prepareChatSendRequest = (
   const requestBody = JSON.stringify({
     sessionId: "session-size-check",
     turnId: "00000000-0000-4000-8000-000000000000",
-    model: CHAT_MODEL_ID,
+    model: CHAT_REQUEST_MODEL_ID,
     content: contentParts,
     timezone: resolveBrowserTimezone(),
   } satisfies ExistingChatSendRequestBody);
@@ -1187,7 +1187,7 @@ export const buildChatSendRequestBody = (
   JSON.stringify({
     sessionId,
     turnId,
-    model: CHAT_MODEL_ID,
+    model: CHAT_REQUEST_MODEL_ID,
     content,
     timezone: resolveBrowserTimezone(),
   } satisfies ExistingChatSendRequestBody);
@@ -1196,7 +1196,7 @@ export const buildFreshChatSendRequestBody = (
   content: ReadonlyArray<UnconvertedContentPart>,
 ): string =>
   JSON.stringify({
-    model: CHAT_MODEL_ID,
+    model: CHAT_REQUEST_MODEL_ID,
     content,
     timezone: resolveBrowserTimezone(),
   } satisfies ChatMessageRequestBody);

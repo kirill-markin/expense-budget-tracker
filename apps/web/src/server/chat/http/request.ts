@@ -3,6 +3,7 @@ import type {
   ChatSessionSnapshot,
 } from "@/server/chat/store";
 import { z } from "zod";
+import { CHAT_MODEL_ID, CHAT_REQUEST_MODEL_ID } from "@/lib/chatModels";
 import { parseTimezone } from "@/lib/timezone";
 import { validateChatAttachments } from "@/server/chat/attachments/validation";
 import { getChatDocumentFileName } from "@/lib/chatFiles";
@@ -230,6 +231,9 @@ export const extractChatRequestContext = (request: Request): ChatRequestContext 
   workspaceId: extractWorkspaceId(request),
   email: extractUserEmail(request),
 });
+
+export const isSupportedChatRequestModel = (model: string): boolean =>
+  model === CHAT_REQUEST_MODEL_ID || model === CHAT_MODEL_ID;
 
 const parseChatMessageRequestBody = (body: unknown): FreshChatRequestBody => {
   if (!isRecord(body)) {

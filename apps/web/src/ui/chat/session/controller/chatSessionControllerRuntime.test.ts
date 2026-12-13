@@ -109,6 +109,7 @@ test("fresh drafts send through the lazy creation route without session or turn 
   const payload = JSON.parse(transport.requestBody) as Readonly<Record<string, unknown>>;
 
   assert.equal(transport.url, "/api/chat/new");
+  assert.equal(payload.model, "gpt-6.1-sol");
   assert.equal("sessionId" in payload, false);
   assert.equal("turnId" in payload, false);
 });
@@ -122,6 +123,7 @@ test("existing sessions retain exact-turn identity on the session route", (): vo
   const payload = JSON.parse(transport.requestBody) as Readonly<Record<string, unknown>>;
 
   assert.equal(transport.url, "/api/chat");
+  assert.equal(payload.model, "gpt-6.1-sol");
   assert.equal(payload.sessionId, "session-1");
   assert.equal(payload.turnId, TURN_ID);
 });
