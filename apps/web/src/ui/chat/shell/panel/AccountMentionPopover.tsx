@@ -12,6 +12,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { reportVisibleChatFailure } from "../../reportVisibleChatFailure";
 import type { AccountMentionSuggestion } from "./accountMentions";
 import type { AccountSuggestionsState } from "./useAccountSuggestions";
 import styles from "./ChatPanel.module.css";
@@ -36,6 +37,7 @@ type Props = Readonly<{
   isOpen: boolean;
   anchorRef: RefObject<HTMLTextAreaElement | null>;
   loadStatus: AccountSuggestionsState["status"];
+  failure: AccountSuggestionsState["failure"];
   suggestions: ReadonlyArray<AccountMentionSuggestion>;
   selectedIndex: number | null;
   listLabel: string;
@@ -70,6 +72,7 @@ export const AccountMentionPopover = (props: Props): ReactElement | null => {
     isOpen,
     anchorRef,
     loadStatus,
+    failure,
     suggestions,
     selectedIndex,
     listLabel,
@@ -156,6 +159,12 @@ export const AccountMentionPopover = (props: Props): ReactElement | null => {
     if (selectedOption === null) return;
     selectedOption.scrollIntoView({ block: "nearest" });
   }, [isOpen, selectedIndex]);
+
+  useEffect(() => {
+    if (isOpen && position !== null && loadStatus === "error") {
+      reportVisibleChatFailure("account-suggestions", failure);
+    }
+  }, [failure, isOpen, loadStatus, position]);
 
   if (!isOpen || position === null) {
     return null;

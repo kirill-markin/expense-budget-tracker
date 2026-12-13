@@ -12,6 +12,7 @@ import {
 import { useTranslation } from "react-i18next";
 
 import { cn } from "@/lib/cn";
+import { reportVisibleChatFailure, type ChatHistoryNotice } from "../../reportVisibleChatFailure";
 import {
   useChatLayout,
   type ChatLayoutScopeToken,
@@ -210,6 +211,7 @@ export const ChatPanel = (props: Props): ReactElement => {
     chatWidth,
     setChatWidth,
     chatWorkspace,
+    replyFailuresBySessionRef,
     chatLayoutScopeToken,
     isChatLayoutScopeCurrent,
     chatTargetAdoptionTransition,
@@ -329,12 +331,12 @@ export const ChatPanel = (props: Props): ReactElement => {
 
   const recoverCurrentScopeInvalidSessionSelection = useCallback((
     sessionId: string,
-    errorMessage: string,
+    notice: ChatHistoryNotice,
   ): boolean =>
     isChatLayoutScopeCurrent(chatLayoutScopeToken)
     && chatWorkspace.recoverInvalidSessionSelection(
       sessionId,
-      errorMessage,
+      notice,
     ), [
     chatLayoutScopeToken,
     chatWorkspace.recoverInvalidSessionSelection,
@@ -649,17 +651,20 @@ export const ChatPanel = (props: Props): ReactElement => {
     runState,
     isHistoryLoaded,
     isTranscriptDisplayReady,
+    historyFailure,
     isAssistantRunActive,
     isLiveStreamConnected,
     isStopping,
     composerAction,
     sendMessage,
     stopMessage,
+    retryHistory,
   } = useChatSessionController({
     workspaceId,
     target: chatWorkspace.state.target,
     selectionEpoch: chatWorkspace.selectionEpoch,
     isWorkspaceReady: chatWorkspace.isReady,
+    replyFailuresBySessionRef,
     isSelectionCurrent: isCurrentScopeSelection,
     adoptDraftSession,
     refreshCatalog: refreshCurrentScopeCatalog,
@@ -1403,6 +1408,26 @@ export const ChatPanel = (props: Props): ReactElement => {
     }
 
     setDictationState("transcribing");
+    const readCurrentOperationTarget = (): ChatTarget | null => {
+      const ownership =
+        readChatTargetOperationOwnership(operation.ownership);
+      if (
+        !isMountedRef.current
+        || ownership === null
+        || !isChatDictationOperationCurrent(
+          operation.epoch,
+          dictationOperationEpochRef.current,
+        )
+        || activeDictationOperationRef.current?.epoch !== operation.epoch
+        || !isCurrentScopeSelection(
+          ownership.target,
+          ownership.selectionEpoch,
+        )
+      ) {
+        return null;
+      }
+      return ownership.target;
+    };
 
     try {
       const audioBlob = await stopMediaRecorder(
@@ -1410,26 +1435,6 @@ export const ChatPanel = (props: Props): ReactElement => {
         operation.recordedChunks,
       );
       stopMediaStream(operation.stream);
-      const readCurrentOperationTarget = (): ChatTarget | null => {
-        const ownership =
-          readChatTargetOperationOwnership(operation.ownership);
-        if (
-          !isMountedRef.current
-          || ownership === null
-          || !isChatDictationOperationCurrent(
-            operation.epoch,
-            dictationOperationEpochRef.current,
-          )
-          || activeDictationOperationRef.current?.epoch !== operation.epoch
-          || !isCurrentScopeSelection(
-            ownership.target,
-            ownership.selectionEpoch,
-          )
-        ) {
-          return null;
-        }
-        return ownership.target;
-      };
       const transcriptionTarget = readCurrentOperationTarget();
       if (transcriptionTarget === null) {
         return;
@@ -1467,16 +1472,9 @@ export const ChatPanel = (props: Props): ReactElement => {
         markChatComposerContentEdited,
       );
     } catch (error) {
-      if (
-        isMountedRef.current
-        && readChatTargetOperationOwnership(operation.ownership) !== null
-        && isChatDictationOperationCurrent(
-          operation.epoch,
-          dictationOperationEpochRef.current,
-        )
-        && activeDictationOperationRef.current?.epoch === operation.epoch
-      ) {
+      if (readCurrentOperationTarget() !== null) {
         alert(getMicrophoneErrorMessage(error, t));
+        reportVisibleChatFailure("transcription", error);
       }
     } finally {
       stopMediaStream(operation.stream);
@@ -1830,7 +1828,7 @@ export const ChatPanel = (props: Props): ReactElement => {
     : copyStatus === "error"
       ? t("chat.copyFailed")
       : t("chat.copyTranscript");
-  const transcriptActionsDisabled = !isHistoryLoaded || messages.length === 0;
+  const transcriptActionsDisabled = !isTranscriptDisplayReady || messages.length === 0;
   const dictationStatusLabel = dictationState === "requesting_permission"
     ? t("chat.dictationWaitingPermission")
     : dictationState === "recording"
@@ -1878,7 +1876,7 @@ export const ChatPanel = (props: Props): ReactElement => {
           chatWorkspace.state.pagination.hasLoadedFirstPage
         }
         historyHasMore={chatWorkspace.state.pagination.nextCursor !== null}
-        historyErrorMessage={chatWorkspace.historyErrorMessage}
+        historyNotice={chatWorkspace.historyNotice}
         onCopyTranscript={() => void handleCopyTranscript()}
         onCreateDraft={handleCreateDraft}
         onHistoryOpenChange={chatWorkspace.setHistoryOpen}
@@ -1894,6 +1892,25 @@ export const ChatPanel = (props: Props): ReactElement => {
         selectionEpoch={chatWorkspace.selectionEpoch}
         isDisplayReady={isTranscriptDisplayReady}
       />
+      {historyFailure !== null && (
+        <div className={styles.snapshotNotice}>
+          <span role="alert" data-testid="chat-snapshot-notice">
+            {historyFailure === "workspace_reload_required"
+              ? t("chat.historyWorkspaceReload")
+              : t("chat.historyRefreshFailed")}
+          </span>
+          {historyFailure === "retry" && (
+            <button
+              className={styles.snapshotRetry}
+              data-testid="chat-snapshot-retry"
+              type="button"
+              onClick={retryHistory}
+            >
+              {t("chat.historyRetry")}
+            </button>
+          )}
+        </div>
+      )}
       <ChatComposer
         key={composerLifecycleKey}
         inputText={inputText}

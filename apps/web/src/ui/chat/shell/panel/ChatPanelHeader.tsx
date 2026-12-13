@@ -3,6 +3,7 @@
 import type { ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 
+import type { ChatHistoryNotice } from "../../reportVisibleChatFailure";
 import {
   ChatHistoryDialog,
   type ChatHistorySession,
@@ -20,7 +21,7 @@ type Props = Readonly<{
   historyLoading: boolean;
   historyHasLoadedFirstPage: boolean;
   historyHasMore: boolean;
-  historyErrorMessage: string | null;
+  historyNotice: ChatHistoryNotice | null;
   onCopyTranscript: () => void;
   onCreateDraft: () => void;
   onHistoryOpenChange: (open: boolean) => void;
@@ -41,7 +42,7 @@ export const ChatPanelHeader = (props: Props): ReactElement => {
     historyLoading,
     historyHasLoadedFirstPage,
     historyHasMore,
-    historyErrorMessage,
+    historyNotice,
     onCopyTranscript,
     onCreateDraft,
     onHistoryOpenChange,
@@ -63,7 +64,7 @@ export const ChatPanelHeader = (props: Props): ReactElement => {
           isLoading={historyLoading}
           hasLoadedFirstPage={historyHasLoadedFirstPage}
           hasMore={historyHasMore}
-          errorMessage={historyErrorMessage}
+          notice={historyNotice}
           onOpenChange={onHistoryOpenChange}
           onSelectSession={onSelectSession}
           onCreateDraft={onCreateDraft}

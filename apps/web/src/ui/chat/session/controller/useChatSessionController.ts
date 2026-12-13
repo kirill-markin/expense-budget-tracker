@@ -5,16 +5,26 @@ import {
   useEffect,
   useReducer,
   useRef,
+  type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
+import type { ChatRequestFailureMetadata } from "@expense-budget-tracker/sentry-policy";
 
+import { appendAssistantTextContent } from "@/lib/chatHistory";
 import {
   useChatHistory,
   type StoredMessage,
 } from "@/ui/hooks/useChatHistory";
-import type { UnconvertedContentPart } from "@/server/chat/types";
+import type { StreamPosition, UnconvertedContentPart } from "@/server/chat/types";
 import type { PendingAttachment } from "../../shell/panel/FileAttachment";
 import type { ChatSessionSnapshot } from "../bootstrap/chatSessionSnapshot";
+import { ChatTransportError } from "../../chatRequestFailure";
+import {
+  reportVisibleChatFailure,
+  type ChatHistoryNotice,
+  type ChatReplyFailureTracking,
+  type ChatReplyFailuresBySession,
+} from "../../reportVisibleChatFailure";
 import {
   ACTIVE_RUN_SNAPSHOT_POLL_INTERVAL_MS,
   shouldSuppressStreamFailure,
@@ -40,7 +50,6 @@ import {
   beginChatSnapshotRequest,
   buildFailedChatSendHistory,
   buildPendingChatSendHistory,
-  classifyConfirmedChatStopSnapshotFailure,
   cleanupChatSessionSyncEffect,
   completeChatTurnCancellation,
   createChatSessionSyncRefreshCoordinator,
@@ -50,25 +59,28 @@ import {
   createChatSnapshotRequestCoordinator,
   createChatSendTransport,
   fetchChatSessionSnapshot,
+  findPersistedChatTurn,
+  hasPersistedChatReplyText,
   isDefinitiveChatRequestRejection,
   isChatSendReconciliationOwnerCurrent,
+  isChatSnapshotRequestCurrent,
   isChatStopOperationOwnerCurrent,
   isChatStopSettlementOwned,
   isChatTurnCancellationSettlementOwned,
   isChatTurnOwnerForSession,
+  mergeInterruptedChatReplyText,
   postStopChatSession,
   prepareChatSendRequest,
   reconcileConfirmedChatStopSnapshot,
   requestChatSessionSyncRefresh,
   resolveChatExactTurnOwnership,
   resolveChatSendReconciliationDisposition,
-  resolveDefinitiveChatSendSnapshotFailureHistory,
   resolveConfirmedChatStopSnapshotDisposition,
   resolveConfirmedChatTurnStopHistory,
-  resolveChatSessionSyncFailureDisposition,
   resolveChatSnapshotFailureDisposition,
   resolveChatSnapshotRequest,
   restorePendingChatTurnAfterCancellationRejection,
+  retryChatSnapshotRequest,
   shouldRestoreChatRunAfterSnapshotFailure,
   shouldRestoreChatTurnAfterCancellationRejection,
   settleChatSessionSyncRefresh,
@@ -83,6 +95,7 @@ import {
   type ChatTurnCancellationResolution,
   type ChatTurnCancellationRunner,
   type ExactTurnStopChatSessionResponse,
+  type PendingChatTurnTranscript,
 } from "./chatSessionControllerRuntime";
 import {
   createInitialChatSessionControllerState,
@@ -100,6 +113,7 @@ type UseChatSessionControllerParams = Readonly<{
   target: ChatTarget;
   selectionEpoch: number;
   isWorkspaceReady: boolean;
+  replyFailuresBySessionRef: RefObject<ChatReplyFailuresBySession>;
   isSelectionCurrent: (
     target: ChatTarget,
     selectionEpoch: number,
@@ -117,7 +131,7 @@ type UseChatSessionControllerParams = Readonly<{
   ) => void;
   recoverInvalidSessionSelection: (
     sessionId: string,
-    errorMessage: string,
+    notice: ChatHistoryNotice,
   ) => boolean;
 }>;
 
@@ -133,6 +147,7 @@ export type ChatSessionController = Readonly<{
   runState: ChatRunState;
   isHistoryLoaded: boolean;
   isTranscriptDisplayReady: boolean;
+  historyFailure: "retry" | "workspace_reload_required" | null;
   isAssistantRunActive: boolean;
   isLiveStreamConnected: boolean;
   isStopping: boolean;
@@ -140,6 +155,7 @@ export type ChatSessionController = Readonly<{
   composerAction: ChatComposerAction;
   sendMessage: (params: SendChatMessageParams) => Promise<void>;
   stopMessage: () => Promise<void>;
+  retryHistory: () => void;
 }>;
 
 type NormalizedChatSessionSnapshot = Readonly<{
@@ -156,29 +172,75 @@ type ChatSnapshotLoadResult =
   | Readonly<{
     kind: "applied";
     snapshot: NormalizedChatSessionSnapshot;
+    appliedMessages: ReadonlyArray<StoredMessage> | null;
   }>
   | Readonly<{
     kind: "superseded";
     snapshot: NormalizedChatSessionSnapshot | null;
+  }>
+  | Readonly<{
+    kind: "failed";
+    snapshot: null;
+    error: unknown;
   }>;
+
+type ChatHistoryStage = Extract<ChatRequestFailureMetadata["stage"], "bootstrap" | "retry" | "poll" | "reconcile">;
+
+const reportReplyFailure = (
+  reply: ChatReplyFailureTracking,
+  operation: "send" | "new-session" | "stream",
+  error: Error | null,
+): void => {
+  if (!reply.reported && reportVisibleChatFailure(operation, error)) {
+    reply.reported = true;
+  }
+};
 
 type OwnedChatTurn = ChatSendReconciliationOwner & Readonly<{
   guard: ChatSelectionGuard;
 }>;
 
 type PendingChatTurn = OwnedChatTurn & Readonly<{
+  reconcileWithHistoryOnly: boolean;
   requestBody: string;
   submittedContent: ReadonlyArray<UnconvertedContentPart>;
   authoritativeMessages: ReadonlyArray<StoredMessage>;
   retryAbortController: AbortController;
   onSubmissionRejected: () => void;
+  replyFailure: ChatReplyFailureTracking;
 }>;
+
+type StreamedChatReply = Readonly<{
+  sessionId: string;
+  selectionEpoch: number;
+  turnId: string | null;
+  content: ReadonlyArray<UnconvertedContentPart>;
+}>;
+
+type SavedChatReplyFailure = Readonly<{
+  guard: ChatSelectionGuard;
+  reply: ChatReplyFailureTracking;
+  stage: ChatHistoryStage;
+  kind: "interrupted" | "remote-error";
+}>;
+
+const createChatStreamedReplyRecorder = () => {
+  let content: ReadonlyArray<UnconvertedContentPart> = [];
+  return (text: string, streamPosition: StreamPosition): ReadonlyArray<UnconvertedContentPart> => {
+    content = appendAssistantTextContent(content, { text, streamPosition });
+    return content;
+  };
+};
+
+const findFirstPersistedChatTurnId = (messages: ReadonlyArray<StoredMessage>): string | null =>
+  messages.find((message) => message.role === "user")?.messageId ?? null;
 
 type PendingChatTurnCancellation = OwnedChatTurn;
 
 type ConfirmedChatTurnCancellation =
   OwnedChatTurn & Readonly<{
     response: ExactTurnStopChatSessionResponse;
+    transcript: PendingChatTurnTranscript | null;
   }>;
 
 type FreshDraftChatTurn = Readonly<{
@@ -207,8 +269,9 @@ const isPendingChatTurnForSession = (
   pendingChatTurn !== null
   && pendingChatTurn.sessionId === sessionId;
 
-const waitForChatReconciliationRetry = (
+const waitForChatSnapshotRetry = (
   signal: AbortSignal,
+  delayMs: number,
 ): Promise<void> => {
   if (signal.aborted) {
     return Promise.resolve();
@@ -220,13 +283,13 @@ const waitForChatReconciliationRetry = (
       signal.removeEventListener("abort", finish);
       resolve();
     };
-    const timeoutId = window.setTimeout(
-      finish,
-      ACTIVE_RUN_SNAPSHOT_POLL_INTERVAL_MS,
-    );
+    const timeoutId = window.setTimeout(finish, delayMs);
     signal.addEventListener("abort", finish, { once: true });
   });
 };
+
+const waitForChatReconciliationRetry = (signal: AbortSignal): Promise<void> =>
+  waitForChatSnapshotRetry(signal, ACTIVE_RUN_SNAPSHOT_POLL_INTERVAL_MS);
 
 const reportChatSessionSyncError = (error: Error): void => {
   queueMicrotask((): void => {
@@ -242,6 +305,7 @@ export const useChatSessionController = (
   params: UseChatSessionControllerParams,
 ): ChatSessionController => {
   const { t } = useTranslation();
+  const { replyFailuresBySessionRef } = params;
   const {
     messages,
     replaceMessages,
@@ -268,7 +332,10 @@ export const useChatSessionController = (
   const isControllerMountedRef = useRef<boolean>(true);
   const freshDraftChatTurnRef = useRef<FreshDraftChatTurn | null>(null);
   const pendingChatTurnRef = useRef<PendingChatTurn | null>(null);
+  const pendingChatTransportRef = useRef<AbortController | null>(null);
   const activeChatTurnRef = useRef<OwnedChatTurn | null>(null);
+  const streamedChatReplyRef = useRef<StreamedChatReply | null>(null);
+  const savedReplyFailuresRef = useRef(new WeakMap<StoredMessage, SavedChatReplyFailure>());
   const pendingChatTurnCancellationRef =
     useRef<PendingChatTurnCancellation | null>(null);
   const confirmedChatTurnCancellationRef =
@@ -276,6 +343,7 @@ export const useChatSessionController = (
   const stopOperationRef = useRef<OwnedChatStopOperation | null>(null);
   const selectedSessionPollAbortControllerRef =
     useRef<AbortController | null>(null);
+  const retrySelectedHistoryRef = useRef<(() => void) | null>(null);
   const stopSnapshotReconciliationRef =
     useRef<ChatStopSnapshotReconciliationOwner | null>(null);
   const snapshotAbortControllersRef = useRef<Set<AbortController>>(
@@ -297,6 +365,26 @@ export const useChatSessionController = (
     stateRef.current = reduceChatSessionControllerState(stateRef.current, action);
     dispatch(action);
   }, []);
+
+  const watchReplyFailure = useCallback((
+    sessionId: string,
+    persistedTurnId: string | null,
+  ): ChatReplyFailureTracking => {
+    let replies = replyFailuresBySessionRef.current.get(sessionId);
+    if (replies === undefined) {
+      replies = new Map<string | null, ChatReplyFailureTracking>();
+      replyFailuresBySessionRef.current.set(sessionId, replies);
+    }
+
+    const watchedReply = replies.get(persistedTurnId);
+    if (watchedReply !== undefined) {
+      return watchedReply;
+    }
+
+    const reply = { reported: false };
+    replies.set(persistedTurnId, reply);
+    return reply;
+  }, [replyFailuresBySessionRef]);
 
   useEffect(() => {
     stateRef.current = state;
@@ -360,6 +448,13 @@ export const useChatSessionController = (
     abortController.abort();
   }, []);
 
+  const isTranscriptDisplayReady =
+    transcriptSelectionEpochRef.current === params.selectionEpoch
+    && (
+      state.bootstrapStatus !== "loading"
+      || state.lastSnapshotUpdatedAt !== null
+      || state.historyFailure !== null
+    );
   const isAssistantRunActive = selectIsAssistantRunActive(state);
   const isStopping = selectIsSelectedSessionStopping(state);
   const composerAction: ChatComposerAction = state.currentSessionId === null
@@ -389,13 +484,58 @@ export const useChatSessionController = (
       && activeStreamAdoptedSessionIdRef.current === sessionId;
   }, [isGuardCurrent]);
 
+  const publishChatHistoryFailure = useCallback((
+    sessionId: string,
+    error: unknown,
+    stage: ChatHistoryStage,
+  ): void => {
+    const disposition = resolveChatSnapshotFailureDisposition(error);
+    if (
+      disposition === "recover_unavailable"
+      && params.recoverInvalidSessionSelection(
+        sessionId,
+        {
+          message: t("chat.sessionUnavailable"),
+          failure: error instanceof ChatTransportError
+            ? { operation: "history", error, stage }
+            : null,
+        },
+      )
+    ) {
+      return;
+    }
+
+    dispatchAction({
+      type: disposition === "block_workspace_reload"
+        ? "bootstrap_blocked"
+        : "bootstrap_failed",
+    });
+    reportVisibleChatFailure("history", error, stage);
+  }, [dispatchAction, params.recoverInvalidSessionSelection, t]);
+
   const loadChatSnapshot = useCallback(async (
     sessionId: string,
     guard: ChatSelectionGuard,
-    signal: AbortSignal | undefined,
-    replaceHistory: boolean,
+    signal: AbortSignal,
+    stage: ChatHistoryStage,
   ): Promise<ChatSnapshotLoadResult> => {
-    const snapshotPromise = fetchChatSessionSnapshot(sessionId, signal, t);
+    const isSelectionCurrent = (): boolean =>
+      isControllerMountedRef.current && !signal.aborted && isGuardCurrent(guard);
+    if (!isSelectionCurrent()) {
+      return { kind: "superseded", snapshot: null };
+    }
+
+    const isRequestCurrent = (): boolean =>
+      isSelectionCurrent()
+      && isChatSnapshotRequestCurrent(
+        snapshotRequestCoordinatorRef.current,
+        startedRequest.request,
+      );
+    const snapshotPromise: Promise<ChatSessionSnapshot> = retryChatSnapshotRequest({
+      loadSnapshot: () => fetchChatSessionSnapshot(sessionId, signal, t),
+      isRequestCurrent,
+      waitForRetry: (delayMs) => waitForChatSnapshotRetry(signal, delayMs),
+    });
     const startedRequest = beginChatSnapshotRequest(
       snapshotRequestCoordinatorRef.current,
       sessionId,
@@ -409,7 +549,30 @@ export const useChatSessionController = (
         request: startedRequest.request,
         snapshot: snapshotPromise,
       },
-    );
+    ).catch((error: unknown) => ({
+      kind: "failed" as const,
+      snapshot: null,
+      error,
+    }));
+    if (resolution.kind === "failed") {
+      if (!isRequestCurrent()) {
+        return { kind: "superseded", snapshot: null };
+      }
+
+      const pendingChatTurn = pendingChatTurnRef.current;
+      if (
+        pendingChatTurn !== null
+        && pendingChatTurn.sessionId === sessionId
+        && isGuardCurrent(pendingChatTurn.guard)
+      ) {
+        pendingChatTurnRef.current = {
+          ...pendingChatTurn,
+          reconcileWithHistoryOnly: true,
+        };
+      }
+      publishChatHistoryFailure(sessionId, resolution.error, stage);
+      return resolution;
+    }
     if (resolution.snapshot === null) {
       return {
         kind: "superseded",
@@ -429,14 +592,12 @@ export const useChatSessionController = (
     };
     if (
       resolution.kind === "superseded"
-      || signal?.aborted === true
-      || !isGuardCurrent(guard)
+      || !isRequestCurrent()
     ) {
       return {
         kind: "superseded",
         snapshot: resolution.kind === "superseded"
-          && signal?.aborted !== true
-          && isGuardCurrent(guard)
+          && isSelectionCurrent()
           ? normalizedSnapshot
           : null,
       };
@@ -480,18 +641,40 @@ export const useChatSessionController = (
     ) {
       pendingChatTurnCancellationRef.current = null;
     }
-    if (
-      pendingChatTurn !== null
-      && pendingChatTurn.sessionId === payload.sessionId
+    // A GET can see the previous transcript while the POST is still being admitted.
+    const isPendingTurnUnresolved = pendingChatTurn !== null
+      && pendingChatTurn.sessionId === sessionId
       && resolveChatSendReconciliationDisposition(
         pendingChatTurn.turnId,
         payload,
-      ) === "acceptance_unknown"
-    ) {
-      return {
-        kind: "superseded",
-        snapshot: normalizedSnapshot,
-      };
+      ) === "acceptance_unknown";
+    const currentState = stateRef.current;
+    const selectedStream =
+      activeStreamSelectionEpochRef.current === guard.selectionEpoch
+      && activeStreamAdoptedSessionIdRef.current === sessionId
+        ? activeStreamAbortRef.current
+        : null;
+    const selectedLiveStream = currentState.isLiveStreamConnected
+      ? selectedStream
+      : null;
+    const retainsExactTurnStream = selectedStream !== null
+      && !selectedStream.signal.aborted
+      && pendingChatTransportRef.current === selectedStream
+      && pendingChatTurn?.sessionId === sessionId
+      && payload.runState === "running"
+      && payload.activeTurnId === pendingChatTurn.turnId;
+    const trackedReplies = replyFailuresBySessionRef.current.get(sessionId);
+    // Adoption precedes the first persisted user message's server-assigned ID.
+    const adoptedReply = trackedReplies?.get(null);
+    if (trackedReplies !== undefined && adoptedReply !== undefined) {
+      const firstTurnId = findFirstPersistedChatTurnId(payload.messages);
+      if (firstTurnId !== null) {
+        trackedReplies.delete(null);
+        trackedReplies.set(firstTurnId, adoptedReply);
+      }
+    }
+    if (payload.activeTurnId !== null) {
+      watchReplyFailure(sessionId, payload.activeTurnId);
     }
 
     const exactTurnOwnership = resolveChatExactTurnOwnership(
@@ -500,7 +683,12 @@ export const useChatSessionController = (
       currentActiveChatTurn,
       currentCancellation,
     );
-    if (exactTurnOwnership.pendingTurn === null) {
+    if (retainsExactTurnStream) {
+      pendingChatTurnRef.current = {
+        ...pendingChatTurn,
+        reconcileWithHistoryOnly: true,
+      };
+    } else if (exactTurnOwnership.pendingTurn === null) {
       pendingChatTurnRef.current = null;
     }
     if (exactTurnOwnership.activeTurn === null) {
@@ -530,31 +718,82 @@ export const useChatSessionController = (
       pendingChatTurnCancellationRef.current = null;
     }
     const confirmedCancellation = confirmedChatTurnCancellationRef.current;
-    if (
-      confirmedCancellation !== null
-      && (
-        !isGuardCurrent(confirmedCancellation.guard)
-        || (
-          confirmedCancellation.sessionId === payload.sessionId
-          && (
-            payload.runState !== "running"
-            || payload.activeTurnId !== confirmedCancellation.turnId
-          )
-        )
-      )
-    ) {
-      confirmedChatTurnCancellationRef.current = null;
+    let stoppedHistory: ReadonlyArray<StoredMessage> | null = null;
+    if (confirmedCancellation !== null) {
+      if (!isGuardCurrent(confirmedCancellation.guard)) {
+        confirmedChatTurnCancellationRef.current = null;
+      } else if (confirmedCancellation.sessionId === sessionId) {
+        const disposition = resolveConfirmedChatStopSnapshotDisposition(
+          confirmedCancellation.turnId,
+          payload,
+        );
+        if (disposition !== "retry") {
+          confirmedChatTurnCancellationRef.current = null;
+        }
+        if (disposition === "settled") {
+          const { turnId, transcript } = confirmedCancellation;
+          if (turnId !== null && findPersistedChatTurn(payload.messages, turnId) === null) {
+            trackedReplies?.delete(turnId);
+          }
+          if (transcript !== null) {
+            stoppedHistory = resolveConfirmedChatTurnStopHistory(
+              payload,
+              transcript,
+              Date.now(),
+            );
+          }
+        }
+      }
     }
 
-    const currentState = stateRef.current;
-    const shouldReplaceHistory = replaceHistory
+    const recordedReply = streamedChatReplyRef.current;
+    const streamedReply = recordedReply?.sessionId === sessionId
+      && recordedReply.selectionEpoch === guard.selectionEpoch
+      ? recordedReply
+      : null;
+    // A fresh chat's first user message carries the server-assigned turn ID.
+    const streamedTurnId = streamedReply === null
+      ? null
+      : streamedReply.turnId ?? findFirstPersistedChatTurnId(payload.messages);
+    const streamedTurnFailed = streamedTurnId !== null
+      && findPersistedChatTurn(payload.messages, streamedTurnId)?.reply === "failed";
+
+    if (
+      selectedLiveStream !== null
+      && !isPendingTurnUnresolved
+      && !retainsExactTurnStream
+      && (payload.runState !== "running" || pendingChatTurn !== null || streamedTurnFailed)
+      && !isSelectedStreamRetainedByStop(
+        selectedLiveStream,
+        sessionId,
+        guard.selectionEpoch,
+      )
+    ) {
+      selectedLiveStream.abort();
+      activeStreamAbortRef.current = null;
+      activeStreamSelectionEpochRef.current = null;
+      activeStreamUnadoptedDraftIdRef.current = null;
+      activeStreamAdoptedSessionIdRef.current = null;
+      dispatchAction({ type: "live_stream_disconnected" });
+    }
+
+    const isSavedReplyBehindStream = streamedReply !== null
+      && streamedTurnId !== null
+      && payload.runState === "running"
+      && payload.activeTurnId === streamedTurnId
+      && !hasPersistedChatReplyText(payload.messages, streamedTurnId, streamedReply.content);
+    const shouldReplaceHistory = !isPendingTurnUnresolved
+      && !retainsExactTurnStream
+      && !isSavedReplyBehindStream
       && shouldReplaceHistoryForSnapshot(currentState, payload.updatedAt);
 
     dispatchAction({
       type: "snapshot_applied",
       sessionId: payload.sessionId,
-      runState: payload.runState,
-      updatedAt: payload.updatedAt,
+      runState: isPendingTurnUnresolved ? "running" : payload.runState,
+      updatedAt: shouldReplaceHistory
+        ? payload.updatedAt
+        : currentState.lastSnapshotUpdatedAt,
       mainContentInvalidationVersion: payload.mainContentInvalidationVersion,
     });
     params.observeSessionInvalidation(
@@ -563,21 +802,82 @@ export const useChatSessionController = (
       "snapshot",
     );
 
-    if (shouldReplaceHistory) {
-      replaceMessages(payload.messages);
+    const reconciledMessages = shouldReplaceHistory && streamedTurnFailed
+      && streamedReply !== null && streamedTurnId !== null
+      ? mergeInterruptedChatReplyText(payload.messages, streamedTurnId, streamedReply.content)
+      : payload.messages;
+    const appliedMessages = stoppedHistory ?? (shouldReplaceHistory ? reconciledMessages : null);
+    if (appliedMessages !== null) {
+      streamedChatReplyRef.current = stoppedHistory === null
+        && streamedReply !== null
+        && streamedTurnId !== null
+        && (streamedTurnFailed || payload.activeTurnId === streamedTurnId)
+        ? { ...streamedReply, turnId: streamedTurnId }
+        : null;
+
+      const replies = replyFailuresBySessionRef.current.get(sessionId);
+      if (replies !== undefined) {
+        for (const [turnId, reply] of replies) {
+          if (turnId === null || reply.reported) {
+            continue;
+          }
+          const persistedTurn = findPersistedChatTurn(payload.messages, turnId);
+          if (persistedTurn === null || persistedTurn.reply === "missing") {
+            continue;
+          }
+          if (persistedTurn.reply === "failed") {
+            savedReplyFailuresRef.current.set(persistedTurn.errorMessage, {
+              guard,
+              reply,
+              stage,
+              kind: persistedTurn.isLatest && payload.runState === "interrupted"
+                ? "interrupted"
+                : "remote-error",
+            });
+          } else if (turnId !== payload.activeTurnId) {
+            replies.delete(turnId);
+          }
+        }
+        if (replies.size === 0) {
+          replyFailuresBySessionRef.current.delete(sessionId);
+        }
+      }
+      replaceMessages(appliedMessages);
     }
 
     return {
       kind: "applied",
       snapshot: normalizedSnapshot,
+      appliedMessages,
     };
   }, [
     dispatchAction,
     isGuardCurrent,
+    isSelectedStreamRetainedByStop,
     params.observeSessionInvalidation,
+    publishChatHistoryFailure,
+    replyFailuresBySessionRef,
     replaceMessages,
     t,
+    watchReplyFailure,
   ]);
+
+  useEffect(() => {
+    if (!isTranscriptDisplayReady) {
+      return;
+    }
+    for (const message of messages) {
+      const failure = savedReplyFailuresRef.current.get(message);
+      if (failure === undefined || !isGuardCurrent(failure.guard)) {
+        continue;
+      }
+      savedReplyFailuresRef.current.delete(message);
+      reportReplyFailure(failure.reply, "stream", new ChatTransportError(
+        "Chat history delivered an error for a followed reply",
+        { stage: failure.stage, kind: failure.kind },
+      ));
+    }
+  }, [isGuardCurrent, isTranscriptDisplayReady, messages]);
 
   useEffect(() => {
     if (
@@ -605,34 +905,12 @@ export const useChatSessionController = (
     let isDisposed = false;
     let activeAbortController: AbortController | null = null;
     let refreshCoordinator = createChatSessionSyncRefreshCoordinator();
-    let pendingRetryAttempt: number | null = null;
-    let retryTimeoutId: number | null = null;
 
-    const surfaceRefreshFailure = (
-      errorMessage: string,
-      shouldBlockWorkspace: boolean,
-    ): void => {
-      startAssistantMessage();
-      markAssistantError(t("chat.errorFailed", { message: errorMessage }));
-      dispatchAction({
-        type: shouldBlockWorkspace
-          ? "bootstrap_blocked"
-          : "bootstrap_failed",
-      });
-    };
-
-    function startSessionSyncRefresh(
-      transientRetryAttempt: number,
-    ): void {
+    function startSessionSyncRefresh(stage: "retry" | "reconcile"): void {
       if (isDisposed || !isGuardCurrent(guard)) {
         return;
       }
       const wasHistoryLoaded = stateRef.current.isHistoryLoaded;
-      const matchingStreamController =
-        activeStreamSelectionEpochRef.current === guard.selectionEpoch
-        && activeStreamAdoptedSessionIdRef.current === sessionId
-          ? activeStreamAbortRef.current
-          : null;
       dispatchAction({
         type: "external_session_change_observed",
         sessionId,
@@ -644,79 +922,16 @@ export const useChatSessionController = (
         sessionId,
         guard,
         abortController.signal,
-        true,
+        stage,
       ).then((snapshotResult) => {
         if (
-          snapshotResult.kind !== "applied"
-          || !isGuardCurrent(guard)
+          snapshotResult.kind === "superseded"
+          && wasHistoryLoaded
+          && !abortController.signal.aborted
+          && isGuardCurrent(guard)
         ) {
-          if (
-            wasHistoryLoaded
-            && !abortController.signal.aborted
-            && isGuardCurrent(guard)
-          ) {
-            dispatchAction({ type: "bootstrap_succeeded" });
-          }
-          return;
+          dispatchAction({ type: "bootstrap_succeeded" });
         }
-
-        if (
-          snapshotResult.snapshot.authoritativeRunState !== "running"
-          && matchingStreamController !== null
-          && activeStreamAbortRef.current === matchingStreamController
-          && activeStreamSelectionEpochRef.current === guard.selectionEpoch
-          && activeStreamAdoptedSessionIdRef.current === sessionId
-        ) {
-          matchingStreamController.abort();
-          activeStreamAbortRef.current = null;
-          activeStreamSelectionEpochRef.current = null;
-          activeStreamUnadoptedDraftIdRef.current = null;
-          activeStreamAdoptedSessionIdRef.current = null;
-          dispatchAction({ type: "live_stream_disconnected" });
-        }
-        dispatchAction({ type: "bootstrap_succeeded" });
-      }).catch((error: unknown) => {
-        if (
-          abortController.signal.aborted
-          || !isGuardCurrent(guard)
-        ) {
-          return;
-        }
-
-        const disposition = resolveChatSessionSyncFailureDisposition(
-          error,
-          transientRetryAttempt,
-        );
-        if (disposition === "retry_active_response") {
-          retryTimeoutId = window.setTimeout(
-            (): void => {
-              retryTimeoutId = null;
-              queueSessionSyncRefresh(0);
-            },
-            ACTIVE_RUN_SNAPSHOT_POLL_INTERVAL_MS,
-          );
-          return;
-        }
-        if (disposition === "retry_transient") {
-          retryTimeoutId = window.setTimeout(
-            (): void => {
-              retryTimeoutId = null;
-              queueSessionSyncRefresh(transientRetryAttempt + 1);
-            },
-            ACTIVE_RUN_SNAPSHOT_POLL_INTERVAL_MS,
-          );
-          return;
-        }
-        if (disposition === "recover_unavailable") {
-          surfaceRefreshFailure(t("chat.sessionUnavailable"), false);
-          return;
-        }
-
-        const message = error instanceof Error ? error.message : String(error);
-        surfaceRefreshFailure(
-          message,
-          disposition === "block_workspace_reload",
-        );
       }).finally(() => {
         releaseSnapshotAbortController(abortController);
         if (activeAbortController === abortController) {
@@ -731,40 +946,26 @@ export const useChatSessionController = (
           && !isDisposed
           && isGuardCurrent(guard)
         ) {
-          const nextRetryAttempt = pendingRetryAttempt ?? 0;
-          pendingRetryAttempt = null;
-          startSessionSyncRefresh(nextRetryAttempt);
+          startSessionSyncRefresh("reconcile");
         }
       });
     }
 
-    function queueSessionSyncRefresh(
-      transientRetryAttempt: number,
-    ): void {
+    function queueSessionSyncRefresh(stage: "retry" | "reconcile"): void {
       if (isDisposed || !isGuardCurrent(guard)) {
         return;
-      }
-      if (retryTimeoutId !== null) {
-        window.clearTimeout(retryTimeoutId);
-        retryTimeoutId = null;
       }
 
       const requestedRefresh = requestChatSessionSyncRefresh(
         refreshCoordinator,
       );
       refreshCoordinator = requestedRefresh.coordinator;
-      if (!requestedRefresh.shouldStartRefresh) {
-        pendingRetryAttempt = pendingRetryAttempt === null
-          ? transientRetryAttempt
-          : Math.min(pendingRetryAttempt, transientRetryAttempt);
-        if (requestedRefresh.shouldAbortActiveRefresh) {
-          activeAbortController?.abort();
-        }
-        return;
+      if (requestedRefresh.shouldAbortActiveRefresh) {
+        activeAbortController?.abort();
       }
-
-      pendingRetryAttempt = null;
-      startSessionSyncRefresh(transientRetryAttempt);
+      if (requestedRefresh.shouldStartRefresh) {
+        startSessionSyncRefresh(stage);
+      }
     }
 
     const subscription = subscribeToChatSessionSync({
@@ -773,23 +974,30 @@ export const useChatSessionController = (
       sourceId,
       seenMessageKeys: seenSessionSyncMessageKeysRef.current,
       onMessage: (): void => {
-        queueSessionSyncRefresh(0);
+        queueSessionSyncRefresh("reconcile");
       },
     });
     if (subscription.error !== null) {
       reportChatSessionSyncError(subscription.error);
     }
 
+    const retrySelectedHistory = (): void => {
+      if (
+        stateRef.current.historyFailure === "retry"
+        && !refreshCoordinator.isRefreshInFlight
+      ) {
+        queueSessionSyncRefresh("retry");
+      }
+    };
+    retrySelectedHistoryRef.current = retrySelectedHistory;
+    window.addEventListener("online", retrySelectedHistory);
+
     return () => {
       isDisposed = true;
+      retrySelectedHistoryRef.current = null;
+      window.removeEventListener("online", retrySelectedHistory);
       cleanupChatSessionSyncEffect({
         unsubscribe: subscription.unsubscribe,
-        clearRetryTimeout: (): void => {
-          if (retryTimeoutId !== null) {
-            window.clearTimeout(retryTimeoutId);
-            retryTimeoutId = null;
-          }
-        },
         abortActiveRequest: (): void => {
           activeAbortController?.abort();
         },
@@ -802,13 +1010,10 @@ export const useChatSessionController = (
     dispatchAction,
     isGuardCurrent,
     loadChatSnapshot,
-    markAssistantError,
     params.isWorkspaceReady,
     params.selectionEpoch,
     params.target,
     releaseSnapshotAbortController,
-    startAssistantMessage,
-    t,
   ]);
 
   const reconcileConfirmedStopSnapshotForOwner = useCallback(async (
@@ -860,8 +1065,11 @@ export const useChatSessionController = (
             sessionId,
             guard,
             signal,
-            true,
+            "reconcile",
           );
+          if (snapshotResult.kind === "failed") {
+            throw snapshotResult.error;
+          }
           return snapshotResult.snapshot;
         },
         resolveSnapshot: (snapshot) =>
@@ -872,7 +1080,6 @@ export const useChatSessionController = (
               activeTurnId: snapshot.activeTurnId,
             },
           ),
-        classifyFailure: classifyConfirmedChatStopSnapshotFailure,
         waitForRetry: waitForChatReconciliationRetry,
       });
     } finally {
@@ -911,6 +1118,11 @@ export const useChatSessionController = (
         pendingChatTurnRef.current,
         stateRef.current.currentSessionId,
       );
+    const releasePendingChatTransport = (): void => {
+      if (pendingChatTransportRef.current === attemptAbortController) {
+        pendingChatTransportRef.current = null;
+      }
+    };
 
     try {
       if (!isOwnerCurrent()) {
@@ -922,11 +1134,13 @@ export const useChatSessionController = (
         pendingChatTurn.submittedContent,
         Date.now(),
       ));
+      pendingChatTransportRef.current = attemptAbortController;
       activeStreamAbortRef.current = attemptAbortController;
       activeStreamSelectionEpochRef.current =
         pendingChatTurn.guard.selectionEpoch;
       activeStreamUnadoptedDraftIdRef.current = null;
       activeStreamAdoptedSessionIdRef.current = pendingChatTurn.sessionId;
+      const recordStreamedReply = createChatStreamedReplyRecorder();
       const streamResult = await streamChatResponse({
         url: "/api/chat",
         requestBody: pendingChatTurn.requestBody,
@@ -937,7 +1151,17 @@ export const useChatSessionController = (
         t,
         handlers: {
           appendAssistantChunk: (text, streamPosition): void => {
-            if (isOwnerCurrent()) {
+            if (
+              isOwnerCurrent()
+              && activeStreamAbortRef.current === attemptAbortController
+              && !attemptAbortController.signal.aborted
+            ) {
+              streamedChatReplyRef.current = {
+                sessionId: pendingChatTurn.sessionId,
+                selectionEpoch: pendingChatTurn.guard.selectionEpoch,
+                turnId: pendingChatTurn.turnId,
+                content: recordStreamedReply(text, streamPosition),
+              };
               appendAssistantChunk(text, streamPosition);
             }
           },
@@ -951,9 +1175,10 @@ export const useChatSessionController = (
               upsertToolCall(toolCall);
             }
           },
-          markAssistantError: (errorMessage): void => {
+          markAssistantError: (errorMessage, failure): void => {
             if (isOwnerCurrent()) {
               markAssistantError(errorMessage);
+              reportReplyFailure(pendingChatTurn.replyFailure, "stream", failure);
             }
           },
           applyMainContentInvalidationVersion: (nextVersion): void => {
@@ -989,15 +1214,21 @@ export const useChatSessionController = (
           void params.refreshCatalog();
         },
       });
+      releasePendingChatTransport();
 
       if (!isOwnerCurrent()) {
         return;
       }
       if (streamResult.requestAcceptance === "accepted") {
+        pendingChatTurnRef.current = {
+          ...pendingChatTurn,
+          reconcileWithHistoryOnly: true,
+        };
         publishSessionChange(pendingChatTurn.sessionId);
       }
       if (
         streamResult.receivedContent
+        && !streamResult.receivedRemoteError
         && !streamResult.wasAborted
         && streamResult.streamFailure === null
       ) {
@@ -1020,7 +1251,20 @@ export const useChatSessionController = (
           requestFailureMessage,
           Date.now(),
         ));
-        dispatchAction({ type: "run_finished" });
+        reportReplyFailure(pendingChatTurn.replyFailure, "send", streamResult.streamFailure);
+        const replies = replyFailuresBySessionRef.current.get(pendingChatTurn.sessionId);
+        replies?.delete(pendingChatTurn.turnId);
+        if (replies?.size === 0) {
+          replyFailuresBySessionRef.current.delete(pendingChatTurn.sessionId);
+        }
+        const activeTurn = activeChatTurnRef.current;
+        if (
+          activeTurn === null
+          || activeTurn.sessionId !== pendingChatTurn.sessionId
+          || !isGuardCurrent(activeTurn.guard)
+        ) {
+          dispatchAction({ type: "run_finished" });
+        }
         await params.refreshCatalog();
         return;
       }
@@ -1029,106 +1273,56 @@ export const useChatSessionController = (
         return;
       }
 
-      try {
-        const snapshotResult = await loadChatSnapshot(
-          pendingChatTurn.sessionId,
-          pendingChatTurn.guard,
-          attemptAbortController.signal,
-          true,
-        );
-        if (!isOwnerCurrent()) {
-          return;
-        }
-        if (snapshotResult.snapshot === null) {
-          if (streamResult.streamFailure !== null) {
-            markAssistantError(t("chat.errorFailed", {
-              message: streamResult.streamFailure.message,
-            }));
-          }
-          return;
-        }
-        const reconciliationDisposition = resolveChatSendReconciliationDisposition(
-          pendingChatTurn.turnId,
-          snapshotResult.snapshot,
-        );
-        if (reconciliationDisposition === "acceptance_unknown") {
-          if (streamResult.streamFailure !== null) {
-            markAssistantError(t("chat.errorFailed", {
-              message: streamResult.streamFailure.message,
-            }));
-          }
-          return;
-        }
-        if (shouldSuppressStreamFailure(snapshotResult.snapshot)) {
-          await params.refreshCatalog();
-          return;
-        }
-      } catch (error) {
-        if (!isOwnerCurrent()) {
-          return;
-        }
-        const disposition = resolveChatSnapshotFailureDisposition(error);
+      const snapshotResult = await loadChatSnapshot(
+        pendingChatTurn.sessionId,
+        pendingChatTurn.guard,
+        attemptAbortController.signal,
+        "reconcile",
+      );
+      if (!isOwnerCurrent()) {
+        return;
+      }
+      if (snapshotResult.snapshot === null) {
+        return;
+      }
+      const reconciliationDisposition = resolveChatSendReconciliationDisposition(
+        pendingChatTurn.turnId,
+        snapshotResult.snapshot,
+      );
+      if (reconciliationDisposition === "acceptance_unknown") {
         if (
-          disposition === "recover_unavailable"
-          && params.recoverInvalidSessionSelection(
-            pendingChatTurn.sessionId,
-            t("chat.sessionUnavailable"),
-          )
+          streamResult.requestAcceptance !== "accepted"
+          && streamResult.streamFailure !== null
         ) {
-          return;
-        }
-        const snapshotFailureMessage = error instanceof Error
-          ? error.message
-          : String(error);
-        if (disposition === "block_workspace_reload") {
           markAssistantError(t("chat.errorFailed", {
-            message: snapshotFailureMessage,
+            message: streamResult.streamFailure.message,
           }));
-          dispatchAction({ type: "bootstrap_blocked" });
-          return;
+          reportReplyFailure(pendingChatTurn.replyFailure, "send", streamResult.streamFailure);
         }
-        if (disposition === "retry_active_response") {
-          if (streamResult.streamFailure !== null) {
-            markAssistantError(t("chat.errorFailed", {
-              message: streamResult.streamFailure.message,
-            }));
-          }
-          return;
-        }
-        const failedHistory =
-          resolveDefinitiveChatSendSnapshotFailureHistory(
-            error,
-            pendingChatTurn,
-            pendingChatTurnRef.current,
-            stateRef.current.currentSessionId,
-            t("chat.errorFailed", { message: snapshotFailureMessage }),
-            Date.now(),
-          );
-        if (failedHistory !== null) {
-          pendingChatTurnRef.current = null;
-          pendingChatTurn.onSubmissionRejected();
-          replaceMessages(failedHistory);
-          dispatchAction({ type: "run_finished" });
-          return;
-        }
-        const retryableFailureMessage = streamResult.streamFailure?.message
-          ?? snapshotFailureMessage;
-        markAssistantError(t("chat.errorFailed", {
-          message: retryableFailureMessage,
-        }));
+        return;
+      }
+      if (shouldSuppressStreamFailure(snapshotResult.snapshot)) {
+        await params.refreshCatalog();
         return;
       }
 
       if (
         streamResult.streamFailure !== null
         && isOwnerCurrent()
+        && !pendingChatTurn.replyFailure.reported
       ) {
         markAssistantError(t("chat.errorFailed", {
           message: streamResult.streamFailure.message,
         }));
+        reportReplyFailure(
+          pendingChatTurn.replyFailure,
+          streamResult.failureStage === "stream" ? "stream" : "send",
+          streamResult.streamFailure,
+        );
       }
       await params.refreshCatalog();
     } finally {
+      releasePendingChatTransport();
       pendingChatTurn.retryAbortController.signal.removeEventListener(
         "abort",
         abortAttempt,
@@ -1157,9 +1351,9 @@ export const useChatSessionController = (
     loadChatSnapshot,
     markAssistantError,
     params.observeSessionInvalidation,
-    params.recoverInvalidSessionSelection,
     params.refreshCatalog,
     publishSessionChange,
+    replyFailuresBySessionRef,
     replaceMessages,
     t,
     upsertReasoningSummary,
@@ -1290,6 +1484,9 @@ export const useChatSessionController = (
       confirmedChatTurnCancellationRef.current = {
         ...exactChatTurn,
         response: resolution.response,
+        transcript: pendingChatTurn?.ownerId === exactChatTurn.ownerId
+          ? pendingChatTurn
+          : null,
       };
     }
     return resolution;
@@ -1415,147 +1612,6 @@ export const useChatSessionController = (
     pendingChatTurnRunner,
   ]);
 
-  // The selection epoch is the lifecycle key. Same-epoch draft adoption is
-  // an in-place target rekey and must not restart or detach this stream.
-  useEffect(() => {
-    const selectedTarget = params.target;
-    const selectedSelectionEpoch = params.selectionEpoch;
-    const activeStreamSelectionEpoch =
-      activeStreamSelectionEpochRef.current;
-    const ownsSameEpochAdoptedStream =
-      selectedTarget.kind === "session"
-      && activeStreamAbortRef.current !== null
-      && activeStreamSelectionEpoch === selectedSelectionEpoch
-      && activeStreamAdoptedSessionIdRef.current === selectedTarget.sessionId;
-    if (ownsSameEpochAdoptedStream) {
-      transcriptSelectionEpochRef.current = selectedSelectionEpoch;
-      return;
-    }
-    if (
-      activeStreamAbortRef.current !== null
-      && (
-        !params.isWorkspaceReady
-        || activeStreamSelectionEpoch === null
-        || shouldAbortChatStreamForSelectionChange(
-          activeStreamSelectionEpoch,
-          selectedSelectionEpoch,
-          activeStreamUnadoptedDraftIdRef.current,
-        )
-      )
-    ) {
-      activeStreamAbortRef.current.abort();
-      activeStreamAbortRef.current = null;
-      activeStreamSelectionEpochRef.current = null;
-      activeStreamUnadoptedDraftIdRef.current = null;
-      activeStreamAdoptedSessionIdRef.current = null;
-    }
-    transcriptSelectionEpochRef.current = selectedSelectionEpoch;
-    replaceMessages([]);
-
-    const selectedSessionId = selectedTarget.kind === "session"
-      ? selectedTarget.sessionId
-      : null;
-    dispatchAction({
-      type: "selection_changed",
-      sessionId: selectedSessionId,
-    });
-    if (!params.isWorkspaceReady) {
-      return;
-    }
-
-    const guard: ChatSelectionGuard = {
-      target: selectedTarget,
-      selectionEpoch: selectedSelectionEpoch,
-    };
-    if (selectedTarget.kind === "draft") {
-      dispatchAction({ type: "bootstrap_succeeded" });
-      return;
-    }
-
-    let isDisposed = false;
-    let activeAbortController: AbortController | null = null;
-    let retryTimeoutId: number | null = null;
-    const loadSelectedSnapshot = (): void => {
-      if (isDisposed || !isGuardCurrent(guard)) {
-        return;
-      }
-
-      const abortController = createSnapshotAbortController();
-      activeAbortController = abortController;
-      void loadChatSnapshot(
-        selectedTarget.kind === "session"
-          ? selectedTarget.sessionId
-          : "",
-        guard,
-        abortController.signal,
-        true,
-      ).then((snapshotResult) => {
-        if (
-          snapshotResult.kind === "applied"
-          && isGuardCurrent(guard)
-        ) {
-          dispatchAction({ type: "bootstrap_succeeded" });
-        }
-      }).catch((error: unknown) => {
-        if (abortController.signal.aborted || !isGuardCurrent(guard)) {
-          return;
-        }
-
-        const message = error instanceof Error ? error.message : String(error);
-        const disposition = resolveChatSnapshotFailureDisposition(error);
-        if (
-          disposition === "recover_unavailable"
-          && params.recoverInvalidSessionSelection(
-            selectedTarget.kind === "session"
-              ? selectedTarget.sessionId
-              : "",
-            t("chat.sessionUnavailable"),
-          )
-        ) {
-          return;
-        }
-        if (disposition === "retry_active_response") {
-          retryTimeoutId = window.setTimeout(
-            loadSelectedSnapshot,
-            ACTIVE_RUN_SNAPSHOT_POLL_INTERVAL_MS,
-          );
-          return;
-        }
-
-        replaceMessages([{
-          role: "assistant",
-          content: [{ type: "text", text: t("chat.errorFailed", { message }) }],
-          timestamp: Date.now(),
-          isError: true,
-          isStopped: false,
-        }]);
-        dispatchAction({
-          type: disposition === "block_workspace_reload"
-            ? "bootstrap_blocked"
-            : "bootstrap_failed",
-        });
-      }).finally(() => {
-        releaseSnapshotAbortController(abortController);
-        if (activeAbortController === abortController) {
-          activeAbortController = null;
-        }
-      });
-    };
-    loadSelectedSnapshot();
-
-    return () => {
-      isDisposed = true;
-      if (retryTimeoutId !== null) {
-        window.clearTimeout(retryTimeoutId);
-      }
-      activeAbortController?.abort();
-    };
-  }, [
-    params.isWorkspaceReady,
-    params.selectionEpoch,
-    params.target,
-  ]);
-
   useEffect(() => {
     isControllerMountedRef.current = true;
     return () => {
@@ -1592,6 +1648,80 @@ export const useChatSessionController = (
     pendingChatTurnRunner,
   ]);
 
+  // The selection epoch is the lifecycle key. Same-epoch draft adoption is
+  // an in-place target rekey and must not restart or detach this stream.
+  useEffect(() => {
+    const selectedTarget = params.target;
+    const selectedSelectionEpoch = params.selectionEpoch;
+    const activeStreamSelectionEpoch =
+      activeStreamSelectionEpochRef.current;
+    const ownsSameEpochAdoptedStream =
+      selectedTarget.kind === "session"
+      && activeStreamAbortRef.current !== null
+      && activeStreamSelectionEpoch === selectedSelectionEpoch
+      && activeStreamAdoptedSessionIdRef.current === selectedTarget.sessionId;
+    if (ownsSameEpochAdoptedStream) {
+      transcriptSelectionEpochRef.current = selectedSelectionEpoch;
+      return;
+    }
+    if (
+      activeStreamAbortRef.current !== null
+      && (
+        !params.isWorkspaceReady
+        || activeStreamSelectionEpoch === null
+        || shouldAbortChatStreamForSelectionChange(
+          activeStreamSelectionEpoch,
+          selectedSelectionEpoch,
+          activeStreamUnadoptedDraftIdRef.current,
+        )
+      )
+    ) {
+      activeStreamAbortRef.current.abort();
+      activeStreamAbortRef.current = null;
+      activeStreamSelectionEpochRef.current = null;
+      activeStreamUnadoptedDraftIdRef.current = null;
+      activeStreamAdoptedSessionIdRef.current = null;
+    }
+    transcriptSelectionEpochRef.current = selectedSelectionEpoch;
+    streamedChatReplyRef.current = null;
+    replaceMessages([]);
+
+    const selectedSessionId = selectedTarget.kind === "session"
+      ? selectedTarget.sessionId
+      : null;
+    dispatchAction({
+      type: "selection_changed",
+      sessionId: selectedSessionId,
+    });
+    if (!params.isWorkspaceReady) {
+      return;
+    }
+
+    const guard: ChatSelectionGuard = {
+      target: selectedTarget,
+      selectionEpoch: selectedSelectionEpoch,
+    };
+    if (selectedTarget.kind === "draft") {
+      dispatchAction({ type: "bootstrap_succeeded" });
+      return;
+    }
+
+    const sessionId = selectedTarget.sessionId;
+    const abortController = createSnapshotAbortController();
+    void loadChatSnapshot(sessionId, guard, abortController.signal, "bootstrap")
+      .finally(() => releaseSnapshotAbortController(abortController));
+
+    return () => abortController.abort();
+  }, [
+    params.isWorkspaceReady,
+    params.selectionEpoch,
+    params.target,
+  ]);
+
+  const retryHistory = useCallback((): void => {
+    retrySelectedHistoryRef.current?.();
+  }, []);
+
   useEffect(() => {
     if (
       !state.isHistoryLoaded
@@ -1615,17 +1745,20 @@ export const useChatSessionController = (
         if (
           !isGuardCurrent(guard)
           || stateRef.current.isLiveStreamConnected
+          || stateRef.current.historyFailure !== null
         ) {
           return;
         }
         const pendingChatTurn = pendingChatTurnRef.current;
         if (
           pendingChatTurn !== null
+          && !pendingChatTurn.reconcileWithHistoryOnly
           && pendingChatTurn.sessionId === selectedSessionId
           && isGuardCurrent(pendingChatTurn.guard)
           && !pendingChatTurn.retryAbortController.signal.aborted
         ) {
-          await pendingChatTurnRunner.run(pendingChatTurn);
+          // A stalled POST must leave the single-flight slot available for GET.
+          void pendingChatTurnRunner.run(pendingChatTurn);
           return;
         }
 
@@ -1637,47 +1770,8 @@ export const useChatSessionController = (
             selectedSessionId,
             guard,
             abortController.signal,
-            true,
+            "poll",
           );
-        } catch (error) {
-          if (
-            abortController.signal.aborted
-            || !isGuardCurrent(guard)
-            || stateRef.current.isLiveStreamConnected
-          ) {
-            return;
-          }
-
-          const message = error instanceof Error
-            ? error.message
-            : String(error);
-          const disposition = resolveChatSnapshotFailureDisposition(error);
-          if (
-            disposition === "recover_unavailable"
-            && params.recoverInvalidSessionSelection(
-              selectedSessionId,
-              t("chat.sessionUnavailable"),
-            )
-          ) {
-            return;
-          }
-          if (disposition === "retry_active_response") {
-            return;
-          }
-          if (disposition === "block_workspace_reload") {
-            startAssistantMessage();
-            markAssistantError(t("chat.errorFailed", { message }));
-            dispatchAction({ type: "bootstrap_blocked" });
-            return;
-          }
-
-          markAssistantError(t("chat.errorFailed", { message }));
-          if (!isPendingChatTurnForSession(
-            pendingChatTurnRef.current,
-            stateRef.current.currentSessionId,
-          )) {
-            dispatchAction({ type: "run_interrupted" });
-          }
         } finally {
           releaseSnapshotAbortController(abortController);
           if (activePollAbortController === abortController) {
@@ -1711,21 +1805,16 @@ export const useChatSessionController = (
     };
   }, [
     createSnapshotAbortController,
-    dispatchAction,
     isGuardCurrent,
     loadChatSnapshot,
-    markAssistantError,
     pendingChatTurnRunner,
     params.selectionEpoch,
     params.target,
-    params.recoverInvalidSessionSelection,
     releaseSnapshotAbortController,
-    startAssistantMessage,
     state.currentSessionId,
     state.isHistoryLoaded,
     state.isLiveStreamConnected,
     state.runState,
-    t,
   ]);
 
   const sendMessage = useCallback(async (
@@ -1809,6 +1898,7 @@ export const useChatSessionController = (
       return;
     }
 
+    streamedChatReplyRef.current = null;
     appendUserMessage(preparedRequest.contentParts);
     dispatchAction({ type: "run_started" });
     startAssistantMessage();
@@ -1830,6 +1920,7 @@ export const useChatSessionController = (
       );
       const pendingChatTurn: PendingChatTurn = {
         ownerId: Symbol(turnId),
+        reconcileWithHistoryOnly: false,
         sessionId: initialGuard.target.sessionId,
         turnId,
         guard: initialGuard,
@@ -1838,6 +1929,7 @@ export const useChatSessionController = (
         authoritativeMessages: authoritativeMessagesBeforeSend,
         retryAbortController: new AbortController(),
         onSubmissionRejected: sendParams.onSubmissionRejected,
+        replyFailure: watchReplyFailure(initialGuard.target.sessionId, turnId),
       };
       pendingChatTurnRef.current = pendingChatTurn;
       pendingChatTurnCancellationRef.current = null;
@@ -1856,6 +1948,7 @@ export const useChatSessionController = (
     activeStreamSelectionEpochRef.current = initialGuard.selectionEpoch;
     activeStreamAdoptedSessionIdRef.current = null;
     let runGuard = initialGuard;
+    let replyFailure: ChatReplyFailureTracking = { reported: false };
     const freshDraftId = params.target.kind === "draft"
       ? params.target.draftId
       : null;
@@ -1918,6 +2011,7 @@ export const useChatSessionController = (
         && isControllerMountedRef.current
         && isGuardCurrent(runGuard)
       ) {
+        replyFailure = watchReplyFailure(sessionId, null);
         replaceMessages(buildPendingChatSendHistory(
           authoritativeMessagesBeforeSend,
           preparedRequest.contentParts,
@@ -1934,6 +2028,7 @@ export const useChatSessionController = (
       params.observeSessionInvalidation(sessionId, 0, "snapshot");
     };
 
+    const recordStreamedReply = createChatStreamedReplyRecorder();
     const streamResult = await streamChatResponse({
       url: transport.url,
       requestBody: transport.requestBody,
@@ -1944,7 +2039,20 @@ export const useChatSessionController = (
       t,
       handlers: {
         appendAssistantChunk: (text, streamPosition): void => {
-          if (isControllerMountedRef.current && isGuardCurrent(runGuard)) {
+          if (
+            isControllerMountedRef.current
+            && isGuardCurrent(runGuard)
+            && activeStreamAbortRef.current === abortController
+            && !abortController.signal.aborted
+          ) {
+            if (runGuard.target.kind === "session") {
+              streamedChatReplyRef.current = {
+                sessionId: runGuard.target.sessionId,
+                selectionEpoch: runGuard.selectionEpoch,
+                turnId: null,
+                content: recordStreamedReply(text, streamPosition),
+              };
+            }
             appendAssistantChunk(text, streamPosition);
           }
         },
@@ -1958,9 +2066,10 @@ export const useChatSessionController = (
             upsertToolCall(toolCall);
           }
         },
-        markAssistantError: (errorMessage): void => {
+        markAssistantError: (errorMessage, failure): void => {
           if (isControllerMountedRef.current && isGuardCurrent(runGuard)) {
             markAssistantError(errorMessage);
+            reportReplyFailure(replyFailure, "stream", failure);
           }
         },
         applyMainContentInvalidationVersion: (nextVersion): void => {
@@ -2039,6 +2148,7 @@ export const useChatSessionController = (
 
     if (
       streamResult.receivedContent
+      && !streamResult.receivedRemoteError
       && !streamResult.wasAborted
       && streamResult.streamFailure === null
     ) {
@@ -2047,10 +2157,17 @@ export const useChatSessionController = (
     dispatchAction({ type: "live_stream_disconnected" });
 
     if (isUnadoptedFreshDraft) {
-      const requestFailureMessage = streamResult.streamFailure === null
+      const requestFailureMessage = streamResult.streamFailure === null || streamResult.wasAborted
         ? t("chat.errorNoResponse")
         : streamResult.streamFailure.message;
-      markAssistantError(requestFailureMessage);
+      if (!streamResult.receivedRemoteError) {
+        markAssistantError(requestFailureMessage);
+        reportReplyFailure(
+          replyFailure,
+          streamResult.failureStage === "stream" ? "stream" : "new-session",
+          streamResult.streamFailure,
+        );
+      }
       dispatchAction({ type: "run_finished" });
       await params.refreshCatalog();
       return;
@@ -2065,79 +2182,50 @@ export const useChatSessionController = (
         : streamResult.streamFailure.message;
       sendParams.onSubmissionRejected();
       markAssistantError(requestFailureMessage);
+      reportReplyFailure(replyFailure, "new-session", streamResult.streamFailure);
       dispatchAction({ type: "run_finished" });
       await params.refreshCatalog();
       return;
     }
 
-    if (
-      !streamResult.wasAborted
-      && runGuard.target.kind === "session"
-    ) {
+    if (!streamResult.wasAborted && runGuard.target.kind === "session") {
+      const sessionId = runGuard.target.sessionId;
       const snapshotAbortController = createSnapshotAbortController();
       try {
         const snapshotResult = await loadChatSnapshot(
-          runGuard.target.sessionId,
+          sessionId,
           runGuard,
           snapshotAbortController.signal,
-          true,
+          "reconcile",
         );
         if (
-          snapshotResult.snapshot !== null
-          && shouldSuppressStreamFailure(snapshotResult.snapshot)
-        ) {
-          await params.refreshCatalog();
-          return;
-        }
-      } catch (error) {
-        if (
-          !snapshotAbortController.signal.aborted
+          snapshotResult.kind === "applied"
+          && snapshotResult.appliedMessages !== null
+          && !shouldSuppressStreamFailure(snapshotResult.snapshot)
+          && streamResult.streamFailure !== null
+          && isControllerMountedRef.current
           && isGuardCurrent(runGuard)
+          && !replyFailure.reported
         ) {
-          const disposition = resolveChatSnapshotFailureDisposition(error);
-          if (
-            disposition === "recover_unavailable"
-            && params.recoverInvalidSessionSelection(
-              runGuard.target.kind === "session"
-                ? runGuard.target.sessionId
-                : "",
-              t("chat.sessionUnavailable"),
-            )
-          ) {
-            await params.refreshCatalog();
-            return;
-          }
-          if (disposition === "retry_active_response") {
-            await params.refreshCatalog();
-            return;
-          }
-
-          const message = error instanceof Error ? error.message : String(error);
-          if (disposition === "block_workspace_reload") {
-            markAssistantError(t("chat.errorFailed", { message }));
-            dispatchAction({ type: "bootstrap_blocked" });
-            await params.refreshCatalog();
-            return;
-          }
-          if (streamResult.streamFailure === null) {
-            markAssistantError(t("chat.errorFailed", { message }));
+          const persistedTurnId = findFirstPersistedChatTurnId(snapshotResult.appliedMessages);
+          const firstTurn = persistedTurnId === null
+            ? null
+            : findPersistedChatTurn(snapshotResult.appliedMessages, persistedTurnId);
+          if (firstTurn?.isLatest && firstTurn.reply === "missing") {
+            markAssistantError(t("chat.errorFailed", {
+              message: streamResult.streamFailure.message,
+            }));
+            reportReplyFailure(
+              replyFailure,
+              streamResult.failureStage === "stream" ? "stream" : "new-session",
+              streamResult.streamFailure,
+            );
             dispatchAction({ type: "run_interrupted" });
           }
         }
       } finally {
         releaseSnapshotAbortController(snapshotAbortController);
       }
-    }
-
-    if (
-      streamResult.streamFailure !== null
-      && !streamResult.wasAborted
-      && isGuardCurrent(runGuard)
-    ) {
-      markAssistantError(t("chat.errorFailed", {
-        message: streamResult.streamFailure.message,
-      }));
-      dispatchAction({ type: "run_interrupted" });
     }
     await params.refreshCatalog();
   }, [
@@ -2154,7 +2242,6 @@ export const useChatSessionController = (
     messages,
     params.adoptDraftSession,
     params.observeSessionInvalidation,
-    params.recoverInvalidSessionSelection,
     params.refreshCatalog,
     params.selectionEpoch,
     params.target,
@@ -2166,6 +2253,7 @@ export const useChatSessionController = (
     t,
     upsertReasoningSummary,
     upsertToolCall,
+    watchReplyFailure,
   ]);
 
   const stopMessage = useCallback(async (): Promise<void> => {
@@ -2223,10 +2311,6 @@ export const useChatSessionController = (
               )
             ? confirmedChatTurnCancellationRef.current
             : null;
-    const retainedStoppedChatTurn =
-      pendingChatTurn?.ownerId === exactChatTurn?.ownerId
-        ? pendingChatTurn
-        : null;
     if (
       pendingChatTurn !== null
       && pendingChatTurn.sessionId === sessionId
@@ -2268,6 +2352,7 @@ export const useChatSessionController = (
           type: "stop_failed",
           sessionId,
         });
+        reportVisibleChatFailure("stop", error);
       }
     }
 
@@ -2339,16 +2424,6 @@ export const useChatSessionController = (
           snapshotResolution.kind === "settled"
           && isStopSettlementOwnerCurrent()
         ) {
-          if (retainedStoppedChatTurn !== null) {
-            const stoppedHistory = resolveConfirmedChatTurnStopHistory(
-              snapshotResolution.snapshot,
-              retainedStoppedChatTurn,
-              Date.now(),
-            );
-            if (stoppedHistory !== null) {
-              replaceMessages(stoppedHistory);
-            }
-          }
           stopSnapshotSettled = true;
         } else if (
           snapshotResolution.kind === "superseded"
@@ -2359,39 +2434,21 @@ export const useChatSessionController = (
           releaseSupersededExactTurnStop(exactChatTurn);
           stopWasSupersededBySnapshot = true;
         }
-      } catch (error) {
+      } catch {
         if (isStopSettlementOwnerCurrent()) {
-          const disposition = resolveChatSnapshotFailureDisposition(error);
           dispatchAction({
             type: "stop_failed",
             sessionId,
           });
           if (
-            disposition === "recover_unavailable"
-            && params.recoverInvalidSessionSelection(
-              sessionId,
-              t("chat.sessionUnavailable"),
+            exactChatTurn !== null
+            && shouldRestoreChatRunAfterSnapshotFailure(
+              exactChatTurn,
+              activeChatTurnRef.current,
+              stateRef.current.currentSessionId,
             )
           ) {
-            stopWasSupersededBySnapshot = true;
-          } else {
-            const message = error instanceof Error
-              ? error.message
-              : String(error);
-            markAssistantError(t("chat.errorFailed", { message }));
-            if (disposition === "block_workspace_reload") {
-              dispatchAction({ type: "bootstrap_blocked" });
-            }
-            if (
-              exactChatTurn !== null
-              && shouldRestoreChatRunAfterSnapshotFailure(
-                exactChatTurn,
-                activeChatTurnRef.current,
-                stateRef.current.currentSessionId,
-              )
-            ) {
-              dispatchAction({ type: "run_started" });
-            }
+            dispatchAction({ type: "run_started" });
           }
         }
       }
@@ -2418,14 +2475,12 @@ export const useChatSessionController = (
     isGuardCurrent,
     markAssistantError,
     params.refreshCatalog,
-    params.recoverInvalidSessionSelection,
     params.selectionEpoch,
     params.target,
     pendingChatTurnRunner,
     publishSessionChange,
     reconcileConfirmedStopSnapshotForOwner,
     releaseSupersededExactTurnStop,
-    replaceMessages,
     restoreChatTurnAfterCancellationRejection,
     t,
   ]);
@@ -2434,9 +2489,10 @@ export const useChatSessionController = (
     messages,
     runState: state.runState,
     isHistoryLoaded: state.isHistoryLoaded,
-    isTranscriptDisplayReady:
-      transcriptSelectionEpochRef.current === params.selectionEpoch
-      && state.bootstrapStatus !== "loading",
+    isTranscriptDisplayReady,
+    historyFailure: transcriptSelectionEpochRef.current === params.selectionEpoch
+      ? state.historyFailure
+      : null,
     isAssistantRunActive,
     isLiveStreamConnected: state.isLiveStreamConnected,
     isStopping,
@@ -2444,5 +2500,6 @@ export const useChatSessionController = (
     composerAction,
     sendMessage,
     stopMessage,
+    retryHistory,
   };
 };

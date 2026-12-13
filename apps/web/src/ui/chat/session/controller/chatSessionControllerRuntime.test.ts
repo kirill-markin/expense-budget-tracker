@@ -14,7 +14,6 @@ import {
   ChatSessionSnapshotRequestError,
   ChatSessionSnapshotTransportError,
   ChatTurnCancellationRequestError,
-  classifyConfirmedChatStopSnapshotFailure,
   cleanupChatSessionSyncEffect,
   completeChatTurnCancellation,
   createChatSessionSyncRefreshCoordinator,
@@ -24,6 +23,7 @@ import {
   createSingleFlightChatSnapshotPoller,
   createSingleFlightChatTurnCancellationRunner,
   fetchChatSessionSnapshot,
+  hasPersistedChatReplyText,
   isChatSelectionGuardCurrent,
   isCanonicalChatUuid,
   isChatSnapshotRequestCurrent,
@@ -42,14 +42,14 @@ import {
   requestChatSessionSyncRefresh,
   resolveChatExactTurnOwnership,
   resolveChatSendReconciliationDisposition,
-  resolveDefinitiveChatSendSnapshotFailureHistory,
   resolveConfirmedChatStopSnapshotDisposition,
   resolveConfirmedChatTurnStopHistory,
-  resolveChatSessionSyncFailureDisposition,
+  resolveChatSnapshotRetryDisposition,
   resolveSelectedChatSessionGuard,
   resolveChatSnapshotFailureDisposition,
   resolveChatSnapshotRequest,
   restorePendingChatTurnAfterCancellationRejection,
+  retryChatSnapshotRequest,
   selectSupersedingChatSnapshotRequestResult,
   settleChatSessionSyncRefresh,
   shouldAbortChatStreamForControllerCleanup,
@@ -342,6 +342,45 @@ test("snapshot validation accepts a numeric finish time and rejects any other", 
       assertValidChatSessionSnapshot(createSnapshot(invalidCompletedAt));
     }, ChatSessionSnapshotSchemaError);
   }
+});
+
+test("saved running text must cover each streamed part of the same turn", (): void => {
+  const prompt = {
+    messageId: TURN_ID,
+    role: "user",
+    content: [],
+    timestamp: 10,
+    isError: false,
+    isStopped: false,
+  } as const;
+  const streamedParts = [{
+    type: "text",
+    text: "Visible text",
+    streamPosition: { itemId: "output-1", outputIndex: 1, contentIndex: 0, sequenceNumber: 1 },
+  }, {
+    type: "text",
+    text: "Second part",
+    streamPosition: { itemId: "output-2", outputIndex: 2, contentIndex: 0, sequenceNumber: 2 },
+  }] as const;
+  const replyWith = (content: ChatSessionSnapshot["messages"][number]["content"]) => ({
+    role: "assistant" as const,
+    content,
+    timestamp: 11,
+    isError: false,
+    isStopped: false,
+  });
+  const caughtUpReply = replyWith([
+    streamedParts[0],
+    { ...streamedParts[1], text: "Second part with saved progress" },
+  ]);
+  const shorterReply = replyWith([
+    streamedParts[0],
+    { ...streamedParts[1], text: "Second" },
+  ]);
+
+  assert.equal(hasPersistedChatReplyText([prompt, caughtUpReply], TURN_ID, streamedParts), true);
+  assert.equal(hasPersistedChatReplyText([prompt, shorterReply], TURN_ID, streamedParts), false);
+  assert.equal(hasPersistedChatReplyText([prompt, caughtUpReply], NEWER_TURN_ID, streamedParts), false);
 });
 
 test("accepted and restored snapshots preserve exact active turn ownership until terminal", (): void => {
@@ -871,6 +910,8 @@ test("network ambiguity converges through a same-body accepted retry", async ():
   };
   const attemptedBodies: Array<string> = [];
   const acceptances: Array<string> = [];
+  const failures: Array<Error | null> = [];
+  let connectedStreams = 0;
   Object.defineProperty(globalThis, "document", {
     configurable: true,
     value: { cookie: "__Host-csrf=test-token" },
@@ -912,9 +953,10 @@ test("network ambiguity converges through a same-body accepted retry", async ():
           applyMainContentInvalidationVersion: (): void => {},
         },
         onSessionIdReceived: (): void => {},
-        onLiveStreamConnected: (): void => {},
+        onLiveStreamConnected: (): void => { connectedStreams += 1; },
       });
       acceptances.push(result.requestAcceptance);
+      failures.push(result.streamFailure);
     },
   );
 
@@ -923,6 +965,9 @@ test("network ambiguity converges through a same-body accepted retry", async ():
     await runner.run(owner);
 
     assert.deepEqual(acceptances, ["unknown", "accepted"]);
+    assert.ok(failures[0] instanceof Error);
+    assert.equal(failures[1], null);
+    assert.equal(connectedStreams, 0);
     assert.deepEqual(attemptedBodies, [requestBody, requestBody]);
     const optimisticHistory = buildPendingChatSendHistory(
       [],
@@ -1917,7 +1962,6 @@ test("Clear preserves a newer authoritative turn instead of aborting or deleting
     loadSnapshot: async () => newerSnapshot,
     resolveSnapshot: (snapshot) =>
       resolveConfirmedChatStopSnapshotDisposition(TURN_ID, snapshot),
-    classifyFailure: classifyConfirmedChatStopSnapshotFailure,
     waitForRetry: async (): Promise<void> => undefined,
   });
   let deleteCount = 0;
@@ -1972,7 +2016,6 @@ test("confirmed cancellation keeps reconciling the same active turn until termin
     },
     resolveSnapshot: (snapshot) =>
       resolveConfirmedChatStopSnapshotDisposition(TURN_ID, snapshot),
-    classifyFailure: classifyConfirmedChatStopSnapshotFailure,
     waitForRetry: async (): Promise<void> => {
       retryCount += 1;
     },
@@ -2042,58 +2085,59 @@ test("superseded cancellation clears only its matching attempt marker", async ()
   assert.equal(exactTurn?.ownerId, newerTurn.ownerId);
 });
 
-test("confirmed Stop retries network, 5xx, and active-response snapshot failures", async (): Promise<void> => {
-  const failures: ReadonlyArray<Error> = [
-    new ChatSessionSnapshotTransportError(
-      "Network request failed",
-      "network",
-    ),
-    new ChatSessionSnapshotRequestError(
-      503,
-      "Error 503: Service unavailable",
-      "other",
-    ),
-    new ChatSessionSnapshotRequestError(
-      409,
-      "Error 409: Chat session already has an active response",
-      "active_response_conflict",
-    ),
-  ];
-  const terminalSnapshot: ChatSessionSnapshot = {
-    sessionId: "session-transient-stop",
-    runState: "idle",
-    activeTurnId: null,
-    updatedAt: 30,
-    mainContentInvalidationVersion: 0,
-    messages: [],
-  };
+test("snapshot retry handles temporary active responses and preserves the last transport error on exhaustion", async (): Promise<void> => {
+  const activeResponse = new ChatSessionSnapshotRequestError(
+    409,
+    "Chat session already has an active response",
+    "active_response_conflict",
+  );
+  const firstFailure = new ChatSessionSnapshotTransportError(
+    "Network request failed",
+    "network",
+  );
+  const lastFailure = new ChatSessionSnapshotRequestError(
+    503,
+    "Service unavailable",
+    "other",
+  );
+  const failures = [activeResponse, firstFailure, lastFailure];
+  const retryDelays: Array<number> = [];
   let loadCount = 0;
-  let retryCount = 0;
-  const reconciliation = await reconcileConfirmedChatStopSnapshot({
-    signal: new AbortController().signal,
-    isOwnerCurrent: (): boolean => true,
+
+  await assert.rejects(retryChatSnapshotRequest({
     loadSnapshot: async (): Promise<ChatSessionSnapshot> => {
       const failure = failures[loadCount];
       loadCount += 1;
-      if (failure !== undefined) {
-        throw failure;
-      }
-      return terminalSnapshot;
+      assert.ok(failure, "snapshot retry must stop after exhaustion");
+      throw failure;
     },
-    resolveSnapshot: (snapshot) =>
-      resolveConfirmedChatStopSnapshotDisposition(TURN_ID, snapshot),
-    classifyFailure: classifyConfirmedChatStopSnapshotFailure,
-    waitForRetry: async (): Promise<void> => {
-      retryCount += 1;
+    isRequestCurrent: (): boolean => true,
+    waitForRetry: async (delayMs): Promise<void> => {
+      retryDelays.push(delayMs);
     },
-  });
+  }), (error: unknown): boolean => error === lastFailure);
 
-  assert.deepEqual(reconciliation, {
-    kind: "settled",
-    snapshot: terminalSnapshot,
-  });
-  assert.equal(loadCount, 4);
-  assert.equal(retryCount, 3);
+  assert.equal(loadCount, 3);
+  assert.deepEqual(retryDelays, [10_000, 1_000]);
+});
+
+test("snapshot retry stops when request ownership changes during the backoff", async (): Promise<void> => {
+  const failure = new ChatSessionSnapshotTransportError("Network request failed", "network");
+  let isCurrent = true;
+  let loadCount = 0;
+
+  await assert.rejects(retryChatSnapshotRequest({
+    loadSnapshot: async (): Promise<ChatSessionSnapshot> => {
+      loadCount += 1;
+      throw failure;
+    },
+    isRequestCurrent: (): boolean => isCurrent,
+    waitForRetry: async (): Promise<void> => {
+      isCurrent = false;
+    },
+  }), (error: unknown): boolean => error === failure);
+
+  assert.equal(loadCount, 1);
 });
 
 test("confirmed Stop propagates permanent snapshot failures to owned stop_failed settlement", async (): Promise<void> => {
@@ -2129,7 +2173,6 @@ test("confirmed Stop propagates permanent snapshot failures to owned stop_failed
         },
         resolveSnapshot: (snapshot) =>
           resolveConfirmedChatStopSnapshotDisposition(TURN_ID, snapshot),
-        classifyFailure: classifyConfirmedChatStopSnapshotFailure,
         waitForRetry: async (): Promise<void> => {
           retryCount += 1;
         },
@@ -2295,7 +2338,7 @@ test("cross-tab refresh coalesces a delayed request into one latest follow-up", 
   );
 });
 
-test("cross-tab cleanup clears retry and aborts active work before reporting unsubscribe failure", (): void => {
+test("cross-tab cleanup aborts active work before reporting unsubscribe failure", (): void => {
   const cleanupOrder: Array<string> = [];
   const unsubscribeError = new Error(
     "Synthetic chat session sync unsubscribe failure",
@@ -2306,9 +2349,6 @@ test("cross-tab cleanup clears retry and aborts active work before reporting uns
     unsubscribe: (): void => {
       cleanupOrder.push("unsubscribe");
       throw unsubscribeError;
-    },
-    clearRetryTimeout: (): void => {
-      cleanupOrder.push("clear_retry");
     },
     abortActiveRequest: (): void => {
       cleanupOrder.push("abort_request");
@@ -2321,7 +2361,6 @@ test("cross-tab cleanup clears retry and aborts active work before reporting uns
 
   assert.deepEqual(cleanupOrder, [
     "unsubscribe",
-    "clear_retry",
     "abort_request",
     "report_error",
   ]);
@@ -2458,7 +2497,6 @@ test("confirmed Stop rebuilds a missing turn from a superseding same-session ter
       snapshot.sessionId === "session-a"
         ? resolveConfirmedChatStopSnapshotDisposition(TURN_ID, snapshot)
         : "retry",
-    classifyFailure: (): "fail" => "fail",
     waitForRetry: async (): Promise<void> => {
       retryWaitCount += 1;
     },
@@ -2551,7 +2589,7 @@ test("confirmed Stop rebuilds a missing turn from a superseding same-session ter
   );
 });
 
-test("confirmed Stop retries transient missing snapshots until terminal convergence", async (): Promise<void> => {
+test("confirmed Stop retries missing snapshots until terminal convergence", async (): Promise<void> => {
   let loadCount = 0;
   let retryWaitCount = 0;
   const terminalSnapshot: ChatSessionSnapshot = {
@@ -2569,16 +2607,12 @@ test("confirmed Stop retries transient missing snapshots until terminal converge
     loadSnapshot: async (): Promise<ChatSessionSnapshot | null> => {
       loadCount += 1;
       if (loadCount === 1) {
-        throw new Error("Transient snapshot failure");
-      }
-      if (loadCount === 2) {
         return null;
       }
       return terminalSnapshot;
     },
     resolveSnapshot: (snapshot) =>
       resolveConfirmedChatStopSnapshotDisposition(TURN_ID, snapshot),
-    classifyFailure: (): "retry" => "retry",
     waitForRetry: async (): Promise<void> => {
       retryWaitCount += 1;
     },
@@ -2588,8 +2622,8 @@ test("confirmed Stop retries transient missing snapshots until terminal converge
     kind: "settled",
     snapshot: terminalSnapshot,
   });
-  assert.equal(loadCount, 3);
-  assert.equal(retryWaitCount, 2);
+  assert.equal(loadCount, 2);
+  assert.equal(retryWaitCount, 1);
 });
 
 test("a session-switched Stop owner cannot reconstruct or retry snapshots", async (): Promise<void> => {
@@ -2612,7 +2646,6 @@ test("a session-switched Stop owner cannot reconstruct or retry snapshots", asyn
       return firstSnapshot.promise;
     },
     resolveSnapshot: (): "settled" => "settled",
-    classifyFailure: (): "fail" => "fail",
     waitForRetry: async (): Promise<void> => {
       retryWaitCount += 1;
     },
@@ -3301,129 +3334,6 @@ test("existing-session transport reconciles ambiguous failures and fast-fails ex
   }
 });
 
-test("definitive Send snapshot failures settle the exact owner and preserve submitted attachments", (): void => {
-  const submittedContent = [{
-    type: "text" as const,
-    text: "Keep this failed submission",
-  }, {
-    type: "image" as const,
-    mediaType: "image/png",
-    base64Data: "aW1hZ2U=",
-  }, {
-    type: "file" as const,
-    mediaType: "application/pdf",
-    base64Data: "cGRm",
-    fileName: "complete-receipt.pdf",
-  }];
-  const authoritativeMessages = [{
-    messageId: "00000000-0000-4000-8000-000000000099",
-    role: "assistant" as const,
-    content: [{ type: "text" as const, text: "Existing message" }],
-    timestamp: 10,
-    isError: false,
-    isStopped: false,
-  }];
-  const pendingTurn = {
-    ownerId: Symbol("definitive-send-snapshot-failure"),
-    sessionId: "session-definitive-send-failure",
-    turnId: TURN_ID,
-    authoritativeMessages,
-    submittedContent,
-  };
-  const expectedHistory = [
-    ...authoritativeMessages,
-    {
-      role: "user" as const,
-      content: submittedContent,
-      timestamp: 20,
-      isError: false,
-      isStopped: false,
-    },
-    {
-      role: "assistant" as const,
-      content: [{ type: "text" as const, text: "Snapshot was invalid" }],
-      timestamp: 20,
-      isError: true,
-      isStopped: false,
-    },
-  ];
-
-  for (const definitiveError of [
-    new ChatSessionSnapshotRequestError(
-      400,
-      "Error 400: invalid request",
-      "other",
-    ),
-    new ChatSessionSnapshotRequestError(
-      409,
-      "Error 409: reload workspace",
-      "workspace_reload_required",
-    ),
-    new ChatSessionSnapshotTransportError(
-      "Missing CSRF cookie",
-      "preflight_rejected",
-    ),
-    new SyntaxError("Unexpected token while parsing snapshot JSON"),
-    new ChatSessionSnapshotSchemaError("Snapshot schema was invalid"),
-  ]) {
-    assert.deepEqual(
-      resolveDefinitiveChatSendSnapshotFailureHistory(
-        definitiveError,
-        pendingTurn,
-        pendingTurn,
-        pendingTurn.sessionId,
-        "Snapshot was invalid",
-        20,
-      ),
-      expectedHistory,
-    );
-  }
-
-  for (const retryableError of [
-    new ChatSessionSnapshotTransportError(
-      "Network unavailable",
-      "network",
-    ),
-    new ChatSessionSnapshotRequestError(
-      503,
-      "Error 503: unavailable",
-      "other",
-    ),
-    new ChatSessionSnapshotRequestError(
-      409,
-      "Error 409: active response",
-      "active_response_conflict",
-    ),
-  ]) {
-    assert.equal(
-      resolveDefinitiveChatSendSnapshotFailureHistory(
-        retryableError,
-        pendingTurn,
-        pendingTurn,
-        pendingTurn.sessionId,
-        "Retryable failure",
-        30,
-      ),
-      null,
-    );
-  }
-
-  assert.equal(
-    resolveDefinitiveChatSendSnapshotFailureHistory(
-      new ChatSessionSnapshotSchemaError("Snapshot schema was invalid"),
-      pendingTurn,
-      {
-        ...pendingTurn,
-        ownerId: Symbol("newer-owner"),
-      },
-      pendingTurn.sessionId,
-      "Stale failure",
-      40,
-    ),
-    null,
-  );
-});
-
 test("unchanged snapshots stay ambiguous and definitive rejection preserves submitted attachments", (): void => {
   const submittedContent = [{
     type: "text" as const,
@@ -3913,7 +3823,7 @@ test("snapshot transport rejects malformed persisted messages as definitive sche
       ),
       (error: unknown): boolean =>
         error instanceof ChatSessionSnapshotSchemaError
-        && classifyConfirmedChatStopSnapshotFailure(error) === "fail",
+        && resolveChatSnapshotRetryDisposition(error, 0) === "surface_failure",
     );
   } finally {
     if (originalDocument === undefined) {
@@ -3966,9 +3876,7 @@ test("interrupted successful snapshot bodies retry while malformed JSON and sche
   });
 
   try {
-    const reconciliation = await reconcileConfirmedChatStopSnapshot({
-      signal: new AbortController().signal,
-      isOwnerCurrent: (): boolean => true,
+    const snapshot = await retryChatSnapshotRequest({
       loadSnapshot: async (): Promise<ChatSessionSnapshot> => {
         try {
           return await fetchChatSessionSnapshot(
@@ -3981,47 +3889,17 @@ test("interrupted successful snapshot bodies retry while malformed JSON and sche
           throw error;
         }
       },
-      resolveSnapshot: (snapshot) =>
-        resolveConfirmedChatStopSnapshotDisposition(TURN_ID, snapshot),
-      classifyFailure: classifyConfirmedChatStopSnapshotFailure,
+      isRequestCurrent: (): boolean => true,
       waitForRetry: async (): Promise<void> => {},
     });
 
     assert.equal(requestCount, 2);
-    assert.deepEqual(reconciliation, {
-      kind: "settled",
-      snapshot: terminalSnapshot,
-    });
+    assert.deepEqual(snapshot, terminalSnapshot);
     assert.equal(
       interruptedReadError instanceof ChatSessionSnapshotTransportError
       && interruptedReadError.kind === "network"
-      && interruptedReadError.message.includes(requestedSessionId)
-      && classifyConfirmedChatStopSnapshotFailure(interruptedReadError)
-        === "retry",
+      && interruptedReadError.message.includes(requestedSessionId),
       true,
-    );
-    const pendingTurn = {
-      ownerId: Symbol("interrupted-body-pending-turn"),
-      sessionId: requestedSessionId,
-      turnId: TURN_ID,
-      authoritativeMessages: [],
-      submittedContent: [{
-        type: "file" as const,
-        mediaType: "application/pdf",
-        base64Data: "cGRm",
-        fileName: "preserved.pdf",
-      }],
-    };
-    assert.equal(
-      resolveDefinitiveChatSendSnapshotFailureHistory(
-        interruptedReadError,
-        pendingTurn,
-        pendingTurn,
-        requestedSessionId,
-        "Transient read",
-        30,
-      ),
-      null,
     );
 
     const abortedOwner = new AbortController();
@@ -4051,7 +3929,6 @@ test("interrupted successful snapshot bodies retry while malformed JSON and sche
         ),
       resolveSnapshot: (snapshot) =>
         resolveConfirmedChatStopSnapshotDisposition(TURN_ID, snapshot),
-      classifyFailure: classifyConfirmedChatStopSnapshotFailure,
       waitForRetry: async (): Promise<void> => {
         abortedRetryCount += 1;
       },
@@ -4090,7 +3967,7 @@ test("interrupted successful snapshot bodies retry while malformed JSON and sche
         ),
         (error: unknown): boolean =>
           error instanceof ChatSessionSnapshotSchemaError
-          && classifyConfirmedChatStopSnapshotFailure(error) === "fail",
+          && resolveChatSnapshotRetryDisposition(error, 0) === "surface_failure",
       );
     }
   } finally {
@@ -4138,7 +4015,7 @@ test("snapshot requests reject a different returned session", async (): Promise<
         error instanceof ChatSessionSnapshotSchemaError
         && error.message.includes("requestedSessionId=session-a")
         && error.message.includes("returnedSessionId=session-b")
-        && classifyConfirmedChatStopSnapshotFailure(error) === "fail",
+        && resolveChatSnapshotRetryDisposition(error, 0) === "surface_failure",
     );
   } finally {
     if (originalDocument === undefined) {
@@ -4208,11 +4085,11 @@ test("snapshot reconciliation classifies unreadable 5xx as retryable and unreada
     for (const expected of [{
       status: 503,
       statusText: "Service Unavailable",
-      disposition: "retry",
+      disposition: "retry_transient",
     }, {
       status: 400,
       statusText: "Bad Request",
-      disposition: "fail",
+      disposition: "surface_failure",
     }] as const) {
       Object.defineProperty(globalThis, "fetch", {
         configurable: true,
@@ -4230,7 +4107,7 @@ test("snapshot reconciliation classifies unreadable 5xx as retryable and unreada
           error instanceof ChatSessionSnapshotRequestError
           && error.status === expected.status
           && error.message.includes("response body could not be read")
-          && classifyConfirmedChatStopSnapshotFailure(error)
+          && resolveChatSnapshotRetryDisposition(error, 0)
             === expected.disposition,
       );
     }
@@ -4306,7 +4183,7 @@ test("snapshot recovery distinguishes missing sessions from valid 409 contracts"
   assert.match(workspaceReload.message, /Reload/u);
 });
 
-test("session sync retries only classified transient failures and preserves 404/409 semantics", (): void => {
+test("snapshot loads retry only classified transient failures and preserves 404/409 semantics", (): void => {
   const networkFailure = new ChatSessionSnapshotTransportError(
     "Network connection lost",
     "network",
@@ -4343,40 +4220,41 @@ test("session sync retries only classified transient failures and preserves 404/
 
   for (const transientFailure of [networkFailure, serverFailure]) {
     assert.equal(
-      resolveChatSessionSyncFailureDisposition(transientFailure, 0),
+      resolveChatSnapshotRetryDisposition(transientFailure, 0),
       "retry_transient",
     );
     assert.equal(
-      resolveChatSessionSyncFailureDisposition(transientFailure, 1),
+      resolveChatSnapshotRetryDisposition(transientFailure, 1),
       "surface_transient",
     );
   }
   for (const definitiveFailure of [
     preflightFailure,
     clientFailure,
+    new ChatSessionSnapshotRequestError(501, "Not implemented", "other"),
     new ChatSessionSnapshotSchemaError("Malformed snapshot"),
     new Error("Unclassified failure"),
   ]) {
     assert.equal(
-      resolveChatSessionSyncFailureDisposition(definitiveFailure, 0),
+      resolveChatSnapshotRetryDisposition(definitiveFailure, 0),
       "surface_failure",
     );
   }
   assert.equal(
-    resolveChatSessionSyncFailureDisposition(missingSession, 0),
+    resolveChatSnapshotRetryDisposition(missingSession, 0),
     "recover_unavailable",
   );
   assert.equal(
-    resolveChatSessionSyncFailureDisposition(activeRunConflict, 0),
+    resolveChatSnapshotRetryDisposition(activeRunConflict, 0),
     "retry_active_response",
   );
   assert.equal(
-    resolveChatSessionSyncFailureDisposition(workspaceReload, 0),
+    resolveChatSnapshotRetryDisposition(workspaceReload, 0),
     "block_workspace_reload",
   );
   assert.throws(
     (): void => {
-      resolveChatSessionSyncFailureDisposition(networkFailure, -1);
+      resolveChatSnapshotRetryDisposition(networkFailure, -1);
     },
     /non-negative safe integer/u,
   );

@@ -3,7 +3,9 @@ import type { DebugImage, ErrorEvent, Event, EventHint, Exception, SeverityLevel
 import { parseSentryReleaseMetadata, type SentryReleaseMetadata } from "./config.js";
 import { describeSentryError, knownSentryErrorCode, originalSentryExceptionCodes, sentryErrorType } from "./errorDiagnostics.js";
 import { isSentryUserId, sanitizeSentryTransaction } from "./eventContext.js";
+import { isChatRequestFailureEvent, sanitizeChatRequestFailure } from "./loggedIssues/chatRequest.js";
 import { isLoggedIssue, LOGGED_ISSUE_TAG } from "./loggedIssues/index.js";
+import { CHAT_REQUEST_FAILED_ISSUE } from "./loggedIssues/web-browser.js";
 import { createStackArtifactLookup, findStackArtifact, type SentryArtifactInventory, type StackArtifactLookup } from "./stackPaths.js";
 
 const SERVICES = [
@@ -105,13 +107,54 @@ function sanitizeException(exception: Exception, artifacts: StackArtifactLookup,
   };
 }
 
+function safeEventContext(event: Event, service: SentryService, metadata: SentryReleaseMetadata): ErrorEvent {
+  const { event_id, timestamp, platform, level, user, transaction } = event;
+  const userId = user?.id;
+  const safeTransaction = service === "web" ? sanitizeSentryTransaction(transaction) : undefined;
+  return {
+    type: undefined,
+    event_id: typeof event_id === "string" && EVENT_ID_PATTERN.test(event_id) ? event_id : undefined,
+    timestamp: typeof timestamp === "number" && Number.isFinite(timestamp) && timestamp > 0 ? timestamp : undefined,
+    platform: platform === "node" || platform === "javascript" ? platform : undefined,
+    level: level && LEVELS.has(level) ? level : undefined,
+    ...metadata,
+    ...(isSentryUserId(userId) && { user: { id: userId } }),
+    ...(safeTransaction && { transaction: safeTransaction }),
+  };
+}
+
+export function sanitizeStoredChatRequestEvent(event: Event, trustedMetadata: SentryReleaseMetadata): ErrorEvent | null {
+  if (
+    !event || typeof event !== "object" || event.tags?.service !== "web" || !isChatRequestFailureEvent(event)
+    || event.environment !== trustedMetadata.environment
+  ) return null;
+
+  const { release } = event;
+  const metadata: SentryReleaseMetadata = {
+    environment: trustedMetadata.environment,
+    release: release === trustedMetadata.release ? release : undefined,
+  };
+
+  const failure = sanitizeChatRequestFailure(event);
+  return failure && { ...safeEventContext(event, "web", metadata), ...failure };
+}
+
 export function createSentryBeforeSend({ service, metadata, artifacts }: SentryEventPolicyOptions): SentryBeforeSend {
   if (!SERVICES.includes(service)) throw new Error("Unsupported Sentry service.");
-  const { environment, release } = parseSentryReleaseMetadata(metadata);
+  const releaseMetadata = parseSentryReleaseMetadata(metadata);
   const getArtifacts = createStackArtifactLookup(artifacts);
 
   return (event: Event, hint?: EventHint): ErrorEvent | null => {
     if (!event || typeof event !== "object" || event.type !== undefined) return null;
+
+    const { level, message } = event;
+    const context = safeEventContext(event, service, releaseMetadata);
+    const issueTag = event.tags?.[LOGGED_ISSUE_TAG];
+    if (issueTag === CHAT_REQUEST_FAILED_ISSUE) {
+      if (service !== "web" || !isChatRequestFailureEvent(event)) return null;
+      const chatFailure = sanitizeChatRequestFailure(event);
+      return chatFailure && { ...context, ...chatFailure };
+    }
 
     const lookup: StackArtifactLookup = getArtifacts();
     const sourceExceptions = event.exception?.values;
@@ -131,23 +174,11 @@ export function createSentryBeforeSend({ service, metadata, artifacts }: SentryE
       }
     }
 
-    const { event_id, timestamp, platform, level, user, transaction, message } = event;
-    const userId = user?.id;
-    const safeTransaction = service === "web" ? sanitizeSentryTransaction(transaction) : undefined;
-    const issueTag = event.tags?.[LOGGED_ISSUE_TAG];
     const issue = (level === "warning" || level === "error") && isLoggedIssue(issueTag) ? issueTag : undefined;
     const useDefaultGrouping: boolean = level === "error" && exceptions.some(({ stacktrace }) => stacktrace !== undefined);
     return {
-      type: undefined,
-      event_id: typeof event_id === "string" && EVENT_ID_PATTERN.test(event_id) ? event_id : undefined,
-      timestamp: typeof timestamp === "number" && Number.isFinite(timestamp) && timestamp > 0 ? timestamp : undefined,
-      platform: platform === "node" || platform === "javascript" ? platform : undefined,
-      level: level && LEVELS.has(level) ? level : undefined,
-      environment,
-      release,
+      ...context,
       tags: issue ? { service, [LOGGED_ISSUE_TAG]: issue } : { service },
-      ...(isSentryUserId(userId) && { user: { id: userId } }),
-      ...(safeTransaction && { transaction: safeTransaction }),
       ...(exceptions.length > 0
         ? { exception: { values: exceptions } }
         : { message: describeSentryError(message, "Error", undefined).value }),

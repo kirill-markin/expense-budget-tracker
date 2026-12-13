@@ -52,7 +52,6 @@ import {
   resolveChatControllerNavigationWrite,
   resolveChatDraftSessionAdoption,
   resolveChatDraftCreationPlan,
-  resolveChatHistoryErrorMessage,
   resolveChatHistoryPaginationFocus,
   resolveChatHistoryStatusVisibility,
   resolveInvalidChatUrlRecovery,
@@ -2052,24 +2051,6 @@ test("same-path URL removal selects the active draft and chat entry restores an 
       target: { kind: "session", sessionId: "session-a" },
     },
   );
-});
-
-test("recovery notices remain visible until catalog success or failure settles them", (): void => {
-  assert.equal(
-    resolveChatHistoryErrorMessage(
-      null,
-      "This chat is unavailable. A safe chat was selected.",
-    ),
-    "This chat is unavailable. A safe chat was selected.",
-  );
-  assert.equal(
-    resolveChatHistoryErrorMessage(
-      "Chat session catalog request failed: status=503",
-      "This chat is unavailable. A safe chat was selected.",
-    ),
-    "Chat session catalog request failed: status=503",
-  );
-  assert.equal(resolveChatHistoryErrorMessage(null, null), null);
 });
 
 test("history shows loading instead of empty until the first page settles", (): void => {

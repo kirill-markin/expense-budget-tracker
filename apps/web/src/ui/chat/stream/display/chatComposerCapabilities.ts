@@ -48,7 +48,7 @@ export const getChatComposerCapabilities = (
     && !isDictationActive
     && !isAttachmentProcessing;
   const isSubmitButtonDisabled = composerAction === "stop"
-    ? !isHistoryLoaded || isStopping
+    ? isStopping
     : !isHistoryLoaded
       || isStopping
       || isDictationActive

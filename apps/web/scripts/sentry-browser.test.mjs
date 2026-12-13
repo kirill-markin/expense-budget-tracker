@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import test from "node:test";
 import { runInThisContext } from "node:vm";
 import { setImmediate } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import * as Sentry from "@sentry/nextjs";
 
-import { captureNextBrowserError, initNextBrowserSentry } from "../src/lib/sentryBrowser.ts";
+import { captureNextBrowserError, initNextBrowserSentry, reportChatRequestFailure } from "../src/lib/sentryBrowser.ts";
 import { deleteBudgetAdjustment, fetchBudgetRange, postBudgetPlan, readBudgetAdjustmentResponse } from "../src/ui/tables/budget/budgetTableApi.ts";
 import { createBudgetAdjustmentRowsController } from "../src/ui/tables/budget/controller/budgetAdjustmentRowsController.ts";
 import {
@@ -417,4 +419,222 @@ test("budget reporting captures handled browser failures and keeps routine diagn
   assert.equal(warningException.value, "A network operation timed out.");
   assert.equal(warningException.stacktrace.frames.at(-1).filename, CANONICAL_CHUNK);
   assert.ok(!JSON.stringify(sent).includes(PRIVATE));
+});
+
+test("each visible chat failure produces a sanitized event with stable grouping", async (t) => {
+  const sent = [];
+  const client = startBrowserSentry(sent, browserAt(`/chat?conversation=${PRIVATE}`, USER_ID));
+  t.after(() => client.close(1000));
+
+  const error = browserError(`https://example.invalid/${PRIVATE}`);
+  const cause = new TypeError(PRIVATE, { cause: error });
+  Object.defineProperty(cause, "stack", { get: () => assert.fail("read the private chat stack") });
+  const unrelatedError = () => Object.assign(new TypeError(PRIVATE), { stack: `TypeError: ${PRIVATE}\n    at test (${CHUNK}:5:8)` });
+  const requestId = "c0ffeedd-abcd-4123-8abc-0123456789ab";
+  Sentry.withScope((scope) => {
+    scope.setTag("account", PRIVATE);
+    scope.setExtra("body", PRIVATE);
+    captureNextBrowserError(unrelatedError());
+    reportChatRequestFailure({ cause, operation: "history", stage: "bootstrap", kind: "http", status: 503, requestId });
+    reportChatRequestFailure({ cause, operation: "history", stage: "retry", kind: "http", status: 502 });
+    captureNextBrowserError(unrelatedError());
+    reportChatRequestFailure({
+      cause: Object.assign(new Error(PRIVATE), { name: PRIVATE }),
+      operation: "history", stage: "poll", kind: "network", status: 0, requestId: `https://example.invalid/${PRIVATE}`,
+    });
+  });
+  assert.equal(await Sentry.flush(1000), true);
+
+  const [unrelated, first, second, network] = sent.map((envelope) => envelope[1][0][1]);
+  assert.equal(sent.length, 4);
+  assert.deepEqual(unrelated.tags, { service: "web" });
+  assert.deepEqual(first.tags, {
+    service: "web", app_issue: "web.chat.request_failed", chat_operation: "history",
+    chat_stage: "bootstrap", chat_kind: "http", http_status: 503,
+  });
+  assert.deepEqual(second.tags, { ...first.tags, chat_stage: "retry", http_status: 502 });
+  assert.deepEqual(first.extra, { request_id: requestId });
+  assert.equal(second.extra, undefined);
+  assert.equal(network.extra, undefined);
+  assert.equal(network.tags.http_status, undefined);
+  assert.deepEqual(first.fingerprint, ["web.chat.request_failed", "history", "http"]);
+  assert.deepEqual(second.fingerprint, first.fingerprint);
+  assert.deepEqual(network.fingerprint, ["web.chat.request_failed", "history", "network"]);
+  assert.notEqual(first.event_id, second.event_id);
+  assert.deepEqual(first.user, { id: USER_ID });
+  assert.equal(first.transaction, "/chat");
+  assert.equal(first.release, "synthetic-build");
+  assert.deepEqual(first.exception.values, [{
+    type: "TypeError", value: "Chat request failed.", mechanism: { type: "generic", handled: true },
+  }]);
+  assert.equal(network.exception.values[0].type, "Error");
+  assert.ok(!JSON.stringify(sent).includes(PRIVATE));
+});
+
+test("Chromium revalidates the IndexedDB queue and drops events rejected by Sentry", {
+  skip: process.env.SENTRY_BROWSER_CHROMIUM !== "1",
+  timeout: 30_000,
+}, async (t) => {
+  const { chromium, expect } = await import("@playwright/test");
+  const { build } = createRequire(import.meta.resolve("tsx"))("esbuild");
+  const origin = "https://127.0.0.1:37284";
+  const dsn = "https://00000000000000000000000000000000@127.0.0.1:37284/1";
+  const requestId = "c0ffeedd-abcd-4123-8abc-0123456789ab";
+  const queuedId = "a".repeat(32);
+  const rejectedId = "b".repeat(32);
+  const nextId = "c".repeat(32);
+  const throttledId = "e".repeat(32);
+  const tags = {
+    service: "web", app_issue: "web.chat.request_failed", chat_operation: "history",
+    chat_stage: "bootstrap", chat_kind: "http", http_status: 503,
+  };
+  const currentMetadata = { environment: "production", release: "0123456789abcdef0123456789abcdef01234567" };
+  const oldMetadata = { ...currentMetadata, release: "a".repeat(40) };
+  const envelope = (id, metadata) => [
+    { event_id: id, sent_at: "2026-01-01T00:00:00.000Z", dsn: PRIVATE },
+    { type: "event", filename: PRIVATE },
+    {
+      ...metadata, event_id: id, level: "error", tags: { ...tags, workspace: PRIVATE },
+      extra: { request_id: requestId, response: PRIVATE },
+      request: { url: `${origin}/chat?${PRIVATE}`, data: PRIVATE, headers: { authorization: PRIVATE } },
+      exception: { values: [{ type: "TypeError", value: PRIVATE }] },
+    },
+  ].map((line) => JSON.stringify(line)).join("\n");
+
+  const bundle = await build({
+    stdin: {
+      contents: `
+        import "./sentryBrowserInstrumentation";
+        import { captureNextBrowserError, reportChatRequestFailure } from "./sentryBrowser";
+        window.sentryFixture = { captureNextBrowserError, reportChatRequestFailure };
+      `,
+      resolveDir: fileURLToPath(new URL("../src/lib", import.meta.url)),
+    },
+    bundle: true,
+    platform: "browser",
+    write: false,
+    define: {
+      "process.env": "{}",
+      "process.env.NEXT_RUNTIME": "undefined",
+      "process.env.NODE_ENV": JSON.stringify("production"),
+      "process.env.NEXT_PUBLIC_SENTRY_DSN": JSON.stringify(dsn),
+      "process.env.SENTRY_BUILD_ENVIRONMENT": JSON.stringify(currentMetadata.environment),
+      "process.env.SENTRY_BUILD_RELEASE": JSON.stringify(currentMetadata.release),
+    },
+  });
+
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const attempts = [];
+  let offline = false;
+  await page.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    assert.equal(url.origin, origin);
+    if (url.pathname === "/chat") return route.fulfill({ contentType: "text/html", body: "<!doctype html>" });
+    assert.equal(url.pathname, "/api/1/envelope/");
+    const body = route.request().postData();
+    const [header, item, event] = body.split("\n").map((line) => JSON.parse(line));
+    attempts.push({ header, item, event, body });
+    if (offline) return route.abort("internetdisconnected");
+    if (event.event_id === rejectedId) return route.fulfill({ status: 400 });
+    if (event.event_id === throttledId) return route.fulfill({ status: 429, headers: { "X-Sentry-Rate-Limits": "10:error:key" } });
+    if (!event.tags.app_issue) return route.fulfill({ status: 503 });
+    if (event.event_id === queuedId) {
+      return route.fulfill({ status: 503, headers: { "Retry-After": "30", "X-Sentry-Rate-Limits": "60:transaction:key" } });
+    }
+    return route.fulfill({ status: 200 });
+  });
+
+  await page.clock.install({ time: new Date("2026-12-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-12-01T00:00:01Z"));
+  await page.goto(`${origin}/chat?query=${PRIVATE}`);
+  await page.evaluate(async (rows) => {
+    const database = await new Promise((resolve, reject) => {
+      const open = indexedDB.open("nentaf-sentry-chat-requests");
+      open.onupgradeneeded = () => open.result.createObjectStore("queue");
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const run = (mode, action) => new Promise((resolve, reject) => {
+      const transaction = database.transaction("queue", mode);
+      const result = action(transaction.objectStore("queue"));
+      transaction.oncomplete = () => resolve(result?.result);
+      transaction.onabort = () => reject(transaction.error);
+    });
+    await run("readwrite", (store) => rows.forEach((value, index) => store.add(value, index + 1)));
+    window.readSentryQueue = () => run("readonly", (store) => store.getAll());
+  }, [
+    "{malformed envelope",
+    envelope("d".repeat(32), { ...oldMetadata, environment: PRIVATE }),
+    envelope(queuedId, oldMetadata), envelope(rejectedId, oldMetadata),
+    envelope(throttledId, oldMetadata), envelope(nextId, { ...oldMetadata, release: `${PRIVATE}@example.invalid` }),
+  ]);
+  const readQueue = () => page.evaluate(() => window.readSentryQueue());
+  const ids = () => attempts.map(({ event }) => event.event_id);
+  const expectAttempts = (count) => expect.poll(() => attempts.length).toBe(count);
+  const advanceToNextAttempt = (count, tickMs) => expect.poll(async () => {
+    if (attempts.length < count) await page.clock.runFor(tickMs);
+    return attempts.length;
+  }, { intervals: [20, 50, 100] }).toBe(count);
+
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await page.clock.runFor(5000);
+  await expectAttempts(1);
+  assert.deepEqual(ids(), [queuedId]);
+  assert.deepEqual(attempts[0].header, { event_id: queuedId, sent_at: "2026-12-01T00:00:06.000Z" });
+  assert.deepEqual(attempts[0].item, { type: "event" });
+  assert.deepEqual(attempts[0].event.tags, tags);
+  assert.deepEqual(attempts[0].event.extra, { request_id: requestId });
+  assert.equal(attempts[0].event.release, undefined);
+  assert.equal(attempts[0].event.environment, oldMetadata.environment);
+  assert.equal(attempts[0].event.exception.values[0].value, "Chat request failed.");
+  await expect.poll(() => readQueue()).toHaveLength(3);
+  assert.ok((await readQueue()).every((row) => JSON.parse(row.split("\n")[0]).event_id !== queuedId));
+
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await page.clock.runFor(100);
+  await expect.poll(() => readQueue()).toHaveLength(3);
+  assert.deepEqual(ids(), [queuedId]);
+  await advanceToNextAttempt(2, 5000);
+  assert.deepEqual(ids(), [queuedId, rejectedId]);
+  const retryDelay = Date.parse(attempts[1].header.sent_at) - Date.parse(attempts[0].header.sent_at);
+  assert.ok(retryDelay >= 30_000);
+  assert.ok(retryDelay < 60_000, "The transaction limit must not delay chat errors.");
+
+  await advanceToNextAttempt(3, 100);
+  await expect.poll(() => readQueue()).toHaveLength(1);
+  await page.clock.runFor(1000);
+  assert.deepEqual(ids(), [queuedId, rejectedId, throttledId]);
+  await advanceToNextAttempt(4, 1000);
+  assert.equal(attempts[3].event.event_id, nextId);
+  assert.ok(Date.parse(attempts[3].header.sent_at) - Date.parse(attempts[2].header.sent_at) >= 10_000);
+  assert.equal(attempts[3].event.release, undefined);
+  await expect.poll(() => readQueue()).toEqual([]);
+
+  offline = true;
+  await page.evaluate(({ marker, requestId }) => {
+    window.sentryFixture.reportChatRequestFailure({
+      cause: new TypeError(marker), operation: "send", stage: "request", kind: "network", requestId,
+    });
+  }, { marker: PRIVATE, requestId });
+  await expectAttempts(5);
+  await expect.poll(() => readQueue()).toEqual([attempts[4].body]);
+  offline = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await advanceToNextAttempt(6, 100);
+  assert.equal(attempts[5].event.event_id, attempts[4].event.event_id);
+  assert.equal(attempts[5].event.release, currentMetadata.release);
+  assert.equal(attempts[5].event.environment, currentMetadata.environment);
+  assert.equal(attempts[5].event.transaction, "/chat");
+  assert.deepEqual(attempts[5].event.fingerprint, ["web.chat.request_failed", "send", "network"]);
+  await expect.poll(() => readQueue()).toEqual([]);
+
+  await page.evaluate((marker) => window.sentryFixture.captureNextBrowserError(new Error(marker)), PRIVATE);
+  await expectAttempts(7);
+  assert.deepEqual(attempts[6].event.tags, { service: "web" });
+  await page.clock.runFor(60_000);
+  assert.equal(attempts.length, 7);
+  assert.deepEqual(await readQueue(), []);
+  assert.ok(attempts.every(({ body }) => !body.includes(PRIVATE)));
 });

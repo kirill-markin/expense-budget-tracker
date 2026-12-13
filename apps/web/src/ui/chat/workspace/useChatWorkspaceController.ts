@@ -17,6 +17,8 @@ import { useTranslation } from "react-i18next";
 
 import { parseLocaleHint } from "@/lib/localeHint";
 
+import { ChatTransportError } from "../chatRequestFailure";
+import type { ChatHistoryNotice } from "../reportVisibleChatFailure";
 import {
   getMainContentInvalidationSourceId,
   publishMainContentInvalidation,
@@ -220,7 +222,7 @@ export type ChatWorkspaceController = Readonly<{
   selectionEpoch: number;
   isReady: boolean;
   historyOpen: boolean;
-  historyErrorMessage: string | null;
+  historyNotice: ChatHistoryNotice | null;
   runningCount: number;
   setHistoryOpen: (open: boolean) => void;
   selectSession: (sessionId: string) => void;
@@ -253,7 +255,7 @@ export type ChatWorkspaceController = Readonly<{
   ) => void;
   recoverInvalidSessionSelection: (
     sessionId: string,
-    errorMessage: string,
+    notice: ChatHistoryNotice,
   ) => boolean;
 }>;
 
@@ -453,12 +455,6 @@ export const resolveChatUrlSynchronization = (
 
   return { kind: "none" };
 };
-
-export const resolveChatHistoryErrorMessage = (
-  catalogErrorMessage: string | null,
-  recoveryNotice: string | null,
-): string | null =>
-  catalogErrorMessage ?? recoveryNotice;
 
 export type ChatHistoryStatusVisibility = Readonly<{
   showEmpty: boolean;
@@ -785,7 +781,8 @@ export const useChatWorkspaceController = (
   const [selectionEpoch, setSelectionEpoch] = useState<number>(0);
   const [isReady, setIsReady] = useState<boolean>(false);
   const [historyOpen, setHistoryOpenState] = useState<boolean>(false);
-  const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
+  const [catalogFailure, setCatalogFailure] = useState<ChatTransportError | null>(null);
+  const [recoveryNotice, setRecoveryNotice] = useState<ChatHistoryNotice | null>(null);
   const [pageVisibility, setPageVisibility] = useState<ChatPageVisibility>(
     getInitialChatPageVisibility,
   );
@@ -826,14 +823,8 @@ export const useChatWorkspaceController = (
     setIsReady(nextReady);
   }, []);
 
-  const commitRecoveryNotice = useCallback((
-    nextRecoveryNotice: string | null,
-  ): void => {
-    setRecoveryNotice(nextRecoveryNotice);
-  }, []);
-
   const surfaceRecoveryNotice = useCallback((
-    nextRecoveryNotice: string,
+    nextRecoveryNotice: ChatHistoryNotice,
   ): void => {
     setRecoveryNotice(nextRecoveryNotice);
     setHistoryOpenState(true);
@@ -997,6 +988,12 @@ export const useChatWorkspaceController = (
     );
   }, [publishCatalogPageInvalidations]);
 
+  const publishCatalogFailure = useCallback((error: unknown): void => {
+    const message = error instanceof Error ? error.message : String(error);
+    setCatalogFailure(error instanceof ChatTransportError ? error : null);
+    commitState(failChatSessionCatalogLoad(stateRef.current, message));
+  }, [commitState]);
+
   const loadCatalogPage = useCallback(async (): Promise<ChatSessionSummaryPage | null> => {
     if (stableScope.mode === "demo") {
       const page: ChatSessionSummaryPage = {
@@ -1012,6 +1009,7 @@ export const useChatWorkspaceController = (
     catalogAbortRef.current?.abort();
     const abortController = new AbortController();
     catalogAbortRef.current = abortController;
+    setCatalogFailure(null);
     commitState(startChatSessionCatalogLoad(stateRef.current));
 
     try {
@@ -1037,8 +1035,7 @@ export const useChatWorkspaceController = (
         return null;
       }
 
-      const message = error instanceof Error ? error.message : String(error);
-      commitState(failChatSessionCatalogLoad(stateRef.current, message));
+      publishCatalogFailure(error);
       return null;
     } finally {
       if (catalogAbortRef.current === abortController) {
@@ -1048,6 +1045,7 @@ export const useChatWorkspaceController = (
   }, [
     applyFirstCatalogPage,
     commitState,
+    publishCatalogFailure,
     stableScope.mode,
   ]);
 
@@ -1119,6 +1117,7 @@ export const useChatWorkspaceController = (
     catalogRequestIdRef.current = requestId;
     const abortController = new AbortController();
     catalogAbortRef.current = abortController;
+    setCatalogFailure(null);
     commitState(startChatSessionCatalogLoad(stateRef.current));
 
     try {
@@ -1143,8 +1142,7 @@ export const useChatWorkspaceController = (
         return;
       }
 
-      const message = error instanceof Error ? error.message : String(error);
-      commitState(failChatSessionCatalogLoad(stateRef.current, message));
+      publishCatalogFailure(error);
     } finally {
       if (catalogAbortRef.current === abortController) {
         catalogAbortRef.current = null;
@@ -1153,11 +1151,12 @@ export const useChatWorkspaceController = (
   }, [
     applyNextCatalogPage,
     commitState,
+    publishCatalogFailure,
     stableScope.mode,
   ]);
 
   const recoverToSafeTarget = useCallback((
-    errorMessage: string,
+    notice: ChatHistoryNotice,
     excludedSessionIds: ReadonlySet<string> | null,
   ): void => {
     const draftId = activeDraftIdRef.current ?? createDraftId();
@@ -1181,7 +1180,7 @@ export const useChatWorkspaceController = (
     }
 
     clearChatSelection(window.sessionStorage, stableScope);
-    surfaceRecoveryNotice(errorMessage);
+    surfaceRecoveryNotice(notice);
     selectTarget(safeTarget, "automatic", "replace");
   }, [
     commitActiveDraftId,
@@ -1215,7 +1214,7 @@ export const useChatWorkspaceController = (
       );
     }
 
-    surfaceRecoveryNotice(errorMessage);
+    surfaceRecoveryNotice({ message: errorMessage, failure: null });
     selectTarget(
       decision.target,
       decision.selectionReason,
@@ -1237,8 +1236,9 @@ export const useChatWorkspaceController = (
     hasRefreshedUnavailableSessionsRef.current = false;
     automaticCatalogRecoveryPendingRef.current = false;
     controllerNavigationRef.current = null;
+    setCatalogFailure(null);
     commitReady(false);
-    commitRecoveryNotice(null);
+    setRecoveryNotice(null);
     commitSelectionEpoch(0);
     commitState(createChatWorkspaceState(initialTarget, "automatic"));
 
@@ -1321,9 +1321,10 @@ export const useChatWorkspaceController = (
           : urlTarget === null && reason === "explicit" ? "replace" : "none",
       );
       if (bootstrapRecovery.showRecoveryNotice) {
-        surfaceRecoveryNotice(
-          translationRef.current("chat.sessionUnavailable"),
-        );
+        surfaceRecoveryNotice({
+          message: translationRef.current("chat.sessionUnavailable"),
+          failure: null,
+        });
       }
       automaticCatalogRecoveryPendingRef.current =
         page === null
@@ -1544,12 +1545,12 @@ export const useChatWorkspaceController = (
   const setHistoryOpen = useCallback((open: boolean): void => {
     setHistoryOpenState(open);
     if (!open) {
-      commitRecoveryNotice(null);
+      setRecoveryNotice(null);
     }
     if (open && isReadyRef.current) {
       void refreshCatalog();
     }
-  }, [commitRecoveryNotice, refreshCatalog]);
+  }, [refreshCatalog]);
 
   const selectSession = useCallback((sessionId: string): void => {
     selectTarget(
@@ -1752,7 +1753,7 @@ export const useChatWorkspaceController = (
 
   const recoverInvalidSessionSelection = useCallback((
     sessionId: string,
-    errorMessage: string,
+    notice: ChatHistoryNotice,
   ): boolean => {
     const currentTarget = stateRef.current.target;
     if (
@@ -1768,7 +1769,7 @@ export const useChatWorkspaceController = (
     unavailableSessionIds.add(sessionId);
     unavailableSessionIdsRef.current = unavailableSessionIds;
     automaticCatalogRecoveryPendingRef.current = true;
-    recoverToSafeTarget(errorMessage, unavailableSessionIds);
+    recoverToSafeTarget(notice, unavailableSessionIds);
     if (!hasRefreshedUnavailableSessionsRef.current) {
       hasRefreshedUnavailableSessionsRef.current = true;
       void refreshCatalog();
@@ -1776,17 +1777,19 @@ export const useChatWorkspaceController = (
     return true;
   }, [recoverToSafeTarget, refreshCatalog]);
 
-  const historyErrorMessage = resolveChatHistoryErrorMessage(
-    state.catalogRequest.errorMessage,
-    recoveryNotice,
-  );
+  const historyNotice: ChatHistoryNotice | null = state.catalogRequest.errorMessage === null
+    ? recoveryNotice
+    : {
+      message: state.catalogRequest.errorMessage,
+      failure: catalogFailure === null ? null : { operation: "catalog", error: catalogFailure },
+    };
 
   return {
     state,
     selectionEpoch,
     isReady,
     historyOpen,
-    historyErrorMessage,
+    historyNotice,
     runningCount,
     setHistoryOpen,
     selectSession,

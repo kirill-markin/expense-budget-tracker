@@ -422,6 +422,7 @@ export const ChatComposer = (props: Props): ReactElement => {
         isOpen={isMentionPopoverOpen}
         anchorRef={textareaRef}
         loadStatus={accountSuggestionsState.status}
+        failure={accountSuggestionsState.failure}
         suggestions={visibleMentionSuggestions}
         selectedIndex={selectedMentionIndex}
         listLabel={t("chat.accountMentionsListLabel")}

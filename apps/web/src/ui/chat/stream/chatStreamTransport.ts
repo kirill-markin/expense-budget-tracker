@@ -4,6 +4,7 @@ import type {
   StreamPosition,
   ToolCallContentPart,
 } from "@/server/chat/types";
+import { toError } from "../chatRequestFailure";
 
 type ApplyMainContentInvalidationVersion = (
   nextVersion: number,
@@ -31,6 +32,7 @@ export type DrainChatStreamChunkParams = Readonly<{
 export type DrainChatStreamChunkResult = Readonly<{
   buffer: string;
   events: ReadonlyArray<ChatStreamEvent>;
+  decodeError: Error | null;
 }>;
 
 const buildToolContentStreamPosition = (
@@ -43,18 +45,65 @@ const buildToolContentStreamPosition = (
   sequenceNumber: event.sequenceNumber,
 });
 
-export const parseChatStreamEventLine = (
+const isStreamIndex = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+const isOptionalString = (value: unknown): boolean =>
+  value === undefined || typeof value === "string";
+
+const isChatStreamEvent = (value: unknown): value is ChatStreamEvent => {
+  if (typeof value !== "object" || value === null || !("type" in value)) {
+    return false;
+  }
+  const event = value as Readonly<Record<string, unknown>>;
+  switch (event.type) {
+    case "session":
+      return typeof event.sessionId === "string" && event.sessionId.length > 0;
+    case "error":
+      return typeof event.message === "string";
+    case "done":
+      return true;
+    case "delta":
+    case "tool_call":
+    case "reasoning_summary":
+      if (
+        typeof event.itemId !== "string"
+        || !isStreamIndex(event.outputIndex)
+        || (event.responseIndex !== undefined && !isStreamIndex(event.responseIndex))
+        || (event.sequenceNumber !== null && !isStreamIndex(event.sequenceNumber))
+      ) {
+        return false;
+      }
+      if (event.type === "delta") {
+        return typeof event.text === "string" && isStreamIndex(event.contentIndex);
+      }
+      if (event.type === "reasoning_summary") {
+        return typeof event.summary === "string";
+      }
+      return typeof event.id === "string"
+        && typeof event.name === "string"
+        && (event.status === "started" || event.status === "completed")
+        && isOptionalString(event.providerStatus)
+        && isOptionalString(event.input)
+        && isOptionalString(event.output)
+        && (event.mainContentInvalidationVersion === undefined || isStreamIndex(event.mainContentInvalidationVersion));
+    default:
+      return false;
+  }
+};
+
+const parseChatStreamEventLine = (
   line: string,
 ): ChatStreamEvent | null => {
-  if (!line.startsWith("data: ")) {
+  if (!line.startsWith("data:")) {
     return null;
   }
 
-  try {
-    return JSON.parse(line.slice(6)) as ChatStreamEvent;
-  } catch {
-    return null;
+  const event: unknown = JSON.parse(line.slice(5));
+  if (!isChatStreamEvent(event)) {
+    throw new SyntaxError("Chat stream returned an invalid event");
   }
+  return event;
 };
 
 export const drainChatStreamChunk = (
@@ -65,21 +114,21 @@ export const drainChatStreamChunk = (
   const events: Array<ChatStreamEvent> = [];
 
   for (const line of lines) {
-    const trimmed = line.trim();
-    if (trimmed.length === 0) {
-      continue;
-    }
-
-    const event = parseChatStreamEventLine(trimmed);
-    if (event !== null) {
+    try {
+      const event = parseChatStreamEventLine(line.trim());
+      if (event === null) {
+        continue;
+      }
       events.push(event);
+      if (event.type === "done" || event.type === "error") {
+        break;
+      }
+    } catch (error) {
+      return { buffer: nextBuffer, events, decodeError: toError(error) };
     }
   }
 
-  return {
-    buffer: nextBuffer,
-    events,
-  };
+  return { buffer: nextBuffer, events, decodeError: null };
 };
 
 export const applyChatStreamEvent = (

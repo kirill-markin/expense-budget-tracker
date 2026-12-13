@@ -17,6 +17,7 @@ export type ChatBootstrapStatus = "loading" | "ready" | "failed" | "blocked";
 export type ChatSessionControllerState = Readonly<{
   isHistoryLoaded: boolean;
   bootstrapStatus: ChatBootstrapStatus;
+  historyFailure: "retry" | "workspace_reload_required" | null;
   currentSessionId: string | null;
   runState: ChatRunState;
   isLiveStreamConnected: boolean;
@@ -40,7 +41,7 @@ export type ChatSessionControllerAction =
     type: "snapshot_applied";
     sessionId: string;
     runState: ChatRunState;
-    updatedAt: number;
+    updatedAt: number | null;
     mainContentInvalidationVersion: number;
   }>
   | Readonly<{ type: "main_content_invalidation_observed"; version: number }>
@@ -81,6 +82,7 @@ const removeSessionId = (
 export const createInitialChatSessionControllerState = (): ChatSessionControllerState => ({
   isHistoryLoaded: false,
   bootstrapStatus: "loading",
+  historyFailure: null,
   currentSessionId: null,
   runState: "idle",
   isLiveStreamConnected: false,
@@ -105,22 +107,24 @@ export const reduceChatSessionControllerState = (
         stoppingSessionIds: state.stoppingSessionIds,
       };
     case "bootstrap_succeeded":
-      return {
+      return state.historyFailure === null ? {
         ...state,
         isHistoryLoaded: true,
         bootstrapStatus: "ready",
-      };
+      } : state;
     case "bootstrap_failed":
       return {
         ...state,
-        isHistoryLoaded: true,
+        isHistoryLoaded: false,
         bootstrapStatus: "failed",
+        historyFailure: "retry",
       };
     case "bootstrap_blocked":
       return {
         ...state,
         isHistoryLoaded: false,
         bootstrapStatus: "blocked",
+        historyFailure: "workspace_reload_required",
       };
     case "external_session_change_observed":
       if (state.currentSessionId !== action.sessionId) {
@@ -139,6 +143,7 @@ export const reduceChatSessionControllerState = (
         ...state,
         isHistoryLoaded: true,
         bootstrapStatus: "ready",
+        historyFailure: null,
         currentSessionId: action.sessionId,
         runState: getEffectiveSnapshotRunState(
           action.runState,

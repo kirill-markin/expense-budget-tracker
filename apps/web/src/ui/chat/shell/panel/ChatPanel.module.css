@@ -117,6 +117,33 @@
   gap: 12px;
 }
 
+.snapshotNotice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  gap: 4px 12px;
+  padding: 6px 12px;
+  border-block-start: 1px solid var(--panel-border);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.snapshotRetry {
+  min-block-size: 44px;
+  padding-inline: 12px;
+  border: 1px solid var(--panel-border);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  cursor: var(--cursor-pointer);
+}
+
+.snapshotRetry:hover {
+  border-color: var(--text);
+}
+
 .empty {
   color: var(--muted);
   font-size: 12px;

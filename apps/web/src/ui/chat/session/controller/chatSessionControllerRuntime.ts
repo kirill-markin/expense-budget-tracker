@@ -8,11 +8,18 @@ import {
   OPENAI_IMAGE_MIME_TYPES,
 } from "@/lib/chatImageFormats";
 import { CHAT_MODEL_ID } from "@/lib/chatModels";
-import type { StoredMessage } from "@/lib/chatHistory";
+import { mergeStreamedAssistantText, type StoredMessage } from "@/lib/chatHistory";
 import { resolveBrowserTimezone } from "@/lib/timezone";
 import type { UnconvertedContentPart } from "@/server/chat/types";
 import type { PendingAttachment } from "../../shell/panel/FileAttachment";
 import type { ChatSessionSnapshot } from "../bootstrap/chatSessionSnapshot";
+import {
+  awaitChatResponse,
+  chatResponseFailureDetails,
+  ChatTransportError,
+  readChatHttpError,
+  toError,
+} from "../../chatRequestFailure";
 import {
   areChatTargetsEqual,
   type ChatTarget,
@@ -22,6 +29,7 @@ import {
   drainChatStreamChunk,
   type ChatStreamTransportHandlers,
 } from "../../stream/chatStreamTransport";
+import { ACTIVE_RUN_SNAPSHOT_POLL_INTERVAL_MS } from "../../stream/streamRecovery";
 
 type TranslationParams = Readonly<Record<string, string | number>>;
 
@@ -86,7 +94,9 @@ export type StreamChatResponseParams = Readonly<{
   signal: AbortSignal;
   abortStream: () => void;
   t: ChatTranslation;
-  handlers: ChatStreamTransportHandlers;
+  handlers: Omit<ChatStreamTransportHandlers, "markAssistantError"> & Readonly<{
+    markAssistantError: (message: string, failure: ChatTransportError) => void;
+  }>;
   onSessionIdReceived: (sessionId: string) => void;
   onLiveStreamConnected: () => void;
 }>;
@@ -105,6 +115,7 @@ export type StreamChatResponseResult = Readonly<{
   receivedContent: boolean;
   wasAborted: boolean;
   requestAcceptance: ChatRequestAcceptance;
+  receivedRemoteError: boolean;
 }>;
 
 export type ChatSendReconciliationOwner = Readonly<{
@@ -138,9 +149,6 @@ type ChatRequestStartResult =
     kind: "preflight_rejected";
     error: Error;
   }>;
-
-const toError = (error: unknown): Error =>
-  error instanceof Error ? error : new Error(String(error));
 
 const RFC_CHAT_UUID_PATTERN =
   /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/u;
@@ -247,9 +255,9 @@ const isValidChatSnapshotContentPart = (value: unknown): boolean => {
   }
 };
 
-export class ChatSessionSnapshotSchemaError extends Error {
-  public constructor(message: string) {
-    super(message);
+export class ChatSessionSnapshotSchemaError extends ChatTransportError {
+  public constructor(message: string, details?: ChatTransportError["details"], options?: ErrorOptions) {
+    super(message, details, options);
     this.name = "ChatSessionSnapshotSchemaError";
   }
 }
@@ -502,7 +510,7 @@ export type ChatTurnCancellationRequestErrorKind =
   | "acceptance_unknown"
   | "rejected";
 
-export class ChatTurnCancellationRequestError extends Error {
+export class ChatTurnCancellationRequestError extends ChatTransportError {
   public readonly status: number | null;
   public readonly kind: ChatTurnCancellationRequestErrorKind;
 
@@ -510,8 +518,10 @@ export class ChatTurnCancellationRequestError extends Error {
     message: string,
     status: number | null,
     kind: ChatTurnCancellationRequestErrorKind,
+    details?: ChatTransportError["details"],
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, details, options);
     this.name = "ChatTurnCancellationRequestError";
     this.status = status;
     this.kind = kind;
@@ -660,10 +670,6 @@ export type ChatConfirmedStopSnapshotDisposition =
   | "settled"
   | "superseded";
 
-export type ChatConfirmedStopSnapshotFailureDisposition =
-  | "retry"
-  | "fail";
-
 export type ReconcileConfirmedChatStopSnapshotParams<Snapshot> = Readonly<{
   signal: AbortSignal;
   isOwnerCurrent: () => boolean;
@@ -671,9 +677,6 @@ export type ReconcileConfirmedChatStopSnapshotParams<Snapshot> = Readonly<{
   resolveSnapshot: (
     snapshot: Snapshot,
   ) => ChatConfirmedStopSnapshotDisposition;
-  classifyFailure: (
-    error: unknown,
-  ) => ChatConfirmedStopSnapshotFailureDisposition;
   waitForRetry: (signal: AbortSignal) => Promise<void>;
 }>;
 
@@ -691,11 +694,7 @@ export const reconcileConfirmedChatStopSnapshot = async <Snapshot>(
           snapshot: null,
         };
       }
-      if (params.classifyFailure(error) === "fail") {
-        throw error;
-      }
-      await params.waitForRetry(params.signal);
-      continue;
+      throw error;
     }
 
     if (params.signal.aborted || !params.isOwnerCurrent()) {
@@ -772,13 +771,109 @@ export type ChatSendReconciliationDisposition =
   | "preserve_success"
   | "acceptance_unknown";
 
+const findPersistedChatPromptIndex = (
+  messages: ReadonlyArray<StoredMessage>,
+  turnId: string,
+): number =>
+  messages.findIndex((message) => message.role === "user" && message.messageId === turnId);
+
 export const resolveChatSendReconciliationDisposition = (
   turnId: string,
   snapshot: Pick<ChatSessionSnapshot, "messages">,
 ): ChatSendReconciliationDisposition =>
-  snapshot.messages.some((message) => message.messageId === turnId)
+  findPersistedChatPromptIndex(snapshot.messages, turnId) >= 0
     ? "preserve_success"
     : "acceptance_unknown";
+
+const findPersistedChatReply = (
+  messages: ReadonlyArray<StoredMessage>,
+  turnId: string,
+): StoredMessage | undefined => {
+  const promptIndex = findPersistedChatPromptIndex(messages, turnId);
+  const reply = messages[promptIndex + 1];
+  return promptIndex >= 0 && reply?.role === "assistant" ? reply : undefined;
+};
+
+type PersistedChatReply =
+  | Readonly<{ reply: "missing" | "answered" | "cancelled" }>
+  | Readonly<{ reply: "failed"; errorMessage: StoredMessage }>;
+
+type PersistedChatTurn = PersistedChatReply & Readonly<{ isLatest: boolean }>;
+
+export const findPersistedChatTurn = (
+  messages: ReadonlyArray<StoredMessage>,
+  turnId: string,
+): PersistedChatTurn | null => {
+  const promptIndex = findPersistedChatPromptIndex(messages, turnId);
+  if (promptIndex < 0) {
+    return null;
+  }
+
+  let outcome: PersistedChatReply = { reply: "missing" };
+  let index = promptIndex + 1;
+  for (; index < messages.length; index += 1) {
+    const message = messages[index];
+    if (message.role === "user") {
+      break;
+    }
+    if (message.isError && !message.isStopped) {
+      outcome = { reply: "failed", errorMessage: message };
+    } else if (outcome.reply !== "failed" && message.isStopped) {
+      outcome = { reply: "cancelled" };
+    } else if (outcome.reply === "missing") {
+      outcome = { reply: "answered" };
+    }
+  }
+  return { ...outcome, isLatest: index === messages.length };
+};
+
+export const hasPersistedChatReplyText = (
+  messages: ReadonlyArray<StoredMessage>,
+  turnId: string,
+  streamedContent: ReadonlyArray<UnconvertedContentPart>,
+): boolean => {
+  const reply = findPersistedChatReply(messages, turnId);
+  if (reply === undefined) {
+    return false;
+  }
+
+  const persistedText = reply.content.filter((part) => part.type === "text");
+  return streamedContent.filter((part) => part.type === "text").every((part, index) =>
+    persistedText.some((saved, savedIndex) =>
+      (saved.streamPosition === undefined
+        ? savedIndex === index
+        : saved.streamPosition.itemId === part.streamPosition?.itemId
+          && saved.streamPosition.contentIndex === part.streamPosition?.contentIndex)
+      && saved.text.startsWith(part.text)));
+};
+
+export const mergeInterruptedChatReplyText = (
+  messages: ReadonlyArray<StoredMessage>,
+  turnId: string,
+  streamedContent: ReadonlyArray<UnconvertedContentPart>,
+): ReadonlyArray<StoredMessage> => {
+  const turn = findPersistedChatTurn(messages, turnId);
+  if (turn?.reply !== "failed") {
+    return messages;
+  }
+
+  const replyIndex = findPersistedChatPromptIndex(messages, turnId) + 1;
+  const reply = messages[replyIndex];
+  if (reply.isError) {
+    const streamedReply: StoredMessage = {
+      role: "assistant",
+      content: streamedContent,
+      timestamp: reply.timestamp,
+      isError: false,
+      isStopped: false,
+    };
+    return [...messages.slice(0, replyIndex), streamedReply, ...messages.slice(replyIndex)];
+  }
+  const content = mergeStreamedAssistantText(reply.content, streamedContent);
+  return content === reply.content
+    ? messages
+    : messages.map((message, index) => index === replyIndex ? { ...message, content } : message);
+};
 
 export type ChatExactTurnOwnership = Readonly<{
   pendingTurn: ChatSendReconciliationOwner | null;
@@ -1138,7 +1233,8 @@ export type ChatSnapshotFailureDisposition =
   | "block_workspace_reload"
   | "fail";
 
-export const CHAT_SESSION_SYNC_TRANSIENT_RETRY_LIMIT = 1;
+const CHAT_SNAPSHOT_TRANSIENT_RETRY_LIMIT = 1;
+const CHAT_SNAPSHOT_TRANSIENT_RETRY_DELAY_MS = 1_000;
 
 export type ChatSessionSyncRefreshCoordinator = Readonly<{
   isRefreshInFlight: boolean;
@@ -1147,12 +1243,11 @@ export type ChatSessionSyncRefreshCoordinator = Readonly<{
 
 type CleanupChatSessionSyncEffectParams = Readonly<{
   unsubscribe: () => void;
-  clearRetryTimeout: () => void;
   abortActiveRequest: () => void;
   reportError: (error: Error) => void;
 }>;
 
-export type ChatSessionSyncFailureDisposition =
+type ChatSnapshotRetryDisposition =
   | Exclude<ChatSnapshotFailureDisposition, "fail">
   | "retry_transient"
   | "surface_transient"
@@ -1262,15 +1357,9 @@ export const cleanupChatSessionSyncEffect = (
     }
   } finally {
     try {
-      params.clearRetryTimeout();
+      params.abortActiveRequest();
     } catch (error) {
       cleanupErrors.push(toError(error));
-    } finally {
-      try {
-        params.abortActiveRequest();
-      } catch (error) {
-        cleanupErrors.push(toError(error));
-      }
     }
   }
   for (const error of cleanupErrors) {
@@ -1445,7 +1534,7 @@ const classifyChatSessionSnapshotRequestError = (
   return "other";
 };
 
-export class ChatSessionSnapshotRequestError extends Error {
+export class ChatSessionSnapshotRequestError extends ChatTransportError {
   public readonly status: number;
   public readonly kind: ChatSessionSnapshotRequestErrorKind;
 
@@ -1453,8 +1542,10 @@ export class ChatSessionSnapshotRequestError extends Error {
     status: number,
     message: string,
     kind: ChatSessionSnapshotRequestErrorKind,
+    details?: ChatTransportError["details"],
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, details, options);
     this.name = "ChatSessionSnapshotRequestError";
     this.status = status;
     this.kind = kind;
@@ -1465,61 +1556,20 @@ export type ChatSessionSnapshotTransportErrorKind =
   | "network"
   | "preflight_rejected";
 
-export class ChatSessionSnapshotTransportError extends Error {
+export class ChatSessionSnapshotTransportError extends ChatTransportError {
   public readonly kind: ChatSessionSnapshotTransportErrorKind;
 
   public constructor(
     message: string,
     kind: ChatSessionSnapshotTransportErrorKind,
+    details?: ChatTransportError["details"],
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, details, options);
     this.name = "ChatSessionSnapshotTransportError";
     this.kind = kind;
   }
 }
-
-export const classifyConfirmedChatStopSnapshotFailure = (
-  error: unknown,
-): ChatConfirmedStopSnapshotFailureDisposition => {
-  if (error instanceof ChatSessionSnapshotTransportError) {
-    return error.kind === "network" ? "retry" : "fail";
-  }
-  if (error instanceof ChatSessionSnapshotRequestError) {
-    return error.status >= 500
-      || error.kind === "active_response_conflict"
-      ? "retry"
-      : "fail";
-  }
-
-  return "fail";
-};
-
-export const resolveDefinitiveChatSendSnapshotFailureHistory = (
-  error: unknown,
-  pendingTurn: ChatSendReconciliationOwner & PendingChatTurnTranscript,
-  currentPendingTurn: ChatSendReconciliationOwner | null,
-  currentSessionId: string | null,
-  errorMessage: string,
-  timestamp: number,
-): ReadonlyArray<StoredMessage> | null => {
-  if (
-    classifyConfirmedChatStopSnapshotFailure(error) !== "fail"
-    || !isChatSendReconciliationOwnerCurrent(
-      pendingTurn,
-      currentPendingTurn,
-      currentSessionId,
-    )
-  ) {
-    return null;
-  }
-
-  return buildFailedChatSendHistory(
-    pendingTurn.authoritativeMessages,
-    pendingTurn.submittedContent,
-    errorMessage,
-    timestamp,
-  );
-};
 
 export const isUnavailableChatSessionSnapshotError = (
   error: unknown,
@@ -1550,26 +1600,26 @@ export const resolveChatSnapshotFailureDisposition = (
   }
 };
 
-const isTransientChatSessionSyncFailure = (error: unknown): boolean =>
+const isTransientChatSnapshotFailure = (error: unknown): boolean =>
   (
     error instanceof ChatSessionSnapshotTransportError
     && error.kind === "network"
   )
   || (
     error instanceof ChatSessionSnapshotRequestError
-    && error.status >= 500
+    && [500, 502, 503, 504].includes(error.status)
   );
 
-export const resolveChatSessionSyncFailureDisposition = (
+export const resolveChatSnapshotRetryDisposition = (
   error: unknown,
   transientRetryAttempt: number,
-): ChatSessionSyncFailureDisposition => {
+): ChatSnapshotRetryDisposition => {
   if (
     !Number.isSafeInteger(transientRetryAttempt)
     || transientRetryAttempt < 0
   ) {
     throw new Error(
-      "Chat session sync retry attempt must be a non-negative safe integer: "
+      "Chat snapshot retry attempt must be a non-negative safe integer: "
       + `attempt=${String(transientRetryAttempt)}`,
     );
   }
@@ -1577,12 +1627,46 @@ export const resolveChatSessionSyncFailureDisposition = (
   if (disposition !== "fail") {
     return disposition;
   }
-  if (!isTransientChatSessionSyncFailure(error)) {
+  if (!isTransientChatSnapshotFailure(error)) {
     return "surface_failure";
   }
-  return transientRetryAttempt < CHAT_SESSION_SYNC_TRANSIENT_RETRY_LIMIT
+  return transientRetryAttempt < CHAT_SNAPSHOT_TRANSIENT_RETRY_LIMIT
     ? "retry_transient"
     : "surface_transient";
+};
+
+export const retryChatSnapshotRequest = async (
+  params: Readonly<{
+    loadSnapshot: () => Promise<ChatSessionSnapshot>;
+    isRequestCurrent: () => boolean;
+    waitForRetry: (delayMs: number) => Promise<void>;
+  }>,
+): Promise<ChatSessionSnapshot> => {
+  let transientRetryAttempt = 0;
+  while (true) {
+    try {
+      return await params.loadSnapshot();
+    } catch (error) {
+      const disposition = resolveChatSnapshotRetryDisposition(
+        error,
+        transientRetryAttempt,
+      );
+      if (!params.isRequestCurrent()) {
+        throw error;
+      }
+      if (disposition === "retry_active_response") {
+        await params.waitForRetry(ACTIVE_RUN_SNAPSHOT_POLL_INTERVAL_MS);
+      } else if (disposition === "retry_transient") {
+        transientRetryAttempt += 1;
+        await params.waitForRetry(CHAT_SNAPSHOT_TRANSIENT_RETRY_DELAY_MS);
+      } else {
+        throw error;
+      }
+      if (!params.isRequestCurrent()) {
+        throw error;
+      }
+    }
+  }
 };
 
 export const fetchChatSessionSnapshot = async (
@@ -1610,6 +1694,8 @@ export const fetchChatSessionSnapshot = async (
     throw new ChatSessionSnapshotTransportError(
       `Chat snapshot request failed before receiving a response: sessionId=${sessionId}, error=${requestError.message}`,
       "network",
+      { stage: "request", kind: "network" },
+      { cause: requestError },
     );
   }
 
@@ -1626,12 +1712,15 @@ export const fetchChatSessionSnapshot = async (
         response.status,
         `Error ${String(response.status)}: ${statusText}; response body could not be read: ${readFailure.message}`,
         classifyChatSessionSnapshotRequestError(response.status, ""),
+        chatResponseFailureDetails(response, "response", "http"),
+        { cause: readFailure },
       );
     }
     throw new ChatSessionSnapshotRequestError(
       response.status,
       `Error ${response.status}: ${sanitizeChatRouteErrorText(response.status, rawError, t)}`,
       classifyChatSessionSnapshotRequestError(response.status, rawError),
+      chatResponseFailureDetails(response, "response", "http"),
     );
   }
 
@@ -1643,17 +1732,31 @@ export const fetchChatSessionSnapshot = async (
     if (error instanceof SyntaxError) {
       throw new ChatSessionSnapshotSchemaError(
         `Chat snapshot response contained malformed JSON: sessionId=${sessionId}, error=${readFailure.message}`,
+        chatResponseFailureDetails(response, "decode", "invalid-response"),
+        { cause: readFailure },
       );
     }
     throw new ChatSessionSnapshotTransportError(
       `Chat snapshot response body could not be read: sessionId=${sessionId}, error=${readFailure.message}`,
       "network",
+      chatResponseFailureDetails(response, "response", "network"),
+      { cause: readFailure },
     );
   }
-  assertValidChatSessionSnapshot(payload);
+  try {
+    assertValidChatSessionSnapshot(payload);
+  } catch (error) {
+    const cause = toError(error);
+    throw new ChatSessionSnapshotSchemaError(
+      cause.message,
+      chatResponseFailureDetails(response, "decode", "invalid-response"),
+      { cause },
+    );
+  }
   if (payload.sessionId !== sessionId) {
     throw new ChatSessionSnapshotSchemaError(
       `Chat snapshot response session did not match the requested session: requestedSessionId=${sessionId}, returnedSessionId=${payload.sessionId}`,
+      chatResponseFailureDetails(response, "decode", "invalid-response"),
     );
   }
   return payload;
@@ -1725,7 +1828,7 @@ export async function postStopChatSession(
       "rejected",
     );
   }
-  const response = await request.response;
+  const response = await awaitChatResponse(request.response);
 
   if (!response.ok) {
     const kind: ChatTurnCancellationRequestErrorKind =
@@ -1744,12 +1847,15 @@ export async function postStopChatSession(
         `Error ${String(response.status)}: ${statusText}; response body could not be read: ${readFailure}`,
         response.status,
         kind,
+        chatResponseFailureDetails(response, "response", "http"),
+        { cause: toError(error) },
       );
     }
     throw new ChatTurnCancellationRequestError(
       `Error ${response.status}: ${sanitizeChatRouteErrorText(response.status, rawError, t)}`,
       response.status,
       kind,
+      chatResponseFailureDetails(response, "response", "http"),
     );
   }
 
@@ -1757,11 +1863,15 @@ export async function postStopChatSession(
   try {
     payload = await response.json() as unknown;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const cause = toError(error);
     throw new ChatTurnCancellationRequestError(
-      `Chat stop confirmation could not be read: sessionId=${sessionId}, turnId=${turnId ?? "none"}, status=${String(response.status)}, error=${message}`,
+      `Chat stop confirmation could not be read: sessionId=${sessionId}, turnId=${turnId ?? "none"}, status=${String(response.status)}, error=${cause.message}`,
       response.status,
       "acceptance_unknown",
+      error instanceof SyntaxError
+        ? chatResponseFailureDetails(response, "decode", "invalid-response")
+        : chatResponseFailureDetails(response, "response", "network"),
+      { cause },
     );
   }
   if (!isStopChatSessionResponse(payload, sessionId, turnId)) {
@@ -1769,6 +1879,7 @@ export async function postStopChatSession(
       `Chat stop returned an invalid confirmation: sessionId=${sessionId}, turnId=${turnId ?? "none"}`,
       response.status,
       "acceptance_unknown",
+      chatResponseFailureDetails(response, "decode", "invalid-response"),
     );
   }
   return payload;
@@ -1841,26 +1952,31 @@ export const isChatStopSettlementOwned = (
 
 const readStreamChunkWithTimeout = async (
   reader: ReadableStreamDefaultReader<Uint8Array>,
-  signal: AbortSignal,
-  abortStream: () => void,
+  response: Response,
 ): Promise<ReadableStreamReadResult<Uint8Array>> => {
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
   const timeout = new Promise<never>((_, reject) => {
     timeoutId = setTimeout(() => {
-      abortStream();
-      reject(new Error("No response from AI model — please try again"));
+      reject(new ChatTransportError(
+        "No response from AI model — please try again",
+        chatResponseFailureDetails(response, "response", "timeout"),
+      ));
     }, STREAM_TIMEOUT_MS);
-
-    signal.addEventListener("abort", () => {
-      if (timeoutId !== null) {
-        clearTimeout(timeoutId);
-      }
-    }, { once: true });
   });
 
   try {
     return await Promise.race([reader.read(), timeout]);
+  } catch (error) {
+    if (error instanceof ChatTransportError) {
+      throw error;
+    }
+    const cause = toError(error);
+    throw new ChatTransportError(
+      cause.message,
+      chatResponseFailureDetails(response, "response", "interrupted"),
+      { cause },
+    );
   } finally {
     if (timeoutId !== null) {
       clearTimeout(timeoutId);
@@ -1875,8 +1991,8 @@ export const streamChatResponse = async (
   let streamFailure: Error | null = null;
   let failureStage: StreamChatFailureStage = null;
   let receivedContent = false;
+  let receivedRemoteError = false;
   let requestAcceptance: ChatRequestAcceptance = "unknown";
-
   const request = startChatRequest(params.url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1889,23 +2005,24 @@ export const streamChatResponse = async (
       streamFailure: request.error,
       failureStage: "request",
       receivedContent: false,
+      receivedRemoteError: false,
       wasAborted: params.signal.aborted,
       requestAcceptance: "rejected",
     };
   }
 
   try {
-    const response = await request.response;
-
+    const response = await awaitChatResponse(request.response);
     if (!response.ok) {
       requestAcceptance = resolveRejectedChatRequestAcceptance(response);
-      const rawError = await response.text();
       return {
         responseSessionId: null,
-        streamFailure: new Error(`Error ${response.status}: ${sanitizeChatRouteErrorText(response.status, rawError, params.t)}`),
+        streamFailure: await readChatHttpError(response, (body) =>
+          `Error ${response.status}: ${sanitizeChatRouteErrorText(response.status, body, params.t)}`),
         failureStage: "request",
         receivedContent: false,
-        wasAborted: false,
+        receivedRemoteError: false,
+        wasAborted: params.signal.aborted,
         requestAcceptance,
       };
     }
@@ -1918,14 +2035,30 @@ export const streamChatResponse = async (
       responseSessionId = null;
     }
 
+    if (response.status === 202 && response.headers.get("X-Chat-Request-Acceptance") === "accepted") {
+      return {
+        responseSessionId,
+        streamFailure: null,
+        failureStage: null,
+        receivedContent: false,
+        receivedRemoteError: false,
+        wasAborted: params.signal.aborted,
+        requestAcceptance,
+      };
+    }
+
     const reader = response.body?.getReader();
     if (reader === undefined) {
       return {
         responseSessionId,
-        streamFailure: new Error(params.t("chat.errorNoResponse")),
+        streamFailure: new ChatTransportError(
+          params.t("chat.errorNoResponse"),
+          chatResponseFailureDetails(response, "decode", "invalid-response"),
+        ),
         failureStage: "request",
         receivedContent: false,
-        wasAborted: false,
+        receivedRemoteError: false,
+        wasAborted: params.signal.aborted,
         requestAcceptance,
       };
     }
@@ -1933,15 +2066,24 @@ export const streamChatResponse = async (
     params.onLiveStreamConnected();
 
     const decoder = new TextDecoder();
+    const handlers: ChatStreamTransportHandlers = {
+      ...params.handlers,
+      markAssistantError: (message): void => {
+        if (params.signal.aborted) {
+          return;
+        }
+        receivedRemoteError = true;
+        params.handlers.markAssistantError(message, new ChatTransportError(
+          "Chat stream delivered a server error event",
+          chatResponseFailureDetails(response, "response", "remote-error"),
+        ));
+      },
+    };
     let buffer = "";
     let reachedTerminalState = false;
 
     while (true) {
-      const { done, value } = await readStreamChunkWithTimeout(
-        reader,
-        params.signal,
-        params.abortStream,
-      );
+      const { done, value } = await readStreamChunkWithTimeout(reader, response);
       if (done) {
         break;
       }
@@ -1953,7 +2095,7 @@ export const streamChatResponse = async (
       buffer = drainedChunk.buffer;
 
       for (const event of drainedChunk.events) {
-        const transportResult = applyChatStreamEvent(event, params.handlers);
+        const transportResult = applyChatStreamEvent(event, handlers);
 
         if (transportResult.receivedContent) {
           receivedContent = true;
@@ -1968,16 +2110,37 @@ export const streamChatResponse = async (
       if (reachedTerminalState) {
         break;
       }
+      if (drainedChunk.decodeError !== null) {
+        throw new ChatTransportError(
+          params.t("chat.errorNoResponse"),
+          chatResponseFailureDetails(response, "decode", "invalid-response"),
+          { cause: drainedChunk.decodeError },
+        );
+      }
     }
 
-    if (!receivedContent) {
-      streamFailure = new Error(params.t("chat.errorEmptyResponse"));
+    if (params.url === "/api/chat/new" && responseSessionId === null && receivedContent && !receivedRemoteError) {
+      streamFailure = new ChatTransportError(
+        params.t("chat.errorNoResponse"),
+        chatResponseFailureDetails(response, "decode", "invalid-response"),
+      );
+      failureStage = "request";
+    } else if (!receivedContent && !receivedRemoteError) {
+      streamFailure = new ChatTransportError(
+        params.t("chat.errorEmptyResponse"),
+        reachedTerminalState
+          ? chatResponseFailureDetails(response, "decode", "invalid-response")
+          : chatResponseFailureDetails(response, "response", "interrupted"),
+      );
       failureStage = "stream";
     }
   } catch (error) {
     if (!params.signal.aborted) {
-      streamFailure = error instanceof Error ? error : new Error(String(error));
+      streamFailure = toError(error);
       failureStage = requestAcceptance === "accepted" ? "stream" : "request";
+      if (error instanceof ChatTransportError && error.details?.kind === "timeout") {
+        params.abortStream();
+      }
     }
   }
 
@@ -1986,6 +2149,7 @@ export const streamChatResponse = async (
     streamFailure,
     failureStage,
     receivedContent,
+    receivedRemoteError,
     wasAborted: params.signal.aborted,
     requestAcceptance,
   };

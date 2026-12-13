@@ -1,6 +1,7 @@
 "use client";
 
 import { fetchWithCsrf } from "@/lib/csrf";
+import { awaitChatResponse, chatResponseFailureDetails, ChatTransportError, readChatHttpError, readChatJsonResponse } from "../../chatRequestFailure";
 
 type ChatTranslation = (key: string) => string;
 
@@ -167,22 +168,24 @@ export const transcribeChatAudio = async (
     formData.append("sessionId", sessionId);
   }
 
-  const response = await fetchWithCsrf("/api/chat/transcriptions", {
+  const response = await awaitChatResponse(fetchWithCsrf("/api/chat/transcriptions", {
     method: "POST",
     body: formData,
-  });
+  }));
   if (!response.ok) {
-    const message = await response.text();
-    throw new Error(sanitizeChatTranscriptionErrorText(
+    throw await readChatHttpError(response, (message) => sanitizeChatTranscriptionErrorText(
       message,
       response.headers.get("content-type"),
       t,
     ));
   }
 
-  const payload = await response.json() as ChatTranscriptionResponse;
-  if (typeof payload.text !== "string" || payload.text.trim() === "") {
-    throw new Error(t("chat.dictationFailed"));
+  const payload = await readChatJsonResponse(response);
+  if (
+    typeof payload !== "object" || payload === null || !("text" in payload)
+    || typeof payload.text !== "string" || payload.text.trim() === ""
+  ) {
+    throw new ChatTransportError(t("chat.dictationFailed"), chatResponseFailureDetails(response, "decode", "invalid-response"));
   }
-  return payload;
+  return { text: payload.text };
 };

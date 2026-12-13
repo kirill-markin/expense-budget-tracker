@@ -17,6 +17,7 @@ import { useTranslation } from "react-i18next";
 
 import { cn } from "@/lib/cn";
 
+import { reportVisibleChatFailure, type ChatHistoryNotice } from "../../reportVisibleChatFailure";
 import {
   resolveChatHistoryPaginationFocus,
   resolveChatHistoryStatusVisibility,
@@ -41,7 +42,7 @@ type Props = Readonly<{
   isLoading: boolean;
   hasLoadedFirstPage: boolean;
   hasMore: boolean;
-  errorMessage: string | null;
+  notice: ChatHistoryNotice | null;
   onOpenChange: (open: boolean) => void;
   onSelectSession: (sessionId: string) => void;
   onCreateDraft: () => void;
@@ -278,7 +279,7 @@ export const ChatHistoryDialog = (props: Props): ReactElement => {
     isLoading,
     hasLoadedFirstPage,
     hasMore,
-    errorMessage,
+    notice,
     onOpenChange,
     onSelectSession,
     onCreateDraft,
@@ -307,7 +308,7 @@ export const ChatHistoryDialog = (props: Props): ReactElement => {
     sessions.length,
     isLoading,
     hasLoadedFirstPage,
-    errorMessage,
+    notice?.message ?? null,
   );
   const activityFormatter = useMemo(
     (): Intl.DateTimeFormat => new Intl.DateTimeFormat(
@@ -426,7 +427,14 @@ export const ChatHistoryDialog = (props: Props): ReactElement => {
     };
   }, [onOpenChange, open]);
 
+  const noticeFailure = notice?.failure;
   const dialogOpen = open && position !== null && portalTarget !== null;
+
+  useEffect(() => {
+    if (dialogOpen && noticeFailure) {
+      reportVisibleChatFailure(noticeFailure.operation, noticeFailure.error, noticeFailure.stage);
+    }
+  }, [dialogOpen, noticeFailure]);
 
   const clearDialogFocusOwner = useCallback((): void => {
     focusedDialogElementRef.current = null;
@@ -657,13 +665,13 @@ export const ChatHistoryDialog = (props: Props): ReactElement => {
             </div>
           </header>
           <div className={styles.dialogBody}>
-            {errorMessage !== null && (
+            {notice !== null && (
               <p
                 className={styles.errorState}
                 data-testid="chat-history-error"
                 role="alert"
               >
-                {errorMessage}
+                {notice.message}
               </p>
             )}
             {statusVisibility.showLoading && (
