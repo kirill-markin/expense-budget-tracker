@@ -4,6 +4,7 @@ import {
   CHAT_FALLBACK_MODEL_ID,
   CHAT_MODEL_ID,
   CHAT_MODEL_REASONING_EFFORT,
+  CHAT_REQUEST_MODEL_ID,
 } from "@/lib/chatModels";
 import type { SupportedLocale } from "@/lib/locale";
 import {
@@ -125,17 +126,18 @@ const withSuppressedConsoleLog = async (
   }
 };
 
-test("POST /api/chat/new starts one prepared session and identifies it in the first stream event", async (): Promise<void> => {
+test("POST /api/chat/new starts one session on the default model when sent the previous model ID", async (): Promise<void> => {
   await withOpenAiApiKey(async (): Promise<void> => {
     const content: ReadonlyArray<UnconvertedContentPart> = [{ type: "text", text: "Hello" }];
     let prepareCallCount = 0;
     let startedSessionId: string | null = null;
     const routingEvents: Array<ChatModelRoutingLogEvent> = [];
+    const previousModelId = "gpt-6.1-sol";
 
     const response = await postFreshChatSessionRouteWithDeps(
       createRequest({
         content,
-        model: CHAT_MODEL_ID,
+        model: previousModelId,
         timezone: "Europe/Madrid",
       }),
       createDependencies({
@@ -166,7 +168,7 @@ test("POST /api/chat/new starts one prepared session and identifies it in the fi
     assert.equal(prepareCallCount, 1);
     assert.equal(startedSessionId, "session-1");
     assert.equal(routingEvents.length, 1);
-    assert.equal(routingEvents[0]?.requestedModel, CHAT_MODEL_ID);
+    assert.equal(routingEvents[0]?.requestedModel, previousModelId);
     assert.equal(routingEvents[0]?.defaultModel, CHAT_MODEL_ID);
     assert.equal(routingEvents[0]?.effectiveModel, CHAT_MODEL_ID);
     assert.equal(
@@ -270,7 +272,7 @@ test("POST /api/chat/new does not allow the browser to request the fallback mode
     assert.equal(response.status, 400);
     assert.equal(
       await response.text(),
-      `Unsupported model: ${CHAT_FALLBACK_MODEL_ID}. Expected ${CHAT_MODEL_ID}`,
+      `Unsupported model: ${CHAT_FALLBACK_MODEL_ID}. Expected ${CHAT_REQUEST_MODEL_ID}`,
     );
     assert.equal(prepareCallCount, 0);
   });

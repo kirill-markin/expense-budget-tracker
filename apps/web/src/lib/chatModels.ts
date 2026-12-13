@@ -1,5 +1,7 @@
 export const CHAT_VENDOR = "openai" as const;
-export const CHAT_MODEL_ID = "gpt-6.1-sol" as const;
+export const CHAT_MODEL_ID = "gpt-6.2-sol" as const;
+// Browser requests can reach either server version during a rolling deployment.
+export const CHAT_REQUEST_MODEL_ID = "gpt-6.1-sol" as const;
 export const CHAT_MODEL_REASONING_EFFORT = "medium" as const;
 export const CHAT_FALLBACK_MODEL_ID = "gpt-6-luna" as const;
 export const CHAT_FALLBACK_MODEL_REASONING_EFFORT = "max" as const;
@@ -67,7 +69,7 @@ export const CHAT_SENT_INPUT_BUDGET_TOKENS = 250_000;
  * charges it with the turn it is sent on.
  */
 export const CHAT_SENT_INPUT_OVERHEAD_RESERVE_TOKENS = 2_600;
-export const CHAT_MODEL_LABEL = "GPT-6.1 Sol" as const;
+export const CHAT_MODEL_LABEL = "GPT-6.2 Sol" as const;
 export const CHAT_PROVIDER_LABEL = "OpenAI" as const;
 export const CHAT_MODEL_REASONING_LABEL = `${CHAT_MODEL_REASONING_EFFORT.slice(0, 1).toUpperCase()}${CHAT_MODEL_REASONING_EFFORT.slice(1)}` as const;
 export const CHAT_MODEL_BADGE_LABEL = `${CHAT_MODEL_LABEL} · ${CHAT_MODEL_REASONING_LABEL}` as const;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CHAT_FALLBACK_MODEL_ID, CHAT_MODEL_ID } from "@/lib/chatModels";
+import { CHAT_FALLBACK_MODEL_ID, CHAT_MODEL_ID, CHAT_REQUEST_MODEL_ID } from "@/lib/chatModels";
 import type { SupportedLocale } from "@/lib/locale";
 import {
   deleteChatRouteWithDeps,
@@ -480,7 +480,7 @@ test("postChatRouteWithDeps does not allow the browser to request the fallback m
   assert.equal(response.status, 400);
   assert.equal(
     await response.text(),
-    `Unsupported model: ${CHAT_FALLBACK_MODEL_ID}. Expected ${CHAT_MODEL_ID}`,
+    `Unsupported model: ${CHAT_FALLBACK_MODEL_ID}. Expected ${CHAT_REQUEST_MODEL_ID}`,
   );
 });
 
@@ -1105,20 +1105,23 @@ test("getChatRouteWithDeps exposes exact active turn identity without internal h
   });
 });
 
-test("postChatRouteWithDeps returns SSE headers for successful runs", async (): Promise<void> => {
+test("postChatRouteWithDeps streams a turn when sent the previous model ID", async (): Promise<void> => {
   await withOpenAiApiKey("test-key", async (): Promise<void> => {
     const response = await postChatRouteWithDeps(
       createChatRequest({
         sessionId: "session-1",
         content: [{ type: "text", text: "Hello" }],
-        model: CHAT_MODEL_ID,
+        model: "gpt-6.1-sol",
         timezone: "Europe/Madrid",
       }),
       createPostDependencies({
-        startPersistedChatRun: () => (async function* (): AsyncGenerator<ChatStreamEvent> {
-          yield { type: "delta", text: "Hi", itemId: "assistant-1", outputIndex: 0, contentIndex: 0, sequenceNumber: 0 };
-          yield { type: "done" };
-        })(),
+        startPersistedChatRun: (params) => {
+          assert.equal(params.modelRouting.effectiveModel, CHAT_MODEL_ID);
+          return (async function* (): AsyncGenerator<ChatStreamEvent> {
+            yield { type: "delta", text: "Hi", itemId: "assistant-1", outputIndex: 0, contentIndex: 0, sequenceNumber: 0 };
+            yield { type: "done" };
+          })();
+        },
       }),
     );
 
