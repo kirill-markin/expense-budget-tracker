@@ -3,6 +3,22 @@ import type { Exception } from "@sentry/core";
 // Review each complete literal before adding it. Prefix matches only select policy-owned descriptions.
 const APPROVED_MESSAGES: ReadonlySet<string> = new Set([
   "Chat run recovery saved an interrupted reply after the heartbeat expired or was missing.",
+  "COGNITO_REGION is not configured",
+  "JWT verification requires COGNITO_USER_POOL_ID",
+  "Failed to fetch Cognito signing keys.",
+  "Cognito GetTokensFromRefreshToken failed",
+  "Cognito GetTokensFromRefreshToken did not return AuthenticationResult",
+  "Cognito GetTokensFromRefreshToken returned no IdToken",
+  "Cognito GetTokensFromRefreshToken returned an invalid RefreshToken",
+  "Cognito ID token is missing its subject",
+  "Cognito ID token is missing its browser client ID",
+  "Cognito ID token is missing its expiry",
+  "Cognito ID token has an invalid not-before time",
+  "Cognito ID token is missing its email",
+  "Cognito ID token is missing its boolean email_verified claim",
+  "Refreshed Cognito ID token has a different browser client",
+  "Refreshed Cognito ID token has a different subject",
+  "Account deletion status returned no boolean",
   "Failed to load business account state: query returned no row",
   "OAuth server is not configured: OAUTH_ISSUER and OAUTH_RESOURCE are required",
   "invalid_website_analytics_coverage_command",
@@ -71,6 +87,7 @@ const CODE_DESCRIPTIONS: ReadonlyMap<string, string> = new Map([
   ["23505", "A database uniqueness constraint was violated."],
   ["40001", "A database transaction could not be serialized."],
   ["40P01", "The database detected a deadlock."],
+  ["42501", "The database denied permission for an operation."],
   ["57014", "A database statement was canceled."],
 ]);
 

@@ -839,6 +839,20 @@ function reportError({ issue, error }: Readonly<{ issue: GenericLoggedIssue; err
   captureLoggedError({ issue, error: error ?? new Error(issue) });
 }
 
+type BrowserSessionFailureIssue = Extract<LoggedIssue,
+  | "web.auth.session_verification_failed"
+  | "web.auth.session_refresh_failed"
+  | "web.auth.session_refresh_deletion_check_failed"
+>;
+
+export function reportBrowserSessionFailure({ issue, error, status }: Readonly<{
+  issue: BrowserSessionFailureIssue;
+  error: unknown;
+  status?: number;
+}>): void {
+  captureLoggedError({ issue, error: error instanceof Error ? error : new Error(issue), status });
+}
+
 export function reportApiFailure({ error }: Readonly<{ error: Error | null }>): void {
   reportError({ issue: "web.api.unexpected", error });
 }
