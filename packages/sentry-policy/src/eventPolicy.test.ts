@@ -214,6 +214,23 @@ test("exception copying ignores input array methods and reads public scalars onc
   assert.doesNotMatch(JSON.stringify(filtered), new RegExp(SECRET, "u"));
 });
 
+test("only registered error events retain integer HTTP statuses", () => {
+  const beforeSend = createSentryBeforeSend({ service: "web", metadata: METADATA, artifacts: () => [] });
+  const issue = "web.transactions.load_failed";
+  for (const status of [100, 200, 599]) {
+    const filtered = beforeSend({ level: "error", tags: { app_issue: issue, http_status: status } });
+    assert.deepEqual(filtered?.tags, { service: "web", app_issue: issue, http_status: status });
+    assert.deepEqual(filtered?.fingerprint, [issue]);
+  }
+  for (const status of [0, 99, 600, 503.5, Infinity, NaN, "503", SECRET]) {
+    const filtered = beforeSend({ level: "error", tags: { app_issue: issue, http_status: status } });
+    assert.deepEqual(filtered?.tags, { service: "web", app_issue: issue });
+  }
+  assert.deepEqual(beforeSend({ level: "warning", tags: { app_issue: issue, http_status: 503 } })?.tags,
+    { service: "web", app_issue: issue });
+  assert.deepEqual(beforeSend({ level: "error", tags: { app_issue: SECRET, http_status: 503 } })?.tags, { service: "web" });
+});
+
 test("chat request failures retain only fixed diagnostics through repeated filtering", () => {
   const policy = createSentryBeforeSend({ service: "web", metadata: METADATA, artifacts: () => ARTIFACTS });
   const requestId = "c0ffeedd-abcd-4123-8abc-0123456789ab";

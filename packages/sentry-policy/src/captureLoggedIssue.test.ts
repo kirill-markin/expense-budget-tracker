@@ -54,7 +54,7 @@ test("scoped capture reconstructs issue metadata at both SDK privacy passes", as
     try {
       captureLoggedWarning({ issue: WARNING, error: null });
       captureLoggedWarning({ issue: WARNING, error: Object.assign(makeError(SECRET), { code: "ETIMEDOUT" }) });
-      captureLoggedError({ issue: ERROR, error: makeError(SECRET) });
+      captureLoggedError({ issue: ERROR, error: makeError(SECRET), status: 502 });
       captureLoggedError({ issue: "web.api.unexpected", error: makeError(SECRET) });
       const stackless = new Error(SECRET);
       delete stackless.stack;
@@ -92,7 +92,7 @@ test("scoped capture reconstructs issue metadata at both SDK privacy passes", as
   }
   assert.deepEqual(warningWithStack.exception?.values?.[0].mechanism?.data, { code: "ETIMEDOUT" });
   assert.equal(error.level, "error");
-  assert.deepEqual(error.tags, { service: "web", app_issue: ERROR });
+  assert.deepEqual(error.tags, { service: "web", app_issue: ERROR, http_status: 502 });
   assert.deepEqual(error.fingerprint, ["{{ default }}", ERROR]);
   assert.deepEqual(otherIssue.fingerprint, ["{{ default }}", "web.api.unexpected"]);
   assert.deepEqual(stacklessError.fingerprint, [ERROR]);

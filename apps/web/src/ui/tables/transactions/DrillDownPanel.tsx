@@ -8,7 +8,7 @@ import { cn } from "@/lib/cn";
 import { getTransactionVisibility } from "@/lib/dataMask";
 import { fetchLiveData } from "@/lib/liveDataFetch";
 import { transactionKindLabel } from "@/i18n/transactionKindLabel";
-import type { FieldHints, LedgerEntry, TransactionsPage } from "@/server/transactions/getTransactions";
+import type { FieldHints, LedgerEntry } from "@/server/transactions/getTransactions";
 import { useFormat } from "@/ui/FormatProvider";
 import { useFilteredMode } from "@/ui/FilteredModeProvider";
 import { useCategoryLabel } from "@/ui/hooks/useCategoryLabel";
@@ -21,6 +21,7 @@ import type { ColumnDef, PageResult } from "@/ui/tables/shared/data-table/types"
 import type { DrillDownFilter } from "@/ui/tables/shared/drillDownFilter";
 import panelStyles from "@/ui/tables/shared/TablePanel.module.css";
 import { useTableSort } from "@/ui/tables/shared/data-table/useTableSort";
+import { readTransactionsPageResponse } from "./editing/transactionSaveQueue";
 import {
   buildDrillDownCreateEntryRequest,
   buildDrillDownPageUrl,
@@ -134,12 +135,7 @@ export const DrillDownPanel = (props: Props): ReactElement => {
 
   const fetchPage = useCallback(async (limit: number, offset: number): Promise<PageResult<LedgerEntry>> => {
     const url = buildDrillDownPageUrl(filter, sort[0].key, sort[0].dir, refreshToken, limit, offset);
-    const response = await fetchLiveData(url);
-    if (!response.ok) {
-      const text = await response.text();
-      throw new Error(`${response.status}: ${text}`);
-    }
-    const page: TransactionsPage = await response.json();
+    const page = await readTransactionsPageResponse(await fetchLiveData(url));
     return { items: page.entries, total: page.total };
   }, [filter, refreshToken, sort]);
 
@@ -156,6 +152,7 @@ export const DrillDownPanel = (props: Props): ReactElement => {
     deleteEntry,
   } = useEditableTransactionsTable({
     fetchPage,
+    loadIssue: "web.transactions.drill_down_load_failed",
     createEntryRequest: () => buildDrillDownCreateEntryRequest(filter),
     resetDeps: [filter.dateFrom, filter.dateTo, filter.direction, filter.category, filter.exactCategory, categoriesKey, filter.businessPersonalTransfers, sort[0].key, sort[0].dir, refreshToken],
     onDirty: () => {

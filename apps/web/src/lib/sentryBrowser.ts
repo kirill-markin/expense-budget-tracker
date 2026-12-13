@@ -8,6 +8,7 @@ import {
   isChatRequestFailureEvent,
   isSentryUserId,
   type ChatRequestFailureMetadata,
+  type GenericLoggedIssue,
   type SentryArtifact,
   type SentryArtifactInventory,
   type SentryConfig,
@@ -16,12 +17,63 @@ import {
 import { getFilenameToDebugIdMap } from "@sentry/core";
 import * as Sentry from "@sentry/nextjs";
 
+import { ACCOUNT_DELETION_RECEIPT_PATH } from "./accountDeletion";
+import { MissingCsrfTokenError } from "./csrf";
+
 export { captureLoggedError, captureLoggedWarning } from "@expense-budget-tracker/sentry-policy";
 
 export type ChatRequestFailure = ChatRequestFailureMetadata & Readonly<{ cause: Error }>;
 
 export function reportChatRequestFailure({ cause, ...chatRequest }: ChatRequestFailure): void {
   captureLoggedError({ issue: CHAT_REQUEST_FAILED_ISSUE, error: cause, chatRequest });
+}
+
+class BrowserDataResponseError extends Error {
+  constructor(
+    readonly status: number,
+    readonly disposition: "expected" | "unexpected",
+    cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
+const EXPECTED_DATA_REJECTION_STATUSES: ReadonlySet<number> = new Set([400, 401, 409]);
+
+export async function readBrowserDataResponse<T>(
+  response: Response,
+  reportedServerErrorBody: string,
+  errorMessage: (body: string) => string,
+  readSuccess: (response: Response) => Promise<T>,
+): Promise<T> {
+  let failureBody: string | undefined;
+  try {
+    if (response.ok) return await readSuccess(response);
+    failureBody = await response.text();
+    throw new Error(errorMessage(failureBody));
+  } catch (error: unknown) {
+    const redirectPath = response.redirected ? new URL(response.url).pathname : undefined;
+    const expected = response.ok
+      ? redirectPath === "/login" || redirectPath === ACCOUNT_DELETION_RECEIPT_PATH
+      : failureBody !== undefined && (
+        EXPECTED_DATA_REJECTION_STATUSES.has(response.status)
+        || (response.status === 403 && failureBody === "CSRF validation failed")
+        || (response.status === 500 && failureBody === reportedServerErrorBody)
+      );
+    throw new BrowserDataResponseError(response.status, expected ? "expected" : "unexpected", error);
+  }
+}
+
+export function reportBrowserDataRequestError(issue: GenericLoggedIssue, error: unknown): void {
+  const responseError = error instanceof BrowserDataResponseError ? error : undefined;
+  if (responseError?.disposition === "expected") return;
+  const cause: unknown = responseError ? responseError.cause : error;
+  if (cause instanceof MissingCsrfTokenError || (cause instanceof Error && cause.name === "AbortError")) return;
+  captureLoggedError({
+    issue,
+    error: cause instanceof Error ? cause : new Error("The browser data request was rejected."),
+    status: responseError?.status,
+  });
 }
 
 const CHUNK_PATH = /^\/_next\/static\/chunks\/(?:[a-z0-9_.@~()[\]$-]+\/)*[a-z0-9_.@~()[\]$-]+\.js$/iu;

@@ -7,7 +7,7 @@ import { useTranslation } from "react-i18next";
 import { transactionKindLabel } from "@/i18n/transactionKindLabel";
 import { fetchLiveData } from "@/lib/liveDataFetch";
 import { getTransactionVisibility } from "@/lib/dataMask";
-import type { FieldHints, LedgerEntry, TransactionsFilterOptions, TransactionsPage } from "@/server/transactions/getTransactions";
+import type { FieldHints, LedgerEntry, TransactionsFilterOptions } from "@/server/transactions/getTransactions";
 import { useFilteredMode } from "@/ui/FilteredModeProvider";
 import alertStyles from "@/ui/Alert.module.css";
 import filterStyles from "@/ui/FilterControls.module.css";
@@ -25,6 +25,7 @@ import {
   TransactionsFiltersOverlay,
   type TransactionsFiltersOverlayOptions,
 } from "./filters/TransactionsFiltersOverlay";
+import { readTransactionsPageResponse } from "./editing/transactionSaveQueue";
 import {
   buildTransactionsCreateEntryRequest,
   buildTransactionsPageUrl,
@@ -161,12 +162,7 @@ export const TransactionsRawTable = (props: Props): ReactElement => {
       limit,
       offset,
     );
-    const response = await fetchLiveData(url);
-    if (!response.ok) {
-      const text = await response.text();
-      throw new Error(`${response.status}: ${text}`);
-    }
-    const page: TransactionsPage = await response.json();
+    const page = await readTransactionsPageResponse(await fetchLiveData(url));
     return { items: page.entries, total: page.total };
   }, [filterValues, refreshToken, sort]);
 
@@ -183,6 +179,7 @@ export const TransactionsRawTable = (props: Props): ReactElement => {
     deleteEntry,
   } = useEditableTransactionsTable({
     fetchPage,
+    loadIssue: "web.transactions.load_failed",
     createEntryRequest: () => buildTransactionsCreateEntryRequest(dateTo, selectedAccountIds),
     resetDeps: [
       dateFrom,

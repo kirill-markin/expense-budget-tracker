@@ -1,11 +1,15 @@
 import { z } from "zod";
 
-import type { LedgerEntry } from "@/server/transactions/getTransactions";
+import { readBrowserDataResponse } from "@/lib/sentryBrowser";
+import type { LedgerEntry, TransactionsPage } from "@/server/transactions/getTransactions";
 
 const ledgerEntrySchema = z.object({
-  entryId: z.string().min(1),
-  eventId: z.string().min(1),
-  ts: z.string().datetime(),
+  entryId: z.string(),
+  eventId: z.string(),
+  ts: z.string().refine((value) => {
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) && date.toISOString() === value;
+  }, "Expected a UTC ISO timestamp with millisecond precision."),
   accountId: z.string(),
   amount: z.number().finite(),
   amountReport: z.number().finite().nullable(),
@@ -16,6 +20,25 @@ const ledgerEntrySchema = z.object({
   note: z.string().nullable(),
   isUnpairedTransfer: z.boolean(),
 });
+
+const savedLedgerEntrySchema = ledgerEntrySchema.extend({
+  entryId: z.string().min(1),
+  eventId: z.string().min(1),
+});
+
+const transactionsPageSchema: z.ZodType<TransactionsPage> = z.object({
+  entries: z.array(ledgerEntrySchema),
+  total: z.number().int().nonnegative(),
+});
+
+export async function readTransactionsPageResponse(response: Response): Promise<TransactionsPage> {
+  return readBrowserDataResponse(response, "Database query failed", (body) => `${response.status}: ${body}`,
+    async (success) => transactionsPageSchema.parse(await success.json()));
+}
+
+export async function readCreatedLedgerEntry(response: Response): Promise<LedgerEntry> {
+  return savedLedgerEntrySchema.parse(await response.json());
+}
 
 export type TransactionSaveState = Readonly<{
   authoritative: LedgerEntry;
@@ -53,7 +76,7 @@ export const parseLedgerEntryResponse = (
   expectedEntryId: string,
   expectedEventId: string,
 ): LedgerEntry => {
-  const result = ledgerEntrySchema.safeParse(input);
+  const result = savedLedgerEntrySchema.safeParse(input);
   if (!result.success) {
     throw new Error(
       `Update failed for entry ${expectedEntryId}: invalid ledger entry response (${formatValidationIssues(result.error)})`,
@@ -86,6 +109,7 @@ export const readLedgerEntryUpdateResponse = async (
     const reason = error instanceof Error ? error.message : String(error);
     throw new Error(
       `Update failed for entry ${entry.entryId}: response status ${response.status} was not valid JSON (${reason}); body: ${responseBody}`,
+      { cause: error },
     );
   }
 
@@ -93,7 +117,7 @@ export const readLedgerEntryUpdateResponse = async (
     return parseLedgerEntryResponse(input, entry.entryId, entry.eventId);
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`${reason}; response status: ${response.status}; body: ${responseBody}`);
+    throw new Error(`${reason}; response status: ${response.status}; body: ${responseBody}`, { cause: error });
   }
 };
 

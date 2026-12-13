@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 
 import { fetchWithCsrf } from "@/lib/csrf";
 import { buildLiveDataUrl } from "@/lib/liveDataFetch";
+import { readBrowserDataResponse, reportBrowserDataRequestError } from "@/lib/sentryBrowser";
 import type { LedgerEntry } from "@/server/transactions/getTransactions";
 
 import type { DrillDownFilter } from "@/ui/tables/shared/drillDownFilter";
@@ -11,6 +12,7 @@ import {
   acceptTransactionSave,
   createAuthoritativeRowOverride,
   enqueueTransactionSave,
+  readCreatedLedgerEntry,
   readLedgerEntryUpdateResponse,
   reconcileDisplayedLedgerEntries,
   rejectTransactionSave,
@@ -43,6 +45,7 @@ export type TransactionsTableFilter = Readonly<{
 
 type UseEditableTransactionsTableParams = Readonly<{
   fetchPage: (limit: number, offset: number) => Promise<PageResult<LedgerEntry>>;
+  loadIssue: "web.transactions.load_failed" | "web.transactions.drill_down_load_failed";
   createEntryRequest: () => CreateLedgerEntryRequest;
   resetDeps: ReadonlyArray<unknown>;
   onDirty: () => void;
@@ -221,9 +224,8 @@ const deleteTransactionEntry = async (entryId: string): Promise<void> => {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ entryId }),
   });
-  if (!response.ok) {
-    throw new Error(`Delete failed: ${response.status} ${await response.text()}`);
-  }
+  await readBrowserDataResponse(response, "Database delete failed",
+    (body) => `Delete failed: ${response.status} ${body}`, async () => undefined);
 };
 
 const saveTransactionEntry = async (entry: LedgerEntry): Promise<LedgerEntry> => {
@@ -243,10 +245,9 @@ const saveTransactionEntry = async (entry: LedgerEntry): Promise<LedgerEntry> =>
       currency: entry.currency,
     }),
   });
-  if (!response.ok) {
-    throw new Error(`Update failed for entry ${entry.entryId}: ${response.status} ${await response.text()}`);
-  }
-  return readLedgerEntryUpdateResponse(response, entry);
+  return readBrowserDataResponse(response, "Database update failed",
+    (body) => `Update failed for entry ${entry.entryId}: ${response.status} ${body}`,
+    (success) => readLedgerEntryUpdateResponse(success, entry));
 };
 
 const createTransactionEntry = async (entry: CreateLedgerEntryRequest): Promise<LedgerEntry> => {
@@ -255,16 +256,14 @@ const createTransactionEntry = async (entry: CreateLedgerEntryRequest): Promise<
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(entry),
   });
-  if (!response.ok) {
-    throw new Error(`Create failed: ${response.status} ${await response.text()}`);
-  }
-  return await response.json() as LedgerEntry;
+  return readBrowserDataResponse(response, "Database create failed",
+    (body) => `Create failed: ${response.status} ${body}`, readCreatedLedgerEntry);
 };
 
 export const useEditableTransactionsTable = (
   params: UseEditableTransactionsTableParams,
 ): UseEditableTransactionsTableResult => {
-  const { fetchPage, createEntryRequest, resetDeps, onDirty } = params;
+  const { fetchPage, loadIssue, createEntryRequest, resetDeps, onDirty } = params;
   const [createdRows, setCreatedRows] = useState<ReadonlyArray<LedgerEntry>>([]);
   const [pendingEntryIds, setPendingEntryIds] = useState<ReadonlySet<string>>(new Set<string>());
   const saveStatesRef = useRef<Map<string, TransactionSaveState>>(new Map<string, TransactionSaveState>());
@@ -286,7 +285,10 @@ export const useEditableTransactionsTable = (
     return { items, total: page.total };
   }, [fetchPage]);
 
-  const scroll = useInfiniteScroll<LedgerEntry>(fetchVersionedPage, PAGE_SIZE, resetDeps);
+  const onInitialLoadError = useCallback((error: unknown): void => {
+    reportBrowserDataRequestError(loadIssue, error);
+  }, [loadIssue]);
+  const scroll = useInfiniteScroll<LedgerEntry>(fetchVersionedPage, PAGE_SIZE, resetDeps, onInitialLoadError);
 
   const displayReconciliation = useMemo(
     () => reconcileDisplayedLedgerEntries(
@@ -373,6 +375,7 @@ export const useEditableTransactionsTable = (
         saveStatesRef.current.delete(entryId);
         replaceEntry(rollbackEntry);
         clearEntryPending(entryId);
+        reportBrowserDataRequestError("web.transactions.update_failed", error);
         scroll.setError(`${UPDATE_ERROR_PREFIX}${getErrorMessage(error)}`);
         return;
       }
@@ -423,6 +426,7 @@ export const useEditableTransactionsTable = (
         scroll.setTotal((prev) => prev + 1);
       })
       .catch((error: unknown) => {
+        reportBrowserDataRequestError("web.transactions.create_failed", error);
         scroll.setError(`${CREATE_ERROR_PREFIX}${getErrorMessage(error)}`);
       });
   }, [createEntryRequest, onDirty, scroll]);
@@ -453,6 +457,7 @@ export const useEditableTransactionsTable = (
         setCreatedRows(prevCreatedRows);
         scroll.setRows(prevFetchedRows);
         scroll.setTotal(prevTotal);
+        reportBrowserDataRequestError("web.transactions.delete_failed", error);
         scroll.setError(getErrorMessage(error));
       },
     );
