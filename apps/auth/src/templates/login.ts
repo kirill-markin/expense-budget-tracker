@@ -6,13 +6,16 @@ import {
   SUPPORTED_LOCALES,
   type SupportedLocale,
 } from "@expense-budget-tracker/agent-shared/locales";
+import type { SentryConfig } from "@expense-budget-tracker/sentry-policy";
 
 import { getLoginFeedback } from "../i18n/browserErrors.js";
 import { t } from "../i18n/translations.js";
 import { escapeHtml } from "./escapeHtml.js";
 
-const serializeScriptValue = (value: string | Readonly<Record<string, string>>): string =>
+const serializeScriptValue = (value: string | Readonly<Record<string, string>> | null): string =>
   JSON.stringify(value).replace(/</gu, "\\u003c");
+
+export const LOGIN_SENTRY_ASSET_PATH = "/assets/login-sentry.mjs";
 
 const firstLoginLocales: ReadonlyArray<SupportedLocale> = ["en", "es", "zh"];
 const loginLocales: ReadonlyArray<SupportedLocale> = [
@@ -27,6 +30,7 @@ export const renderLoginPage = (
   redirectUri: string,
   websiteUrl: string,
   cookieDomain: string,
+  browserSentry: SentryConfig | undefined,
 ): string => {
   const { tag: lang, direction: dir, label: currentLanguage } = LOCALE_REGISTRY[locale];
   const languageLabel = t(locale, "language");
@@ -376,6 +380,7 @@ export const renderLoginPage = (
       var verifyingLabel = ${serializeScriptValue(t(locale, "verifying"))};
       var verifyLabel = ${serializeScriptValue(t(locale, "verify"))};
       var feedback = ${serializeScriptValue(getLoginFeedback(locale))};
+      var browserSentry = ${serializeScriptValue(browserSentry ?? null)};
 
       var emailInput = document.getElementById("login-email");
       var otpInput = document.getElementById("login-otp");
@@ -407,6 +412,49 @@ export const renderLoginPage = (
         el.textContent = "";
       }
 
+      function reportLoginFailure(operation, description, cause, status) {
+        if (!browserSentry) return;
+        var error = new Error(description, { cause: cause });
+        void import(${serializeScriptValue(LOGIN_SENTRY_ASSET_PATH)}).then(function(sentry) {
+          sentry.captureLoginFailure(browserSentry, operation, error, status);
+        }).catch(function() {
+          // Reporting must preserve the outcome of the login request.
+        });
+      }
+
+      async function requestLogin(operation, body) {
+        var response;
+        try {
+          response = await fetch("/api/" + operation, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify(body),
+          });
+        } catch (error) {
+          reportLoginFailure(operation, "Login request failed before a response was received.", error, undefined);
+          throw error;
+        }
+
+        try {
+          return { response: response, data: await response.json() };
+        } catch (error) {
+          var description = error instanceof SyntaxError
+            ? "Login response was not valid JSON."
+            : "Login response body could not be read.";
+          reportLoginFailure(operation, description, error, response.status);
+          throw error;
+        }
+      }
+
+      function isSendCodeSuccess(data) {
+        return data?.ok === true && (
+          (typeof data.csrfToken === "string" && data.csrfToken.length > 0) ||
+          // The demo endpoint issues a browser session instead of an OTP challenge.
+          (typeof data.idToken === "string" && typeof data.refreshToken === "string" && Number.isFinite(data.expiresIn))
+        );
+      }
+
       otpInput.addEventListener("input", function() {
         otpInput.value = otpInput.value.replace(/\\D/g, "").slice(0, 8);
       });
@@ -427,23 +475,23 @@ export const renderLoginPage = (
         sendBtn.disabled = true;
         sendBtn.textContent = sendingLabel;
 
-        fetch("/api/send-code", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "same-origin",
-          body: JSON.stringify({ email: email, locale: ${serializeScriptValue(locale)} }),
-        })
-          .then(function(res) {
-            return res.json().then(function(data) {
-              if (!res.ok) {
-                showRequestError(emailError, data, res.status);
-                return;
-              }
-              csrfToken = data.csrfToken || "";
-              stepEmail.classList.add("hidden");
-              stepOtp.classList.remove("hidden");
-              otpInput.focus();
-            });
+        requestLogin("send-code", { email: email, locale: ${serializeScriptValue(locale)} })
+          .then(function(result) {
+            var data = result.data;
+            var response = result.response;
+            if (!response.ok) {
+              showRequestError(emailError, data, response.status);
+              return;
+            }
+            if (!isSendCodeSuccess(data)) {
+              reportLoginFailure("send-code", "Login response did not match the success contract.", undefined, response.status);
+              showError(emailError, feedback.send_code_failed);
+              return;
+            }
+            csrfToken = data.csrfToken || "";
+            stepEmail.classList.add("hidden");
+            stepOtp.classList.remove("hidden");
+            otpInput.focus();
           })
           .catch(function() {
             showError(emailError, feedback.send_code_failed);
@@ -462,42 +510,39 @@ export const renderLoginPage = (
         verifyBtn.disabled = true;
         verifyBtn.textContent = verifyingLabel;
 
-        fetch("/api/verify-code", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "same-origin",
-          body: JSON.stringify({
-            code: code,
-            csrfToken: csrfToken,
-          }),
-        })
-          .then(function(res) {
-            return res.json().then(function(data) {
-              if (!res.ok) {
-                showRequestError(otpError, data, res.status);
-                return;
+        requestLogin("verify-code", { code: code, csrfToken: csrfToken })
+          .then(function(result) {
+            var data = result.data;
+            var response = result.response;
+            if (!response.ok) {
+              showRequestError(otpError, data, response.status);
+              return;
+            }
+            if (data?.ok !== true) {
+              reportLoginFailure("verify-code", "Login response did not match the success contract.", undefined, response.status);
+              showError(otpError, feedback.verify_code_failed);
+              return;
+            }
+            var browserTimezone = "";
+            try {
+              browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+            } catch {
+              browserTimezone = "";
+            }
+            if (browserTimezone) {
+              var cookieParts = [
+                "browser_timezone=" + encodeURIComponent(browserTimezone),
+                "Path=/",
+                "Max-Age=86400",
+                "Secure",
+                "SameSite=Lax"
+              ];
+              if (timezoneCookieDomain) {
+                cookieParts.push("Domain=" + timezoneCookieDomain);
               }
-              var browserTimezone = "";
-              try {
-                browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
-              } catch {
-                browserTimezone = "";
-              }
-              if (browserTimezone) {
-                var cookieParts = [
-                  "browser_timezone=" + encodeURIComponent(browserTimezone),
-                  "Path=/",
-                  "Max-Age=86400",
-                  "Secure",
-                  "SameSite=Lax"
-                ];
-                if (timezoneCookieDomain) {
-                  cookieParts.push("Domain=" + timezoneCookieDomain);
-                }
-                document.cookie = cookieParts.join("; ");
-              }
-              window.location.href = redirectUri;
-            });
+              document.cookie = cookieParts.join("; ");
+            }
+            window.location.href = redirectUri;
           })
           .catch(function() {
             showError(otpError, feedback.verify_code_failed);

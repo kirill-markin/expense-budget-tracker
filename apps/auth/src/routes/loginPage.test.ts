@@ -95,3 +95,36 @@ test("login renders supported locale and picker values without remembering a URL
   assert.match(html, /<html lang="he" dir="rtl">/u);
   assert.match(html, /"internal_server_error":"[^"]+/u);
 });
+
+test("login embeds only public browser reporting config when enabled", async (t): Promise<void> => {
+  const browserDsn = "https://0123456789abcdef0123456789abcdef@fixture.invalid/1";
+  t.mock.property(process, "env", {
+    ALLOWED_REDIRECT_URIS: "https://app.example.com",
+    SENTRY_DSN: "https://fedcba9876543210fedcba9876543210@fixture.invalid/2",
+    SENTRY_AUTH_TOKEN: "fixture-upload-token",
+    SENTRY_ENVIRONMENT: "staging",
+    SENTRY_RELEASE: "fixture-release",
+  });
+  const app = createLoginPageApp({ resolveBrowserSession: async () => null });
+  const login = "/login?redirect_uri=https%3A%2F%2Fapp.example.com";
+
+  assert.match(await (await app.request(login)).text(), /var browserSentry = null;/u);
+
+  process.env.AUTH_BROWSER_SENTRY_DSN = browserDsn;
+  const response = await app.request(login);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("referrer-policy"), "strict-origin");
+  const html = await response.text();
+  assert.ok(html.includes(JSON.stringify({ dsn: browserDsn, environment: "staging", release: "fixture-release" })));
+  assert.ok(!html.includes(process.env.SENTRY_DSN!));
+  assert.ok(!html.includes(process.env.SENTRY_AUTH_TOKEN!));
+  assert.equal((await app.request("/assets/login-sentry.mjs.map")).status, 404);
+
+  const invalidDsn = browserDsn + "?secret=fixture-invalid-dsn-marker";
+  process.env.AUTH_BROWSER_SENTRY_DSN = invalidDsn;
+  const misconfigured = await app.request(login);
+  assert.equal(misconfigured.status, 200);
+  const misconfiguredHtml = await misconfigured.text();
+  assert.match(misconfiguredHtml, /var browserSentry = null;/u);
+  assert.ok(!misconfiguredHtml.includes("fixture-invalid-dsn-marker"));
+});

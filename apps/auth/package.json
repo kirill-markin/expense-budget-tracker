@@ -4,13 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "predev": "npm --prefix ../.. run build:shared",
+    "predev": "npm --prefix ../.. run build:shared && npm run build:login-browser",
     "prebuild": "npm --prefix ../.. run build:shared",
     "prelint": "npm --prefix ../.. run build:shared",
     "pretest": "npm --prefix ../.. run build:shared",
     "dev": "tsx watch src/index.ts",
-    "build": "tsc && sentry sourcemap inject dist --ext .js",
-    "lint": "tsc --noEmit",
+    "build": "tsc && tsc -p tsconfig.browser.json && npm run build:login-browser && sentry sourcemap inject dist --ext .js",
+    "build:login-browser": "esbuild src/browser/loginSentry.ts --bundle --minify --format=esm --target=es2022 --alias:@expense-budget-tracker/sentry-policy=../../packages/sentry-policy/src/index.ts --outfile=dist/public/login-sentry.mjs",
+    "lint": "tsc --noEmit && tsc -p tsconfig.browser.json",
     "test": "node --import tsx --test \"src/**/*.test.ts\"",
     "start": "node dist/index.js"
   },
@@ -19,6 +20,7 @@
     "@expense-budget-tracker/agent-shared": "1.8.0",
     "@expense-budget-tracker/sentry-policy": "*",
     "@hono/node-server": "^2.1.11",
+    "@sentry/browser": "11.24.0",
     "@sentry/node": "11.24.0",
     "aws-jwt-verify": "^5.2.1",
     "hono": "^4.13.24",
@@ -27,6 +29,7 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
+    "esbuild": "0.28.2",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3"
   },

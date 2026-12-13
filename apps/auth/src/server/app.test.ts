@@ -100,6 +100,7 @@ test("root failures are structured and generic without logging request credentia
 
 const EMAIL_LOGIN_PATHS = [
   "/login",
+  "/assets/login-sentry.mjs",
   "/api/send-code",
   "/api/verify-code",
   "/api/agent/send-code",

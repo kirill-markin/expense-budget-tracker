@@ -367,6 +367,7 @@ function createBrowserServices(
   const backendSentrySecrets: Readonly<Record<string, ecs.Secret>> = props.sentryBackendDsnSecret === undefined ? {} : {
     SENTRY_DSN: ecs.Secret.fromSecretsManager(props.sentryBackendDsnSecret),
   };
+  const { SENTRY_DSN: publicWebDsn, ...webSentryMetadata } = props.sentry.web.runtime;
   const poolLimits = domains.apiDomain === undefined ? undefined : NENTAF_DATABASE_POOL_LIMITS;
   const baseDomain = domains.appDomain.slice("app.".length);
   const cookieDomain = `.${baseDomain}`;
@@ -495,6 +496,7 @@ function createBrowserServices(
     portMappings: [{ containerPort: 8081 }],
     environment: {
       ...props.sentry.backend.runtime,
+      ...(publicWebDsn === undefined ? {} : { ...webSentryMetadata, AUTH_BROWSER_SENTRY_DSN: publicWebDsn }),
       PORT: "8081",
       COGNITO_CLIENT_ID: props.userPoolClientId,
       COGNITO_LOCALIZED_CLIENT_IDS: props.localizedClientIdsJson,

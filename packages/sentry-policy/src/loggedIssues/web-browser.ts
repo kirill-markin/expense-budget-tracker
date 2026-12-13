@@ -21,5 +21,7 @@ export const WEB_BROWSER_LOGGED_ISSUES = [
   "web.balances.account_group_save_failed",
   "web.dashboard.budget_refresh_failed",
   "web.dashboard.expense_map_load_failed",
+  "web.login.send_code_failed",
+  "web.login.verify_code_failed",
   CHAT_REQUEST_FAILED_ISSUE,
 ] as const;
