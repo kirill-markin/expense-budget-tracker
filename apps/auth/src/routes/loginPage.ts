@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { Hono } from "hono";
 import {
   getRawQueryByteLength,
@@ -13,8 +14,10 @@ import {
   matchAcceptLanguage,
   parseSupportedLocale,
 } from "@expense-budget-tracker/agent-shared/locales";
+import { parseSentryConfig, type SentryConfig } from "@expense-budget-tracker/sentry-policy";
 import { getCookie } from "hono/cookie";
-import { renderLoginPage } from "../templates/login.js";
+import { LOGIN_SENTRY_ASSET_PATH, renderLoginPage } from "../templates/login.js";
+import { log } from "../server/logger.js";
 import { resolveBrowserSession } from "../server/oauth/session.js";
 
 export type LoginPageDependencies = Readonly<{
@@ -23,6 +26,20 @@ export type LoginPageDependencies = Readonly<{
 
 const defaultDependencies: LoginPageDependencies = {
   resolveBrowserSession,
+};
+
+const readLoginBrowserSentry = (): SentryConfig | undefined => {
+  try {
+    return parseSentryConfig({
+      dsn: process.env.AUTH_BROWSER_SENTRY_DSN,
+      environment: process.env.SENTRY_ENVIRONMENT,
+      release: process.env.SENTRY_RELEASE,
+    });
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    log({ domain: "auth", action: "error", error: "Cannot enable AUTH_BROWSER_SENTRY_DSN: " + error.message });
+    return undefined;
+  }
 };
 
 const getAllowedOrigins = (): ReadonlyArray<string> => {
@@ -79,8 +96,16 @@ const getNentafBrowserLogin = (request: Request, returnUrl: URL, savedLocale: Su
 export const createLoginPageApp = (dependencies: LoginPageDependencies): Hono => {
   const app = new Hono();
 
+  app.get(LOGIN_SENTRY_ASSET_PATH, async (c) => {
+    const source = await readFile(new URL("../../dist/public/login-sentry.mjs", import.meta.url), "utf8");
+    c.header("Cache-Control", "no-cache");
+    c.header("X-Content-Type-Options", "nosniff");
+    return c.body(source, 200, { "Content-Type": "text/javascript; charset=utf-8" });
+  });
+
   app.get("/login", async (c) => {
     c.header("Cache-Control", "no-store");
+    c.header("Referrer-Policy", "strict-origin");
     if (getRawQueryByteLength(c.req.url) > MAX_OAUTH_LOGIN_QUERY_BYTES) {
       return c.text(`Login query must not exceed ${MAX_OAUTH_LOGIN_QUERY_BYTES} UTF-8 bytes`, 400);
     }
@@ -127,7 +152,7 @@ export const createLoginPageApp = (dependencies: LoginPageDependencies): Hono =>
     const websiteUrl = domain.startsWith(".")
       ? `https://${domain.slice(1)}`
       : `https://${domain}`;
-    return c.html(renderLoginPage(locale, continuation, websiteUrl, domain));
+    return c.html(renderLoginPage(locale, continuation, websiteUrl, domain, readLoginBrowserSentry()));
   });
 
   return app;

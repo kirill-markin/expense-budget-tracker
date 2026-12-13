@@ -14,14 +14,21 @@
  */
 import type { NextRequest } from "next/server";
 import { getAccountDeletionState } from "@/server/accountDeletionStore";
-import { appendBrowserSessionCookies, refreshTokens, verifyBrowserSession } from "@/server/cognitoAuth";
+import {
+  appendBrowserSessionCookies,
+  getCognitoErrorStatus,
+  isBrowserSessionRejection,
+  isCognitoRefreshRejection,
+  refreshTokens,
+  verifyBrowserSession,
+} from "@/server/cognitoAuth";
 import {
   ACCOUNT_DELETION_RECEIPT_COOKIE,
   clearAccountDeletionReceiptCookie,
   clearAuthCookies,
   setAccountDeletionReceiptCookies,
 } from "@/server/cookies";
-import { log } from "@/server/logger";
+import { log, reportBrowserSessionFailure } from "@/server/logger";
 
 const refreshFailed = (headers: Headers): Response => {
   clearAuthCookies(headers);
@@ -48,7 +55,10 @@ export const POST = async (request: NextRequest): Promise<Response> => {
   if (sessionToken !== "") {
     try {
       previous = (await verifyBrowserSession(sessionToken)).identity;
-    } catch {
+    } catch (error) {
+      if (!isBrowserSessionRejection(error)) {
+        reportBrowserSessionFailure({ issue: "web.auth.session_verification_failed", error });
+      }
       return refreshFailed(headers);
     }
   }
@@ -60,7 +70,10 @@ export const POST = async (request: NextRequest): Promise<Response> => {
     }
     try {
       tokens = await refreshTokens(refreshToken, previous);
-    } catch {
+    } catch (error) {
+      if (!isCognitoRefreshRejection(error)) {
+        reportBrowserSessionFailure({ issue: "web.auth.session_refresh_failed", error, status: getCognitoErrorStatus(error) });
+      }
       return refreshFailed(headers);
     }
     const deletionState = await getAccountDeletionState(tokens.identity.userId);
@@ -69,6 +82,7 @@ export const POST = async (request: NextRequest): Promise<Response> => {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     log({ domain: "auth", action: "error", error: `Browser session refresh deletion check failed: ${message}` });
+    reportBrowserSessionFailure({ issue: "web.auth.session_refresh_deletion_check_failed", error });
     return Response.json({ error: "Session refresh is temporarily unavailable" }, { status: 503, headers });
   }
 

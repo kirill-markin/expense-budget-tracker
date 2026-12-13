@@ -85,6 +85,7 @@ test("checks hosted DSN routing against the project IDs returned by the release 
 
 test("hosted templates use secret references and keep release metadata separate", (t) => {
   t.mock.property(process, "env", {
+    SENTRY_WEB_DSN: webDsn,
     SENTRY_BACKEND_DSN: backendDsn,
     SENTRY_BACKEND_DSN_SECRET_ARN: backendDsnSecretArn,
     SENTRY_RELEASE: release,
@@ -123,7 +124,9 @@ test("hosted templates use secret references and keep release metadata separate"
     }))[0];
     assert.ok(taskEntry);
     const [taskId, task] = taskEntry;
-    assert.ok(!task.Properties.ContainerDefinitions[0].Environment.some(({ Name }: { Name: string }) => Name === "SENTRY_DSN"));
+    const environment: { Name: string; Value: string }[] = task.Properties.ContainerDefinitions[0].Environment;
+    assert.ok(!environment.some(({ Name }) => Name === "SENTRY_DSN"));
+    assert.equal(environment.find(({ Name }) => Name === "AUTH_BROWSER_SENTRY_DSN")?.Value, name === "auth" ? webDsn : undefined);
 
     const executionRoleId: string = task.Properties.ExecutionRoleArn["Fn::GetAtt"][0];
     const policies = template.findResources("AWS::IAM::Policy", { Properties: { Roles: [{ Ref: executionRoleId }] } });

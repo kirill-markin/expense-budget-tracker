@@ -17,6 +17,7 @@ import { useTranslation } from "react-i18next";
 
 import { NumericText } from "@/ui/NumericText";
 import { cn } from "@/lib/cn";
+import { reportBrowserDataRequestError } from "@/lib/sentryBrowser";
 import controlsStyles from "@/ui/Controls.module.css";
 import { useFilteredMode } from "@/ui/FilteredModeProvider";
 import { useFormat } from "@/ui/FormatProvider";
@@ -126,8 +127,9 @@ export const BalanceAccountsTable = (props: Props): ReactElement => {
     setLocalAccounts((prev) => withAccountLiquidity(prev, accountId, value));
     setSaveError(null);
 
-    saveAccountMetadata(accountId, value, accountType).catch((err) => {
+    saveAccountMetadata(accountId, value, accountType).catch((err: unknown) => {
       setLocalAccounts((prev) => withAccountLiquidity(prev, accountId, oldLiquidity));
+      reportBrowserDataRequestError("web.balances.account_metadata_save_failed", err);
       setSaveError(err instanceof Error ? err.message : String(err));
     });
   }, [setLocalAccounts, setSaveError, t]);
@@ -161,8 +163,9 @@ export const BalanceAccountsTable = (props: Props): ReactElement => {
     setLocalAccounts((prev) => withAccountType(prev, accountId, value));
     setSaveError(null);
 
-    saveAccountMetadata(accountId, liquidity, value).catch((err) => {
+    saveAccountMetadata(accountId, liquidity, value).catch((err: unknown) => {
       setLocalAccounts((prev) => withAccountType(prev, accountId, oldAccountType));
+      reportBrowserDataRequestError("web.balances.account_metadata_save_failed", err);
       setSaveError(err instanceof Error ? err.message : String(err));
     });
   }, [setLocalAccounts, setSaveError, t]);
@@ -196,8 +199,9 @@ export const BalanceAccountsTable = (props: Props): ReactElement => {
     setLocalAccounts((prev) => withAccountGroup(prev, accountId, value));
     setSaveError(null);
 
-    saveAccountGroup(accountId, value).catch((err) => {
+    saveAccountGroup(accountId, value).catch((err: unknown) => {
       setLocalAccounts((prev) => withAccountGroup(prev, accountId, oldAccountGroup));
+      reportBrowserDataRequestError("web.balances.account_group_save_failed", err);
       setSaveError(err instanceof Error ? err.message : String(err));
     });
   }, [setLocalAccounts, setSaveError, t]);

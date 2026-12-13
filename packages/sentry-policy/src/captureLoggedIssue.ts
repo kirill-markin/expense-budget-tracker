@@ -8,7 +8,7 @@ import type { CHAT_REQUEST_FAILED_ISSUE } from "./loggedIssues/web-browser.js";
 export type GenericLoggedIssue = Exclude<LoggedIssue, typeof CHAT_REQUEST_FAILED_ISSUE>;
 
 type LoggedError =
-  | Readonly<{ issue: GenericLoggedIssue; error: Error }>
+  | Readonly<{ issue: GenericLoggedIssue; error: Error; status?: number }>
   | Readonly<{ issue: typeof CHAT_REQUEST_FAILED_ISSUE; error: Error; chatRequest: ChatRequestFailureMetadata }>;
 type LoggedWarning = Readonly<{ issue: GenericLoggedIssue; error: Error | null }>;
 type LoggedSeverity = Extract<SeverityLevel, "error" | "warning">;
@@ -44,6 +44,8 @@ function captureLoggedIssue(report: LoggedError | LoggedWarning, level: LoggedSe
         });
         return;
       }
+
+      scope.setTag("http_status", "status" in report ? report.status : undefined);
 
       if (error === null) {
         scope.captureEvent({ level, message: issue });

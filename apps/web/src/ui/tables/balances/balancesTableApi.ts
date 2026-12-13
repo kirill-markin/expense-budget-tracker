@@ -1,19 +1,43 @@
 import {
+  ACCOUNT_METADATA_ACCOUNT_TYPE_VALUES,
+  ACCOUNT_METADATA_GROUP_VALUES,
+  ACCOUNT_METADATA_LIQUIDITY_VALUES,
   type AccountMetadataAccountType,
   type AccountMetadataGroup,
   type AccountMetadataLiquidity,
 } from "@expense-budget-tracker/agent-shared";
+import { z } from "zod";
 
 import { fetchWithCsrf } from "@/lib/csrf";
 import { buildLiveDataUrl, fetchLiveData } from "@/lib/liveDataFetch";
+import { readBrowserDataResponse } from "@/lib/sentryBrowser";
 
-import type { AccountRow, BalancesSummaryResult, ConversionWarning, CurrencyTotal } from "@/server/balances/getBalancesSummary";
+import type { AccountRow, BalancesSummaryResult } from "@/server/balances/getBalancesSummary";
 
-export type BalancesSummaryState = Readonly<{
-  accounts: ReadonlyArray<AccountRow>;
-  totals: ReadonlyArray<CurrencyTotal>;
-  conversionWarnings: ReadonlyArray<ConversionWarning>;
-}>;
+const balancesSummarySchema: z.ZodType<BalancesSummaryResult> = z.object({
+  accounts: z.array(z.object({
+    accountId: z.string(),
+    currency: z.string(),
+    liquidity: z.enum(ACCOUNT_METADATA_LIQUIDITY_VALUES),
+    accountType: z.enum(ACCOUNT_METADATA_ACCOUNT_TYPE_VALUES),
+    accountGroup: z.enum(ACCOUNT_METADATA_GROUP_VALUES),
+    status: z.enum(["active", "inactive"]),
+    balance: z.number(),
+    balanceReport: z.number().nullable(),
+    lastTransactionTs: z.string().nullable(),
+    overdue: z.boolean(),
+  })),
+  totals: z.array(z.object({
+    currency: z.string(),
+    balance: z.number(),
+    balancePositive: z.number(),
+    balanceNegative: z.number(),
+    balanceReport: z.number().nullable(),
+    hasUnconvertible: z.boolean(),
+    unconvertibleCurrencies: z.array(z.string()),
+  })),
+  conversionWarnings: z.array(z.object({ currency: z.string(), reason: z.string() })),
+});
 
 export const saveAccountMetadata = async (
   accountId: string,
@@ -25,9 +49,8 @@ export const saveAccountMetadata = async (
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ accountId, liquidity, accountType }),
   });
-  if (!response.ok) {
-    throw new Error(`Failed to save account metadata: ${response.status} ${await response.text()}`);
-  }
+  await readBrowserDataResponse(response, "Database update failed",
+    (body) => `Failed to save account metadata: ${response.status} ${body}`, async () => undefined);
 };
 
 export const saveAccountGroup = async (accountId: string, accountGroup: AccountMetadataGroup): Promise<void> => {
@@ -36,25 +59,17 @@ export const saveAccountGroup = async (accountId: string, accountGroup: AccountM
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ accountId, accountGroup }),
   });
-  if (!response.ok) {
-    throw new Error(`Failed to save account group: ${response.status} ${await response.text()}`);
-  }
+  await readBrowserDataResponse(response, "Database update failed",
+    (body) => `Failed to save account group: ${response.status} ${body}`, async () => undefined);
 };
 
 export const fetchBalancesSummary = async (
   refreshToken: string,
-): Promise<BalancesSummaryState> => {
+): Promise<BalancesSummaryResult> => {
   const response = await fetchLiveData(buildLiveDataUrl("/api/balances-summary", new URLSearchParams(), refreshToken));
-  if (!response.ok) {
-    throw new Error(`Balances summary refresh failed: ${response.status} ${await response.text()}`);
-  }
-
-  const payload = await response.json() as BalancesSummaryResult;
-  return {
-    accounts: payload.accounts,
-    totals: payload.totals,
-    conversionWarnings: payload.conversionWarnings,
-  };
+  return readBrowserDataResponse(response, "Database query failed",
+    (body) => `Balances summary refresh failed: ${response.status} ${body}`,
+    async (success) => balancesSummarySchema.parse(await success.json()));
 };
 
 export const withAccountLiquidity = (

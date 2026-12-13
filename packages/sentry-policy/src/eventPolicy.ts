@@ -175,10 +175,18 @@ export function createSentryBeforeSend({ service, metadata, artifacts }: SentryE
     }
 
     const issue = (level === "warning" || level === "error") && isLoggedIssue(issueTag) ? issueTag : undefined;
+    const status = event.tags?.http_status;
+    const httpStatus = issue && level === "error"
+      && typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599
+      ? status : undefined;
     const useDefaultGrouping: boolean = level === "error" && exceptions.some(({ stacktrace }) => stacktrace !== undefined);
     return {
       ...context,
-      tags: issue ? { service, [LOGGED_ISSUE_TAG]: issue } : { service },
+      tags: {
+        service,
+        ...(issue && { [LOGGED_ISSUE_TAG]: issue }),
+        ...(httpStatus !== undefined && { http_status: httpStatus }),
+      },
       ...(exceptions.length > 0
         ? { exception: { values: exceptions } }
         : { message: describeSentryError(message, "Error", undefined).value }),

@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import test, { mock } from "node:test";
+import type { Envelope, EventItem } from "@sentry/core";
+import * as Sentry from "@sentry/nextjs";
+import { FetchError, NonRetryableFetchError } from "aws-jwt-verify/error";
 import { NextRequest } from "next/server";
 import { ACCOUNT_DELETION_PATH, ACCOUNT_DELETION_RECEIPT_PATH } from "@/lib/accountDeletion";
 import { readBrowserLogoutRedirect } from "@/lib/browserLogout";
 import { getJwtVerifier } from "@/server/cognitoAuth";
 import { ACCOUNT_DELETION_RECEIPT_COOKIE, BROWSER_LOGOUT_COOKIE, BROWSER_SIGN_IN_MARKER_HEADER } from "@/server/cookies";
 import type { QueryFn } from "@/server/db/contextRunner";
+import { initNextServerSentry } from "@/server/sentry";
 
 const origin = "https://app.example.com";
 const userPoolId = "us-east-1_WebTest";
@@ -362,6 +366,115 @@ test("explicit refresh verifies the replacement signature and binds the subject 
   const deniedWithoutSession = await refresh(request(path, "POST", tagged));
   assert.equal(deniedWithoutSession.status, 401);
   assert.deepEqual(issuedAuthCookies(deniedWithoutSession), []);
+});
+
+test("session boundaries report only unexpected failures with safe diagnostics", async (t) => {
+  const proxy = await loadProxy();
+  const refresh = await loadRefresh();
+  const expired = signCognitoToken(originalClient, -60, "id");
+  const privateData = "private-session-fixture@example.invalid";
+  const cookie = `refresh=${privateData}`;
+  const inline = (session: string): Promise<Response> =>
+    proxy(request("/transactions", "GET", `${cookie}; session=${session}`));
+  const explicit = (session: string): Promise<Response> =>
+    refresh(request("/api/auth/refresh", "POST", `${cookie}; session=${session}`));
+
+  const sent: Envelope[] = [];
+  const environment = { ...process.env };
+  Object.assign(process.env, { NODE_ENV: "development", SENTRY_DSN: "https://00000000000000000000000000000000@127.0.0.1:1/1" });
+  initNextServerSentry("web", () => ({
+    send: async (envelope) => { sent.push(envelope); return { statusCode: 200 }; },
+    flush: async () => true,
+  }));
+  const events = async (): Promise<EventItem[1][]> => {
+    assert.equal(await Sentry.flush(1000), true);
+    return sent.splice(0).map(([, items]) => (items[0] as EventItem)[1]);
+  };
+
+  const providerError = (type: string): Response => Response.json({ __type: type, message: privateData }, { status: 400 });
+  const refreshRejections = [
+    () => providerError("com.amazonaws.cognito#NotAuthorizedException"),
+    () => Response.json({ Code: `com.amazonaws.cognito#NotAuthorizedException:${privateData}` }, {
+      status: 400,
+      headers: { "X-Amzn-ErrorType": "InternalErrorException" },
+    }),
+    () => new Response(null, {
+      status: 400,
+      headers: { "X-Amzn-ErrorType": `NotAuthorizedException,${privateData}` },
+    }),
+  ];
+  let cognitoResponse = refreshRejections[0];
+  t.mock.method(globalThis, "fetch", async () => cognitoResponse());
+
+  try {
+    for (const [handle, status] of [[inline, 307], [explicit, 401]] as const) {
+      assert.equal((await handle("malformed")).status, status);
+      for (const rejectRefresh of refreshRejections) {
+        cognitoResponse = rejectRefresh;
+        assert.equal((await handle(expired)).status, status);
+      }
+    }
+    assert.deepEqual(await events(), []);
+
+    const verifier = t.mock.method(getJwtVerifier(), "verify");
+    const signingKeyUri = `https://keys.example.invalid/${privateData}`;
+    verifier.mock.mockImplementationOnce(async () => {
+      throw new NonRetryableFetchError(signingKeyUri, "Status code is 503, expected 200");
+    });
+    assert.equal((await explicit(expired)).status, 401);
+    const verificationErrors = await events();
+    assert.equal(verificationErrors.length, 1);
+    const [verification] = verificationErrors;
+    assert.deepEqual(verification.tags, { service: "web", app_issue: "web.auth.session_verification_failed" });
+    assert.equal(verification.exception?.values?.at(-1)?.value, "Failed to fetch Cognito signing keys.");
+
+    cognitoResponse = () => providerError("InternalErrorException");
+    assert.equal((await inline(expired)).status, 307);
+    const refreshErrors = await events();
+    assert.equal(refreshErrors.length, 1);
+    assert.deepEqual(refreshErrors[0].tags, { service: "web", app_issue: "web.auth.session_refresh_failed", http_status: 400 });
+
+    cognitoResponse = () => Response.json({ AuthenticationResult: { RefreshToken: privateData } });
+    assert.equal((await explicit(expired)).status, 401);
+    const malformedResponses = await events();
+    assert.equal(malformedResponses.length, 1);
+    assert.deepEqual(malformedResponses[0].tags, { service: "web", app_issue: "web.auth.session_refresh_failed", http_status: 200 });
+    assert.equal(malformedResponses[0].exception?.values?.[0]?.value, "Cognito GetTokensFromRefreshToken returned no IdToken");
+
+    const replacement = signCognitoToken(originalClient, 600, "id");
+    cognitoResponse = () => Response.json({ AuthenticationResult: { IdToken: replacement } });
+    const cause = Object.assign(new Error(`Connection closed for ${privateData}`), { code: "ECONNRESET" });
+    verifier.mock.mockImplementationOnce(async () => {
+      throw Object.assign(new FetchError(signingKeyUri, privateData), { cause });
+    });
+    assert.equal((await refresh(request("/api/auth/refresh", "POST", cookie))).status, 401);
+    const replacementErrors = await events();
+    assert.equal(replacementErrors.length, 1);
+    const [replacementError] = replacementErrors;
+    assert.deepEqual(replacementError.tags, { service: "web", app_issue: "web.auth.session_refresh_failed" });
+    const replacementExceptions = replacementError.exception?.values;
+    assert.equal(replacementExceptions?.at(-1)?.value, "Failed to fetch Cognito signing keys.");
+    assert.equal(replacementExceptions?.find(({ mechanism }) => mechanism?.data?.code === "ECONNRESET")?.value,
+      "A peer reset the network connection.");
+
+    deletionQuery.mock.mockImplementationOnce(async () => {
+      throw Object.assign(new Error(`Permission denied for ${privateData}`), { code: "42501" });
+    });
+    assert.equal((await explicit(expired)).status, 503);
+    const dbErrors = await events();
+    assert.equal(dbErrors.length, 1);
+    assert.deepEqual(dbErrors[0].tags, { service: "web", app_issue: "web.auth.session_refresh_deletion_check_failed" });
+    assert.equal(dbErrors[0].exception?.values?.[0]?.mechanism?.data?.code, "42501");
+    assert.equal(dbErrors[0].exception?.values?.[0]?.value, "The database denied permission for an operation.");
+
+    const serialized = JSON.stringify([verification, ...refreshErrors, ...malformedResponses, replacementError, ...dbErrors]);
+    for (const secret of [privateData, expired, replacement, "user@example.com", "InternalErrorException"]) {
+      assert.equal(serialized.includes(secret), false);
+    }
+  } finally {
+    await Sentry.close(1000);
+    process.env = environment;
+  }
 });
 
 test("explicit refresh applies the tombstone lookup to the verified replacement before setting cookies", async (t) => {

@@ -1,6 +1,10 @@
 export const WEB_SERVER_LOGGED_ISSUES = [
   "web.api.unexpected",
+  "web.auth.session_verification_failed",
+  "web.auth.session_refresh_failed",
+  "web.auth.session_refresh_deletion_check_failed",
   "web.chat.failed",
+  "web.chat.run_interrupted",
   "web.chat.tool_failed",
   "web.chat.transcription_failed",
   "web.chat.attachment_ingest_failed",

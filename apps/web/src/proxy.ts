@@ -31,8 +31,15 @@ import {
   PROXY_JWT_UNAUTHORIZED_MESSAGE,
   type ProxyJwtAuthenticator,
 } from "@expense-budget-tracker/agent-shared/proxy-jwt";
-import { appendBrowserSessionCookies, refreshTokens, verifyBrowserSession } from "@/server/cognitoAuth";
-import { log } from "@/server/logger";
+import {
+  appendBrowserSessionCookies,
+  getCognitoErrorStatus,
+  isBrowserSessionRejection,
+  isCognitoRefreshRejection,
+  refreshTokens,
+  verifyBrowserSession,
+} from "@/server/cognitoAuth";
+import { log, reportBrowserSessionFailure } from "@/server/logger";
 import {
   ACCOUNT_DELETION_RECEIPT_COOKIE,
   BROWSER_LOGOUT_COOKIE,
@@ -484,6 +491,9 @@ const handleProxy = async (request: NextRequest): Promise<NextResponse> => {
   try {
     session = await verifyBrowserSession(sessionCookie);
   } catch (error) {
+    if (!isBrowserSessionRejection(error)) {
+      reportBrowserSessionFailure({ issue: "web.auth.session_verification_failed", error });
+    }
     if (deletionAction) return requireAccountDeletionSignIn(nonce);
     const message = error instanceof Error ? error.message : String(error);
     log({ domain: "auth", action: "proxy_auth_error", error: message });
@@ -511,7 +521,10 @@ const handleProxy = async (request: NextRequest): Promise<NextResponse> => {
     let tokens: Awaited<ReturnType<typeof refreshTokens>>;
     try {
       tokens = await refreshTokens(refreshCookie, identity);
-    } catch {
+    } catch (error) {
+      if (!isCognitoRefreshRejection(error)) {
+        reportBrowserSessionFailure({ issue: "web.auth.session_refresh_failed", error, status: getCognitoErrorStatus(error) });
+      }
       return redirectToAuth(request, nonce);
     }
 

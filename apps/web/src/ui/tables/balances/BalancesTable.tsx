@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useTranslation } from "react-i18next";
 
+import { reportBrowserDataRequestError } from "@/lib/sentryBrowser";
 import alertStyles from "@/ui/Alert.module.css";
 
 import type { AccountRow, ConversionWarning, CurrencyTotal } from "@/server/balances/getBalancesSummary";
@@ -80,11 +81,12 @@ export const BalancesTable = (props: Props): ReactElement => {
         setLocalConversionWarnings(summary.conversionWarnings);
         setLoadError(null);
       })
-      .catch((err) => {
+      .catch((err: unknown) => {
         if (ignoreResult) {
           return;
         }
 
+        reportBrowserDataRequestError("web.balances.refresh_failed", err);
         setLoadError(err instanceof Error ? err.message : String(err));
       });
 

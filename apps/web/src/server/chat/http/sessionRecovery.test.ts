@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { createSentryBeforeSend, createSentryErrorTransport, type SentryEventPolicyOptions } from "@expense-budget-tracker/sentry-policy";
+import { createStackParser, withScope, type Envelope, type Event } from "@sentry/core";
+import { nodeStackLineParser, ServerRuntimeClient } from "@sentry/core/server";
 import {
   CHAT_STREAM_INTERRUPTED_ERROR,
   resolveSnapshotWithRunRecoveryWithDeps,
+  type SessionRecoveryDependencies,
 } from "@/server/chat/http/sessionRecovery";
 import type { ChatSessionSnapshot, PersistedChatMessageItem } from "@/server/chat/store";
 
@@ -273,6 +278,76 @@ test("resolveSnapshotWithRunRecoveryWithDeps delegates completed stale run recov
 
   assert.equal(result, recoveredSnapshot);
   assert.equal(recoveryResult, "completed_recovered");
+});
+
+test("only recovery that saves a new interrupted reply sends a server Sentry event", async (): Promise<void> => {
+  const sent: Envelope[] = [];
+  const codeFile = "app:///sessionRecovery.ts";
+  const policy: SentryEventPolicyOptions = {
+    service: "web",
+    metadata: { environment: "test" },
+    artifacts: () => [{ codeFile, aliases: [fileURLToPath(new URL("./sessionRecovery.ts", import.meta.url))] }],
+  };
+  const client = new ServerRuntimeClient({
+    dsn: "https://0123456789abcdef0123456789abcdef@example.invalid/123",
+    stackParser: createStackParser(nodeStackLineParser(undefined)),
+    integrations: [],
+    beforeSend: createSentryBeforeSend(policy),
+    transport: createSentryErrorTransport(() => ({
+      send: async (envelope) => {
+        sent.push(envelope);
+        return { statusCode: 200 };
+      },
+      flush: async () => true,
+    }), policy),
+  });
+  const runningSnapshot = createSnapshot({
+    runState: "running",
+    activeRunId: "run-1",
+    messages: [createMessage("in_progress")],
+  });
+
+  await withScope(async (scope) => {
+    scope.setClient(client);
+    client.init();
+    try {
+      for (const [outcome, recoveredSnapshot] of [
+        ["interrupted", createSnapshot({ runState: "interrupted", messages: [createMessage("error")] })],
+        ["completed_recovered", createSnapshot({ messages: [createMessage("completed")] })],
+        ["run_changed", createSnapshot({ ...runningSnapshot, activeRunId: "run-2", activeRunHeartbeatAt: 60_000 })],
+        ["not_running", createSnapshot()],
+      ] as const) {
+        let snapshot = runningSnapshot;
+        const dependencies: SessionRecoveryDependencies = {
+          getChatSessionSnapshot: async () => snapshot,
+          hasActiveChatRun: () => false,
+          recoverStaleChatSession: async () => {
+            snapshot = recoveredSnapshot;
+            return outcome;
+          },
+          now: () => 60_000,
+        };
+
+        const result = await resolveSnapshotWithRunRecoveryWithDeps("user-1", "workspace-1", "session-1", dependencies);
+        assert.equal(result, recoveredSnapshot);
+        if (outcome === "interrupted") {
+          const reopened = await resolveSnapshotWithRunRecoveryWithDeps("user-1", "workspace-1", "session-1", dependencies);
+          assert.equal(reopened, recoveredSnapshot);
+        }
+      }
+    } finally {
+      assert.equal(await client.close(1_000), true);
+    }
+  });
+
+  assert.equal(sent.length, 1);
+  const event = sent[0][1][0][1] as Event;
+  assert.equal(event.level, "error");
+  assert.deepEqual(event.tags, { service: "web", app_issue: "web.chat.run_interrupted" });
+  const exception = event.exception?.values?.[0];
+  assert.equal(exception?.value, "Chat run recovery saved an interrupted reply after the heartbeat expired or was missing.");
+  assert.ok(exception?.stacktrace?.frames?.some((frame) => frame.filename === codeFile));
+  assert.doesNotMatch(JSON.stringify(event), /user-1|workspace-1|session-1|run-1|Answer/u);
 });
 
 test("resolveSnapshotWithRunRecoveryWithDeps rejects stale running snapshots without an active run id", async (): Promise<void> => {

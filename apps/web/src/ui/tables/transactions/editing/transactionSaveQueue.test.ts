@@ -9,6 +9,7 @@ import {
   enqueueTransactionSave,
   parseLedgerEntryResponse,
   readLedgerEntryUpdateResponse,
+  readTransactionsPageResponse,
   reconcileDisplayedLedgerEntries,
   rejectTransactionSave,
   startTransactionSave,
@@ -85,6 +86,16 @@ test("readLedgerEntryUpdateResponse rejects invalid JSON with entry and response
     readLedgerEntryUpdateResponse(response, entry),
     /Update failed for entry entry-123: response status 200 was not valid JSON.*body: not-json/,
   );
+});
+
+test("readTransactionsPageResponse accepts stored timestamps with extended years", async (): Promise<void> => {
+  const entries = [
+    makeEntry({ ts: new Date("+010000-01-01T00:00:00.000Z").toISOString() }),
+    makeEntry({ ts: new Date("-000001-01-01T00:00:00.000Z").toISOString() }),
+  ];
+  const page = { entries, total: entries.length };
+
+  assert.deepEqual(await readTransactionsPageResponse(Response.json(page)), page);
 });
 
 test("save transitions serialize edits and retain the newest optimistic row until the queue drains", (): void => {

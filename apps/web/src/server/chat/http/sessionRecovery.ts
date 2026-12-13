@@ -10,6 +10,7 @@ import {
   recoverStaleChatSession,
   type ChatSessionSnapshot,
 } from "@/server/chat/store";
+import { reportChatRunInterrupted } from "@/server/logger";
 
 export type SessionRecoveryDependencies = Readonly<{
   getChatSessionSnapshot: typeof getChatSessionSnapshot;
@@ -72,7 +73,7 @@ export const resolveSnapshotWithRunRecoveryWithDeps = async (
     return snapshot;
   }
 
-  await dependencies.recoverStaleChatSession(
+  const recoveryResult = await dependencies.recoverStaleChatSession(
     userId,
     workspaceId,
     {
@@ -81,6 +82,11 @@ export const resolveSnapshotWithRunRecoveryWithDeps = async (
       errorMessage: CHAT_STREAM_INTERRUPTED_ERROR,
     },
   );
+  if (recoveryResult === "interrupted") {
+    reportChatRunInterrupted({
+      error: new Error("Chat run recovery saved an interrupted reply after the heartbeat expired or was missing."),
+    });
+  }
 
   snapshot = await dependencies.getChatSessionSnapshot(userId, workspaceId, snapshot.sessionId);
   return snapshot;

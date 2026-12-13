@@ -6,7 +6,8 @@ import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import * as Sentry from "@sentry/nextjs";
 
-import { captureNextBrowserError, initNextBrowserSentry, reportChatRequestFailure } from "../src/lib/sentryBrowser.ts";
+import { captureNextBrowserError, initNextBrowserSentry, reportBrowserDataRequestError, reportChatRequestFailure } from "../src/lib/sentryBrowser.ts";
+import { fetchBalancesSummary, saveAccountGroup, saveAccountMetadata } from "../src/ui/tables/balances/balancesTableApi.ts";
 import { deleteBudgetAdjustment, fetchBudgetRange, postBudgetPlan, readBudgetAdjustmentResponse } from "../src/ui/tables/budget/budgetTableApi.ts";
 import { createBudgetAdjustmentRowsController } from "../src/ui/tables/budget/controller/budgetAdjustmentRowsController.ts";
 import {
@@ -419,6 +420,86 @@ test("budget reporting captures handled browser failures and keeps routine diagn
   assert.equal(warningException.value, "A network operation timed out.");
   assert.equal(warningException.stacktrace.frames.at(-1).filename, CANONICAL_CHUNK);
   assert.ok(!JSON.stringify(sent).includes(PRIVATE));
+});
+
+test("a terminal data request keeps source frames and status while expected responses stay local", async (t) => {
+  const sent = [];
+  const client = startBrowserSentry(sent, browserAt(`/balances?account=${PRIVATE}`, USER_ID));
+  t.after(async () => {
+    await client.close(1000);
+    delete globalThis._debugIds;
+  });
+  registerChunk(CHUNK, ENTRY_ID, 0);
+
+  const cause = Object.assign(browserError(CHUNK), { code: "ECONNRESET" });
+  const readError = Object.assign(browserError(CHUNK, 2), { cause });
+  const brokenBody = new ReadableStream({ start: (controller) => controller.error(readError) });
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(brokenBody, { status: 200 }));
+  const reportFailure = (error) => reportBrowserDataRequestError("web.balances.refresh_failed", error);
+  const refresh = () => fetchBalancesSummary(PRIVATE).catch((error) => {
+    reportFailure(error);
+    throw error;
+  });
+
+  fetch.mock.mockImplementationOnce(async () => new Response("CSRF validation failed", { status: 403 }));
+  await assert.rejects(refresh, /Balances summary refresh failed: 403/u);
+  assert.equal(await Sentry.flush(1000), true);
+  assert.equal(sent.length, 0);
+
+  await assert.rejects(refresh, { message: PRIVATE });
+  fetch.mock.mockImplementationOnce(async () => new Response(PRIVATE, { status: 403 }));
+  await assert.rejects(refresh, /Balances summary refresh failed: 403/u);
+  fetch.mock.mockImplementationOnce(async () => new Response(PRIVATE, { status: 502 }));
+  await assert.rejects(refresh, /Balances summary refresh failed: 502/u);
+  fetch.mock.mockImplementationOnce(async () => new Response(PRIVATE, { status: 500 }));
+  await assert.rejects(refresh, /Balances summary refresh failed: 500/u);
+  fetch.mock.mockImplementationOnce(async () => new Response(PRIVATE, { status: 409 }));
+  await assert.rejects(refresh, /Balances summary refresh failed: 409/u);
+  fetch.mock.mockImplementationOnce(async () => new Response("Database query failed", { status: 500 }));
+  await assert.rejects(refresh, /Balances summary refresh failed: 500/u);
+  fetch.mock.mockImplementationOnce(async () => { throw new DOMException(PRIVATE, "AbortError"); });
+  await assert.rejects(refresh, { name: "AbortError" });
+  assert.equal(await Sentry.flush(1000), true);
+
+  assert.equal(sent.length, 4);
+  const events = sent.map((envelope) => envelope[1][0][1]);
+  const issue = "web.balances.refresh_failed";
+  const readFailure = events.find((event) => event.tags.http_status === 200);
+  assert.deepEqual(readFailure.tags, { service: "web", app_issue: issue, http_status: 200 });
+  for (const status of [403, 500, 502]) {
+    const httpFailure = events.find((event) => event.tags.http_status === status);
+    assert.deepEqual(httpFailure.tags, { service: "web", app_issue: issue, http_status: status });
+  }
+  assert.deepEqual(readFailure.fingerprint, ["{{ default }}", issue]);
+  assert.equal(readFailure.transaction, "/balances");
+  assert.deepEqual(readFailure.exception.values[0].mechanism.data, { code: "ECONNRESET" });
+  assert.equal(readFailure.exception.values.at(-1).stacktrace.frames.at(-1).filename, CANONICAL_CHUNK);
+  assert.ok(!JSON.stringify(sent).includes(PRIVATE));
+});
+
+test("account settings saves accept successful writes with unreadable bodies", async (t) => {
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: { cookie: "__Host-csrf=synthetic" },
+  });
+  t.after(() => {
+    if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
+    else delete globalThis.document;
+  });
+
+  const responses = [];
+  t.mock.method(globalThis, "fetch", async () => {
+    const body = new ReadableStream({
+      start: (controller) => controller.error(new TypeError("Connection closed after response headers")),
+    });
+    const response = new Response(body, { status: 200 });
+    responses.push(response);
+    return response;
+  });
+  await saveAccountMetadata("synthetic-account", "high", "personal");
+  await saveAccountGroup("synthetic-account", "investment");
+  assert.deepEqual(responses.map((response) => response.bodyUsed), [false, false]);
 });
 
 test("each visible chat failure produces a sanitized event with stable grouping", async (t) => {

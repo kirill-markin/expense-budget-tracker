@@ -6,6 +6,7 @@ export const useInfiniteScroll = <T>(
   fetchPage: (limit: number, offset: number) => Promise<PageResult<T>>,
   pageSize: number,
   deps: ReadonlyArray<unknown>,
+  onInitialLoadError: (error: unknown) => void,
 ): InfiniteScrollState<T> => {
   const [rows, setRows] = useState<ReadonlyArray<T>>([]);
   const [total, setTotal] = useState<number>(0);
@@ -33,13 +34,14 @@ export const useInfiniteScroll = <T>(
       })
       .catch((err: unknown) => {
         if (fetchIdRef.current !== fetchId) return;
+        onInitialLoadError(err);
         setError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
         if (fetchIdRef.current !== fetchId) return;
         setLoading(false);
       });
-  }, [stableFetchPage, pageSize]);
+  }, [stableFetchPage, pageSize, onInitialLoadError]);
 
   useEffect(() => {
     const sentinel = sentinelRef.current;

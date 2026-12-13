@@ -3,9 +3,11 @@
 import type { ReactElement } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { z } from "zod";
 
 import { buildLiveDataUrl, fetchLiveData } from "@/lib/liveDataFetch";
 import { getCurrentMonth } from "@/lib/monthUtils";
+import { readBrowserDataResponse, reportBrowserDataRequestError } from "@/lib/sentryBrowser";
 import alertStyles from "@/ui/Alert.module.css";
 import type { BudgetRow } from "@/server/budget/getBudgetGrid";
 import type { LedgerEntry, FieldHints } from "@/server/transactions/getTransactions";
@@ -18,15 +20,22 @@ import { ExpenseTreemapChart } from "@/ui/charts/ExpenseTreemapChart";
 import treemapStyles from "@/ui/charts/ExpenseTreemapChart.module.css";
 import type { DrillDownFilter } from "@/ui/tables/shared/drillDownFilter";
 import { DrillDownPanel } from "@/ui/tables/transactions/DrillDownPanel";
+import { readTransactionsPageResponse } from "@/ui/tables/transactions/editing/transactionSaveQueue";
 
-type BudgetGridResponse = Readonly<{
-  rows: ReadonlyArray<BudgetRow>;
-}>;
-
-type TransactionsResponse = Readonly<{
-  entries: ReadonlyArray<LedgerEntry>;
-  total: number;
-}>;
+const budgetGridSchema: z.ZodType<{ rows: ReadonlyArray<BudgetRow> }> = z.object({
+  rows: z.array(z.object({
+    month: z.string(),
+    direction: z.string(),
+    category: z.string(),
+    plannedBase: z.number(),
+    plannedModifier: z.number(),
+    planned: z.number(),
+    actual: z.number(),
+    hasUnconvertible: z.boolean(),
+    unconvertibleCurrencies: z.array(z.string()),
+    hasActualRows: z.boolean(),
+  })),
+});
 
 type Props = Readonly<{
   initialRows: ReadonlyArray<BudgetRow>;
@@ -85,11 +94,8 @@ export const BudgetStreamDashboard = (props: Props): ReactElement => {
     });
     const url = buildLiveDataUrl("/api/budget-grid", params, refreshToken);
     const response = await fetchLiveData(url);
-    if (!response.ok) {
-      const text = await response.text();
-      throw new Error(`${response.status}: ${text}`);
-    }
-    const data: BudgetGridResponse = await response.json();
+    const data = await readBrowserDataResponse(response, "Database query failed",
+      (body) => `${response.status}: ${body}`, async (success) => budgetGridSchema.parse(await success.json()));
 
     if (fetchIdRef.current !== currentFetchId) return;
 
@@ -106,12 +112,7 @@ export const BudgetStreamDashboard = (props: Props): ReactElement => {
       sortDir: "desc",
     });
     const url = buildLiveDataUrl("/api/transactions", params, refreshToken);
-    const response = await fetchLiveData(url);
-    if (!response.ok) {
-      const text = await response.text();
-      throw new Error(`${response.status}: ${text}`);
-    }
-    const data: TransactionsResponse = await response.json();
+    const data = await readTransactionsPageResponse(await fetchLiveData(url));
 
     if (treemapFetchIdRef.current !== currentFetchId) return;
 
@@ -132,6 +133,7 @@ export const BudgetStreamDashboard = (props: Props): ReactElement => {
     fetchBudgetData(fetchId)
       .catch((err: unknown) => {
         if (fetchIdRef.current !== fetchId) return;
+        reportBrowserDataRequestError("web.dashboard.budget_refresh_failed", err);
         setError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
@@ -140,14 +142,14 @@ export const BudgetStreamDashboard = (props: Props): ReactElement => {
       });
   }, [fetchBudgetData]);
 
-  // Fetch treemap transaction data on month change
-  useEffect(() => {
+  const refreshTreemap = useCallback((): void => {
     const fetchId = ++treemapFetchIdRef.current;
     setTreemapLoading(true);
 
     fetchTreemapData(fetchId)
-      .catch(() => {
+      .catch((err: unknown) => {
         if (treemapFetchIdRef.current !== fetchId) return;
+        reportBrowserDataRequestError("web.dashboard.expense_map_load_failed", err);
         setTreemapEntries([]);
       })
       .finally(() => {
@@ -155,6 +157,8 @@ export const BudgetStreamDashboard = (props: Props): ReactElement => {
         setTreemapLoading(false);
       });
   }, [fetchTreemapData]);
+
+  useEffect(refreshTreemap, [refreshTreemap]);
 
   const handleStreamMonthClick = useCallback((month: string): void => {
     const [y, m] = month.split("-").map(Number);
@@ -183,20 +187,8 @@ export const BudgetStreamDashboard = (props: Props): ReactElement => {
 
   const handleDrillDownClose = useCallback((dirty: boolean): void => {
     setDrillDownFilter(null);
-    if (!dirty) return;
-    // Refetch treemap data if transactions were edited
-    const fetchId = ++treemapFetchIdRef.current;
-    setTreemapLoading(true);
-    fetchTreemapData(fetchId)
-      .catch(() => {
-        if (treemapFetchIdRef.current !== fetchId) return;
-        setTreemapEntries([]);
-      })
-      .finally(() => {
-        if (treemapFetchIdRef.current !== fetchId) return;
-        setTreemapLoading(false);
-      });
-  }, [fetchTreemapData]);
+    if (dirty) refreshTreemap();
+  }, [refreshTreemap]);
 
   return (
     <>
