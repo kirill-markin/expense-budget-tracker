@@ -857,6 +857,10 @@ export function reportChatFailure({ error }: Readonly<{ error: Error | null }>):
   reportError({ issue: "web.chat.failed", error });
 }
 
+export function reportChatRunInterrupted({ error }: Readonly<{ error: Error }>): void {
+  reportError({ issue: "web.chat.run_interrupted", error });
+}
+
 type ChatAgentFailureLog = Readonly<{
   context: Readonly<{ requestId: string; userId: string; workspaceId: string; sessionId: string }>;
   message: string;

@@ -2,6 +2,7 @@ import type { Exception } from "@sentry/core";
 
 // Review each complete literal before adding it. Prefix matches only select policy-owned descriptions.
 const APPROVED_MESSAGES: ReadonlySet<string> = new Set([
+  "Chat run recovery saved an interrupted reply after the heartbeat expired or was missing.",
   "Failed to load business account state: query returned no row",
   "OAuth server is not configured: OAUTH_ISSUER and OAUTH_RESOURCE are required",
   "invalid_website_analytics_coverage_command",
