@@ -30,6 +30,22 @@ const SWITCHED_USER_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const SIGN_IN_MARKER = "ab".repeat(16);
 const PRIVATE = "synthetic-private-value";
 
+const browserEvents = new EventTarget();
+const originalAddEventListener = Object.getOwnPropertyDescriptor(globalThis, "addEventListener");
+
+test.before(() => {
+  // Sentry instruments global events only once, during its first client initialization.
+  Object.defineProperty(globalThis, "addEventListener", {
+    configurable: true,
+    value: browserEvents.addEventListener.bind(browserEvents),
+  });
+});
+
+test.after(() => {
+  if (originalAddEventListener) Object.defineProperty(globalThis, "addEventListener", originalAddEventListener);
+  else delete globalThis.addEventListener;
+});
+
 function registerChunk(filename, id, lineOffset) {
   runInThisContext(
     `(globalThis._debugIds ??= {})[new Error().stack] = "${id}"\n//# sourceURL=${filename}`,
@@ -188,7 +204,9 @@ test("browser envelopes use the active document's user ID and allowlisted pathna
 
   const globalError = await capture((error) => {
     Object.assign(error, { code: "ETIMEDOUT" });
-    globalThis.onerror(error.message, CHUNK, 1, 1, error);
+    browserEvents.dispatchEvent(new ErrorEvent("error", {
+      message: error.message, filename: CHUNK, lineno: 1, colno: 1, error, cancelable: true,
+    }));
   });
   assert.deepEqual(globalError.user, { id: USER_ID });
   assert.equal(globalError.transaction, "/budget");
@@ -196,7 +214,9 @@ test("browser envelopes use the active document's user ID and allowlisted pathna
   assert.deepEqual(globalError.exception.values[0].mechanism.data, { code: "ETIMEDOUT" });
 
   browser.location = new URL(`/chat?conversation=${PRIVATE}`, ORIGIN);
-  const rejection = await capture((error) => globalThis.onunhandledrejection({ reason: error }));
+  const rejection = await capture((error) => {
+    browserEvents.dispatchEvent(Object.assign(new Event("unhandledrejection", { cancelable: true }), { reason: error }));
+  });
   assert.deepEqual(rejection.user, { id: USER_ID });
   assert.equal(rejection.transaction, "/chat");
   assert.equal(rejection.exception.values[0].mechanism.type, "auto.browser.global_handlers.onunhandledrejection");
