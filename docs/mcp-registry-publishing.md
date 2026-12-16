@@ -151,7 +151,7 @@ setup actions to reviewed commit SHAs. Before reading the private key, it
 downloads the 2025-12-11 schema and verifies SHA-256
 `3fba09590c99f61735d234822279f4223fab9e300c0a81e81c91ab62a4114de0`, installs
 the exact integrity-locked dependencies with lifecycle scripts disabled, runs
-the repository-local `ajv-cli@5.0.0`, records the validated `server.json`
+the repository-local Ajv validator, records the validated `server.json`
 SHA-256, runs the shared version checker, and confirms that the exact
 name/version returns 404. The controlled pre-publication processes have
 explicit execution deadlines: 75 seconds for the schema download, 15 seconds

@@ -100,8 +100,11 @@ jobs:
               - 'package-lock.json'
             mcp_registry:
               - 'server.json'
+              - 'scripts/checks/validate-mcp-registry-manifest.mjs'
               - '.github/workflows/mcp-registry-publish.yml'
               - '.github/workflows/pull-request.yml'
+              - 'package.json'
+              - 'package-lock.json'
             sandbox_tests:
               - 'apps/sandbox/**'
               - '.github/workflows/pull-request.yml'
@@ -143,6 +146,14 @@ jobs:
               - 'package.json'
               - 'package-lock.json'
 
+      - name: Set up npm
+        if: steps.changes.outputs.code == 'true' || steps.changes.outputs.mcp_registry == 'true'
+        run: npm install --global "$(node -p "require('./package.json').packageManager")"
+
+      - name: Install dependencies
+        if: steps.changes.outputs.code == 'true' || steps.changes.outputs.mcp_registry == 'true'
+        run: npm ci
+
       - name: Validate MCP Registry manifest
         if: steps.changes.outputs.mcp_registry == 'true'
         run: |
@@ -152,18 +163,7 @@ jobs:
             --retry 2 --retry-delay 2 --retry-all-errors \
             'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json' \
             --output "${schema_path}"
-          npx --yes ajv-cli@5 validate \
-            -s "${schema_path}" \
-            -d server.json \
-            --strict=false
-
-      - name: Set up npm
-        if: steps.changes.outputs.code == 'true'
-        run: npm install --global "$(node -p "require('./package.json').packageManager")"
-
-      - name: Install dependencies
-        if: steps.changes.outputs.code == 'true'
-        run: npm ci
+          node scripts/checks/validate-mcp-registry-manifest.mjs "${schema_path}"
 
       - name: Lint
         if: steps.changes.outputs.code == 'true'
