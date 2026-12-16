@@ -106,19 +106,16 @@ jobs:
             bash -c '
               set -euo pipefail
               npm ci --ignore-scripts --no-audit --no-fund
-              ./node_modules/.bin/ajv validate \
-                -s "$1" \
-                -d server.json \
-                --strict=false
+              node scripts/checks/validate-mcp-registry-manifest.mjs "$1"
             ' bash "${schema_path}"
           ajv_exit=$?
           set -e
           if [ "${ajv_exit}" -eq 124 ] || [ "${ajv_exit}" -eq 137 ]; then
-            echo "::error::Integrity-locked dependency installation or manifest validation with ajv-cli@5.0.0 exceeded its ${ajv_timeout_seconds}-second execution deadline; timeout exit status: ${ajv_exit}."
+            echo "::error::Integrity-locked dependency installation or manifest validation exceeded its ${ajv_timeout_seconds}-second execution deadline; timeout exit status: ${ajv_exit}."
             exit 1
           fi
           if [ "${ajv_exit}" -ne 0 ]; then
-            echo "::error::Integrity-locked dependency installation or manifest validation with ajv-cli@5.0.0 failed with exit status ${ajv_exit}."
+            echo "::error::Integrity-locked dependency installation or manifest validation failed with exit status ${ajv_exit}."
             exit 1
           fi
 
@@ -256,9 +253,9 @@ jobs:
             exit 1
           fi
 
-          publisher_version="v1.8.23"
+          publisher_version="v1.8.33"
           publisher_archive="mcp-publisher_linux_arm64.tar.gz"
-          publisher_sha256="e51a5525015dafba9ec38a5a2efc624b9a224c0a5f6263332656b6e7ed53edf8"
+          publisher_sha256="ba34bfe7f493d3cb6707818b006fba26e35660c9a5d8ba10743d87cc73e2033f"
           archive_path="${RUNNER_TEMP}/${publisher_archive}"
           publisher_path="${RUNNER_TEMP}/mcp-publisher"
           publisher_fetch_timeout_seconds=75
