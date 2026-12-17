@@ -54,7 +54,9 @@
     white-space: nowrap;
     overflow: hidden;
   }
+}
 
+@media (min-width: 768px) and (max-width: 1099px) {
   .stickyFirstColumn .table th[data-column="accountGroup"]:first-child:not([colspan]) {
     inline-size: 156px;
     min-inline-size: 156px;
@@ -65,12 +67,6 @@
 @media (max-width: 767px) {
   .stickyFirstColumn .table :is(th, td):first-child {
     padding-inline-start: 16px;
-  }
-
-  .stickyFirstColumn .table th[data-column="accountGroup"]:first-child:not([colspan]) {
-    inline-size: 140px;
-    min-inline-size: 140px;
-    max-inline-size: 140px;
   }
 }
 

@@ -108,13 +108,13 @@
   line-height: 1.45;
 }
 
-.input,
 .selectControl {
   position: relative;
   display: flex;
   min-width: 0;
 }
 
+.input,
 .select {
   min-width: 0;
   width: 100%;
