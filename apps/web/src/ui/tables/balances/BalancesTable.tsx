@@ -39,10 +39,18 @@ type Props = Readonly<{
   conversionWarnings: ReadonlyArray<ConversionWarning>;
   reportingCurrency: string;
   refreshToken: string;
+  referenceTimeMs: number;
 }>;
 
 export const BalancesTable = (props: Props): ReactElement => {
-  const { accounts: accountsProp, totals: totalsProp, conversionWarnings: conversionWarningsProp, reportingCurrency, refreshToken } = props;
+  const {
+    accounts: accountsProp,
+    totals: totalsProp,
+    conversionWarnings: conversionWarningsProp,
+    reportingCurrency,
+    refreshToken,
+    referenceTimeMs,
+  } = props;
   const { effectiveAllowlist } = useFilteredMode();
   const { numberFormat } = useFormat();
   const { t } = useTranslation();
@@ -122,9 +130,10 @@ export const BalancesTable = (props: Props): ReactElement => {
     [localAccounts],
   );
 
+  const referenceTime = useMemo<Date>(() => new Date(referenceTimeMs), [referenceTimeMs]);
   const sortedAccounts = useMemo<ReadonlyArray<AccountRow>>(
-    () => filterAndSortAccounts(localAccounts, showInactive, accountsSort.sort, new Date()),
-    [localAccounts, accountsSort.sort, showInactive],
+    () => filterAndSortAccounts(localAccounts, showInactive, accountsSort.sort, referenceTime),
+    [localAccounts, accountsSort.sort, showInactive, referenceTime],
   );
 
   const reportingCurrencyTotals = useMemo<ReportingCurrencyTotals>(
@@ -192,6 +201,7 @@ export const BalancesTable = (props: Props): ReactElement => {
 
       <BalanceAccountsTable
         accounts={sortedAccounts}
+        referenceTime={referenceTime}
         accountsSort={accountsSort.sort}
         onAccountsSort={accountsSort.onSort}
         showInactive={showInactive}
