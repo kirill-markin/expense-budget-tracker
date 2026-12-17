@@ -109,6 +109,12 @@
 }
 
 .input,
+.selectControl {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
 .select {
   min-width: 0;
   width: 100%;
@@ -249,10 +255,29 @@
     align-items: center;
   }
 
-  /* WebKit replaces min-height on a native select whose height is auto. */
+  /* Native WebKit selects keep their own radius, so draw the settings chevron instead. */
   .select {
+    appearance: none;
     block-size: var(--touch-target);
     border-radius: 0;
+    padding-inline: 12px 32px;
+  }
+
+  .selectControl::after {
+    content: "";
+    position: absolute;
+    inset-inline-end: 12px;
+    top: calc(50% - 5px);
+    width: 6px;
+    height: 6px;
+    border-inline-end: 1px solid var(--text);
+    border-bottom: 1px solid var(--text);
+    transform: rotate(45deg);
+    pointer-events: none;
+  }
+
+  .selectControl:dir(rtl)::after {
+    transform: rotate(-45deg);
   }
 }
 

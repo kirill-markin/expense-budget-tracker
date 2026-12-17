@@ -66,6 +66,12 @@
   .stickyFirstColumn .table :is(th, td):first-child {
     padding-inline-start: 16px;
   }
+
+  .stickyFirstColumn .table th[data-column="accountGroup"]:first-child:not([colspan]) {
+    inline-size: 140px;
+    min-inline-size: 140px;
+    max-inline-size: 140px;
+  }
 }
 
 .table {

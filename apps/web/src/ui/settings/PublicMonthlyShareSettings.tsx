@@ -609,44 +609,48 @@ export const PublicMonthlyShareSettings = (props: Props): ReactElement => {
         <div className={styles.categoryAddGrid}>
           <label className={styles.field} htmlFor="public-share-category">
             <span className={styles.label}>{t("table.category")}</span>
-            <select
-              id="public-share-category"
-              className={styles.select}
-              value={selectedCategory}
-              disabled={categoryControlsDisabled || availableCategoriesForAdd.length === 0}
-              onChange={(event: ChangeEvent<HTMLSelectElement>): void => {
-                setSelectedCategory(event.target.value);
-                setAddMonthlyValuesConfirmed(false);
-                setSaved(false);
-              }}
-            >
-              <option value="">-</option>
-              {availableCategoriesForAdd.map((category) => (
-                <option key={category} value={category}>{category}</option>
-              ))}
-            </select>
+            <span className={styles.selectControl}>
+              <select
+                id="public-share-category"
+                className={styles.select}
+                value={selectedCategory}
+                disabled={categoryControlsDisabled || availableCategoriesForAdd.length === 0}
+                onChange={(event: ChangeEvent<HTMLSelectElement>): void => {
+                  setSelectedCategory(event.target.value);
+                  setAddMonthlyValuesConfirmed(false);
+                  setSaved(false);
+                }}
+              >
+                <option value="">-</option>
+                {availableCategoriesForAdd.map((category) => (
+                  <option key={category} value={category}>{category}</option>
+                ))}
+              </select>
+            </span>
           </label>
 
           <label className={styles.field} htmlFor="public-share-access-level">
             <span className={styles.label}>
               {t("publicShare.accessCategoryOnly")} / {t("publicShare.accessMonthlyValues")}
             </span>
-            <select
-              id="public-share-access-level"
-              className={styles.select}
-              value={selectedAccessLevel}
-              disabled={categoryControlsDisabled}
-              onChange={(event: ChangeEvent<HTMLSelectElement>): void => {
-                setSelectedAccessLevel(event.target.value as MonthlyCategoryShareAccessLevel | "");
-                setAddMonthlyValuesConfirmed(false);
-                setSaved(false);
-              }}
-            >
-              <option value="">-</option>
-              {ACCESS_LEVELS.map((accessLevel) => (
-                <option key={accessLevel} value={accessLevel}>{t(getAccessLevelLabelKey(accessLevel))}</option>
-              ))}
-            </select>
+            <span className={styles.selectControl}>
+              <select
+                id="public-share-access-level"
+                className={styles.select}
+                value={selectedAccessLevel}
+                disabled={categoryControlsDisabled}
+                onChange={(event: ChangeEvent<HTMLSelectElement>): void => {
+                  setSelectedAccessLevel(event.target.value as MonthlyCategoryShareAccessLevel | "");
+                  setAddMonthlyValuesConfirmed(false);
+                  setSaved(false);
+                }}
+              >
+                <option value="">-</option>
+                {ACCESS_LEVELS.map((accessLevel) => (
+                  <option key={accessLevel} value={accessLevel}>{t(getAccessLevelLabelKey(accessLevel))}</option>
+                ))}
+              </select>
+            </span>
           </label>
 
           <div className={styles.addAction}>
@@ -699,18 +703,20 @@ export const PublicMonthlyShareSettings = (props: Props): ReactElement => {
                   <div className={styles.categoryItemMain}>
                     <strong className={styles.categoryName}>{item.category}</strong>
 
-                    <select
-                      className={styles.select}
-                      value={draftAccessLevel}
-                      disabled={categoryControlsDisabled}
-                      onChange={(event: ChangeEvent<HTMLSelectElement>): void => {
-                        handleDraftAccessChange(item.category, event.target.value as MonthlyCategoryShareAccessLevel);
-                      }}
-                    >
-                      {ACCESS_LEVELS.map((accessLevel) => (
-                        <option key={accessLevel} value={accessLevel}>{t(getAccessLevelLabelKey(accessLevel))}</option>
-                      ))}
-                    </select>
+                    <span className={styles.selectControl}>
+                      <select
+                        className={styles.select}
+                        value={draftAccessLevel}
+                        disabled={categoryControlsDisabled}
+                        onChange={(event: ChangeEvent<HTMLSelectElement>): void => {
+                          handleDraftAccessChange(item.category, event.target.value as MonthlyCategoryShareAccessLevel);
+                        }}
+                      >
+                        {ACCESS_LEVELS.map((accessLevel) => (
+                          <option key={accessLevel} value={accessLevel}>{t(getAccessLevelLabelKey(accessLevel))}</option>
+                        ))}
+                      </select>
+                    </span>
 
                     <button
                       className={settingsStyles.save}

@@ -38,6 +38,10 @@
   outline-offset: 1px;
 }
 
+.infoAnchor {
+  position: relative;
+}
+
 .infoPopup {
   position: absolute;
   top: 100%;
@@ -59,6 +63,22 @@
 @media (max-width: 767px) {
   .infoPopup {
     inline-size: min(280px, 100vw - 32px);
+  }
+
+  /* Header popups anchor to the table frame, outside the horizontal scroller,
+     so they open on screen wherever the table is scrolled. */
+  .infoAnchor {
+    position: static;
+  }
+
+  .infoAnchor > .infoPopup {
+    top: auto;
+  }
+
+  /* Both containing blocks start at the screen edge; align popups with the 16px page gutter. */
+  .infoAnchor > .infoPopup,
+  .sectionTitle > .infoPopup {
+    inset-inline-start: 16px;
   }
 
   /* Tighter numeric columns keep each summary's Balance column on a phone screen. */

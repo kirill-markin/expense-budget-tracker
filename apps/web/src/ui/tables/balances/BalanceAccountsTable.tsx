@@ -342,7 +342,7 @@ export const BalanceAccountsTable = (props: Props): ReactElement => {
     {
       key: "lastTransactionTs",
       header: (
-        <span style={{ position: "relative" }}>
+        <span className={balancesStyles.infoAnchor}>
           {t("balances.lastTransaction")}
           <button
             type="button"
@@ -389,7 +389,7 @@ export const BalanceAccountsTable = (props: Props): ReactElement => {
     {
       key: "status",
       header: (
-        <span style={{ position: "relative" }}>
+        <span className={balancesStyles.infoAnchor}>
           {t("balances.status")}
           <button
             type="button"
