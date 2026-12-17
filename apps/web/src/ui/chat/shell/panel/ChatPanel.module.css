@@ -695,7 +695,13 @@
     max-block-size: min(240px, 30dvh);
   }
 
-  /* Long button labels move the model badge to its own row instead of truncating it. */
+  /* The model badge is informational; phones give its room to the composer buttons.
+     The extra class outranks the later coarse-pointer `display: block`. */
+  .controls > .modelLabel {
+    display: none;
+  }
+
+  /* Long button labels wrap onto a second row instead of overflowing. */
   .controls {
     flex-wrap: wrap;
   }
