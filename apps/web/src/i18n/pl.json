@@ -222,6 +222,7 @@
   "balances.freshness": "Aktualność",
   "balances.freshnessOverdue": "wymaga aktualizacji",
   "balances.overdueInfo": "Czerwony kolor oznacza, że przerwa na wcześniej regularnie używanym koncie jest o ponad 50% dłuższa od najdłuższej z ostatnich przerw. Być może trzeba dodać brakujące transakcje.",
+  "balances.moreInfo": "Więcej informacji",
   "balances.showInactive_one": "Pokaż {{count}} nieaktywne konto",
   "balances.showInactive_few": "Pokaż {{count}} nieaktywne konta",
   "balances.showInactive_many": "Pokaż {{count}} nieaktywnych kont",

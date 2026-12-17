@@ -248,6 +248,12 @@
     min-block-size: var(--touch-target);
     align-items: center;
   }
+
+  /* WebKit replaces min-height on a native select whose height is auto. */
+  .select {
+    block-size: var(--touch-target);
+    border-radius: 0;
+  }
 }
 
 @media (pointer: coarse) and (min-width: 768px) and (max-width: 1099px) {

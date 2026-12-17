@@ -219,6 +219,7 @@
   "balances.freshness": "更新状态",
   "balances.freshnessOverdue": "待更新",
   "balances.overdueInfo": "红色 = 该账户过去的交易较为规律，但距离最近一笔交易的时间已达到近期最长间隔的 1.5 倍，可能有新交易尚未录入。",
+  "balances.moreInfo": "更多信息",
   "balances.showInactive_other": "显示 {{count}} 个非活跃账户",
   "balances.hideInactive_other": "隐藏 {{count}} 个非活跃账户",
   "balances.noCurrencyTotals": "暂无按币种汇总数据。",

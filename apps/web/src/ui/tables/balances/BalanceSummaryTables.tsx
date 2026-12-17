@@ -279,7 +279,7 @@ export const BalanceSummaryTables = (props: BalanceSummaryTablesProps): ReactEle
   return (
     <>
       <h2 className={balancesStyles.sectionTitle}>{t("balances.byCurrency")}</h2>
-      <HorizontalTableScroll stickyFirstColumn>
+      <HorizontalTableScroll stickyFirstColumn className={balancesStyles.summaryScroll}>
         <DataTable<CurrencyTotal>
           columns={totalsColumns}
           rows={sortedTotals}
@@ -295,7 +295,7 @@ export const BalanceSummaryTables = (props: BalanceSummaryTablesProps): ReactEle
       </HorizontalTableScroll>
 
       <h2 className={balancesStyles.sectionTitle}>{t("balances.byLiquidity")}</h2>
-      <HorizontalTableScroll stickyFirstColumn>
+      <HorizontalTableScroll stickyFirstColumn className={balancesStyles.summaryScroll}>
         <DataTable<LiquidityTotal>
           columns={liquidityColumns}
           rows={sortedLiquidityTotals}
@@ -311,7 +311,7 @@ export const BalanceSummaryTables = (props: BalanceSummaryTablesProps): ReactEle
       </HorizontalTableScroll>
 
       <h2 className={balancesStyles.sectionTitle}>{t("balances.byAccountGroup")}</h2>
-      <HorizontalTableScroll stickyFirstColumn>
+      <HorizontalTableScroll stickyFirstColumn className={balancesStyles.summaryScroll}>
         <DataTable<AccountGroupTotal>
           columns={accountGroupColumns}
           rows={sortedAccountGroupTotals}

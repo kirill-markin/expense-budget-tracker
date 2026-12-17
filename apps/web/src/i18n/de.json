@@ -220,6 +220,7 @@
   "balances.freshness": "Aktualität",
   "balances.freshnessOverdue": "überfällig",
   "balances.overdueInfo": "Rot bedeutet, dass das Konto zuvor regelmäßig genutzt wurde und die aktuelle Pause länger ist als das 1,5-Fache der längsten Pause in jüngerer Zeit. Möglicherweise fehlen neuere Transaktionen.",
+  "balances.moreInfo": "Weitere Informationen",
   "balances.showInactive_one": "{{count}} inaktives Konto anzeigen",
   "balances.showInactive_other": "{{count}} inaktive Konten anzeigen",
   "balances.hideInactive_one": "{{count}} inaktives Konto ausblenden",

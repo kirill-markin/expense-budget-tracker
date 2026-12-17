@@ -219,6 +219,7 @@
   "balances.freshness": "記録の更新状況",
   "balances.freshnessOverdue": "更新遅れ",
   "balances.overdueInfo": "赤は、定期的に取引があった口座で、最後の取引からの経過日数が最近の最長取引間隔の1.5倍を超えたことを示します。未記録の取引がないか確認してください。",
+  "balances.moreInfo": "詳細情報",
   "balances.showInactive_other": "利用のない口座を{{count}}件表示",
   "balances.hideInactive_other": "利用のない口座を{{count}}件非表示",
   "balances.noCurrencyTotals": "通貨別の合計がありません。",

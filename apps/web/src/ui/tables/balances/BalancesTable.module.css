@@ -19,6 +19,10 @@
 .infoIcon {
   display: inline-block;
   margin-inline-start: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
   font-size: 11px;
   color: var(--muted);
   cursor: var(--cursor-pointer);
@@ -29,11 +33,17 @@
   color: var(--text);
 }
 
+.infoIcon:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
 .infoPopup {
   position: absolute;
   top: 100%;
   inset-inline-start: 0;
-  z-index: 10;
+  /* Above the sticky first column (10) and the table scroll fade (12). */
+  z-index: 13;
   margin-top: 4px;
   padding: 8px 12px;
   max-width: 280px;
@@ -44,4 +54,30 @@
   background: var(--tooltip-bg);
   border: 1px solid var(--tooltip-border);
   border-radius: 4px;
+}
+
+@media (max-width: 767px) {
+  .infoPopup {
+    inline-size: min(280px, 100vw - 32px);
+  }
+
+  /* Tighter numeric columns keep each summary's Balance column on a phone screen. */
+  .summaryScroll :is(th, td):not(:first-child) {
+    min-inline-size: 0;
+    padding-inline: 6px;
+  }
+}
+
+@media (pointer: coarse) {
+  .infoIcon {
+    position: relative;
+    min-block-size: 0;
+  }
+
+  /* Extend the hit area to a touch target without enlarging the glyph. */
+  .infoIcon::after {
+    content: "";
+    position: absolute;
+    inset: calc((100% - var(--touch-target)) / 2);
+  }
 }

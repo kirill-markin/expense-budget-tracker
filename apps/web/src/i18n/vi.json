@@ -219,6 +219,7 @@
   "balances.freshness": "Mức độ cập nhật",
   "balances.freshnessOverdue": "quá hạn",
   "balances.overdueInfo": "Màu đỏ cho biết tài khoản từng có giao dịch đều đặn, nhưng thời gian không có giao dịch hiện đã vượt quá 1,5 lần khoảng nghỉ dài nhất gần đây. Có thể cần bổ sung giao dịch mới.",
+  "balances.moreInfo": "Thêm thông tin",
   "balances.showInactive_other": "Hiện {{count}} tài khoản không hoạt động",
   "balances.hideInactive_other": "Ẩn {{count}} tài khoản không hoạt động",
   "balances.noCurrencyTotals": "Không có tổng số dư theo từng đồng tiền.",

@@ -222,6 +222,7 @@
   "balances.freshness": "Актуальность",
   "balances.freshnessOverdue": "просрочено",
   "balances.overdueInfo": "Красным отмечены счета, по которым раньше были регулярные операции, но текущий период без активности в 1,5 раза длиннее самого большого недавнего промежутка. Возможно, нужно добавить новые операции.",
+  "balances.moreInfo": "Подробнее",
   "balances.showInactive_one": "Показать неактивные счета ({{count}})",
   "balances.showInactive_few": "Показать неактивные счета ({{count}})",
   "balances.showInactive_many": "Показать неактивные счета ({{count}})",

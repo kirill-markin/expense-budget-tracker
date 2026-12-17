@@ -219,6 +219,7 @@
   "balances.freshness": "Keterkinian data",
   "balances.freshnessOverdue": "perlu diperbarui",
   "balances.overdueInfo": "Warna merah menandakan bahwa jeda sejak transaksi terakhir di rekening yang biasanya aktif melebihi 1,5 kali jeda terpanjang belakangan ini. Mungkin ada transaksi baru yang perlu dicatat.",
+  "balances.moreInfo": "Informasi lebih lanjut",
   "balances.showInactive_other": "Tampilkan {{count}} rekening tidak aktif",
   "balances.hideInactive_other": "Sembunyikan {{count}} rekening tidak aktif",
   "balances.noCurrencyTotals": "Tidak ada total per mata uang.",

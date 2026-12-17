@@ -220,6 +220,7 @@
   "balances.freshness": "Freshness",
   "balances.freshnessOverdue": "overdue",
   "balances.overdueInfo": "Red = account had regular activity, but current silence is 1.5x longer than its longest recent gap. May need new transactions added.",
+  "balances.moreInfo": "More information",
   "balances.showInactive_one": "Show {{count}} inactive account",
   "balances.showInactive_other": "Show {{count}} inactive accounts",
   "balances.hideInactive_one": "Hide {{count}} inactive account",
