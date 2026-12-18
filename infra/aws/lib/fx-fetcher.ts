@@ -17,5 +17,15 @@ export function fxFetcher(scope: Construct, props: FxFetcherProps): FxFetcherRes
   });
   schedule.addTarget(new events_targets.LambdaFunction(props.fxFetcherFn));
 
+  const recoverySchedule = new events.Rule(scope, "FxEcbRecoverySchedule", {
+    schedule: events.Schedule.cron({ hour: "16", minute: "20" }),
+  });
+  recoverySchedule.addTarget(new events_targets.LambdaFunction(props.fxFetcherFn, {
+    event: events.RuleTargetInput.fromObject({
+      kind: "ecb-recovery",
+      scheduledAt: events.EventField.time,
+    }),
+  }));
+
   return { fxFetcher: props.fxFetcherFn };
 }
