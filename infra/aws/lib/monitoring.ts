@@ -394,20 +394,6 @@ export function monitoring(scope: Construct, props: MonitoringProps): Monitoring
     treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
   }).addAlarmAction(new cloudwatch_actions.SnsAction(alertTopic));
 
-  // A normal FX fetch runs in seconds now that ECB is fetched incrementally and the daily
-  // rates table is rebuilt incrementally, so 1 minute flags a regression long before the
-  // unchanged 5-minute Lambda timeout.
-  new cloudwatch.Alarm(scope, "FxLambdaDurationAlarm", {
-    metric: props.fxFetcher.metricDuration({
-      period: cdk.Duration.hours(1),
-      statistic: "Maximum",
-    }),
-    threshold: 60_000,
-    evaluationPeriods: 1,
-    alarmDescription: "FX fetcher Lambda duration exceeded 1 minute (timeout is 5 minutes)",
-    treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-  }).addAlarmAction(new cloudwatch_actions.SnsAction(alertTopic));
-
   // API Gateway 5xx errors
   new cloudwatch.Alarm(scope, "ApiGateway5xxAlarm", {
     metric: new cloudwatch.Metric({

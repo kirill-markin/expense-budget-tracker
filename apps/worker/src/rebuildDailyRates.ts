@@ -16,7 +16,7 @@
  * dashboards do not have to repeat cross-currency logic in their own SQL.
  */
 
-import { query, withClient } from "./db";
+import { withFxRatesTransaction } from "./db";
 import type { RebuildDailyRatesResult } from "./types";
 
 /**
@@ -131,7 +131,8 @@ const REBUILD_DAILY_RATES_SQL = `
       quote_currency,
       calendar_date,
       rate,
-      source_rate_date
+      source_rate_date,
+      inserted_at
     )
     SELECT
       base.currency AS base_currency,
@@ -144,7 +145,8 @@ const REBUILD_DAILY_RATES_SQL = `
       CASE
         WHEN base.currency = quote.currency THEN base.calendar_date
         ELSE GREATEST(base.source_rate_date, quote.source_rate_date)
-      END AS source_rate_date
+      END AS source_rate_date,
+      statement_timestamp()
     FROM pivot_daily base
     INNER JOIN pivot_daily quote
       ON quote.calendar_date = base.calendar_date
@@ -160,71 +162,64 @@ const REBUILD_DAILY_RATES_SQL = `
  * Recompute the daily all-pairs FX table for the calendar dates affected by
  * raw rates ingested since the previous rebuild.
  *
- * Calendar dates before the window start cannot have changed, because no raw
- * row with an earlier rate_date was ingested since then. A raw row committed
- * while this transaction runs is not recomputed here: its inserted_at is newer
- * than the daily rows written now, so the next run picks it up.
- *
  * With no newly ingested raw rates the rebuild still extends coverage from the
  * day after the latest covered day up to tomorrow.
  */
 export const rebuildDailyRates = async (): Promise<RebuildDailyRatesResult> => {
-  const rawCountResult = await query("SELECT COUNT(*)::int AS row_count FROM fx_rates_raw", []);
-  const rawCount = Number((rawCountResult.rows[0] as { row_count: string | number }).row_count);
-  if (rawCount === 0) {
-    throw new Error("Cannot rebuild fx_rates_daily: fx_rates_raw is empty");
-  }
-
-  return withClient(async (client) => {
-    await client.query("BEGIN");
-    try {
-      const windowResult = await client.query(WINDOW_START_SQL);
-      const ingestedWindowStart = (windowResult.rows[0] as { window_start: string | null }).window_start;
-      let windowStart: string;
-
-      if (ingestedWindowStart === null) {
-        const coverageResult = await client.query(DAILY_COVERAGE_SQL);
-        const coverage = coverageResult.rows[0] as
-          | { latest_calendar_date: string | null; carry_forward_start: string | null }
-          | undefined;
-        if (coverage === undefined) {
-          throw new Error("Failed to rebuild fx_rates_daily: coverage query returned no row");
-        }
-        if (coverage.latest_calendar_date === null) {
-          throw new Error(
-            "Cannot rebuild fx_rates_daily: no raw rates ingested since the last rebuild, yet fx_rates_daily is empty",
-          );
-        }
-        if (coverage.carry_forward_start === null) {
-          await client.query("COMMIT");
-          console.log(
-            "No raw FX rates ingested since the last rebuild; fx_rates_daily left unchanged:",
-            JSON.stringify({ latest_calendar_date: coverage.latest_calendar_date }),
-          );
-          return { inserted: 0, latest_calendar_date: coverage.latest_calendar_date };
-        }
-        windowStart = coverage.carry_forward_start;
-      } else {
-        windowStart = ingestedWindowStart;
-      }
-
-      await client.query("DELETE FROM fx_rates_daily WHERE calendar_date >= $1::date", [windowStart]);
-      const rebuildResult = await client.query(REBUILD_DAILY_RATES_SQL, [windowStart]);
-      const row = rebuildResult.rows[0] as {
-        inserted_count: string | number;
-        latest_calendar_date: string | null;
-      } | undefined;
-      if (row === undefined || row.latest_calendar_date === null) {
-        throw new Error("Failed to rebuild fx_rates_daily: rebuild query returned no coverage");
-      }
-      await client.query("COMMIT");
-      return {
-        inserted: Number(row.inserted_count),
-        latest_calendar_date: row.latest_calendar_date,
-      };
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
+  const result = await withFxRatesTransaction(async (client) => {
+    const rawResult = await client.query<{ has_raw_rates: boolean }>(
+      "SELECT EXISTS (SELECT FROM fx_rates_raw) AS has_raw_rates",
+    );
+    if (!rawResult.rows[0].has_raw_rates) {
+      throw new Error("Cannot rebuild fx_rates_daily: fx_rates_raw is empty");
     }
+
+    const windowResult = await client.query<{ window_start: string | null }>(WINDOW_START_SQL);
+    const ingestedWindowStart = windowResult.rows[0].window_start;
+    let windowStart: string;
+
+    if (ingestedWindowStart === null) {
+      const coverageResult = await client.query<{
+        latest_calendar_date: string | null;
+        carry_forward_start: string | null;
+      }>(DAILY_COVERAGE_SQL);
+      const coverage = coverageResult.rows[0];
+      if (coverage === undefined) {
+        throw new Error("Failed to rebuild fx_rates_daily: coverage query returned no row");
+      }
+      if (coverage.latest_calendar_date === null) {
+        throw new Error(
+          "Cannot rebuild fx_rates_daily: no raw rates ingested since the last rebuild, yet fx_rates_daily is empty",
+        );
+      }
+      if (coverage.carry_forward_start === null) {
+        return { inserted: 0, latest_calendar_date: coverage.latest_calendar_date };
+      }
+      windowStart = coverage.carry_forward_start;
+    } else {
+      windowStart = ingestedWindowStart;
+    }
+
+    await client.query("DELETE FROM fx_rates_daily WHERE calendar_date >= $1::date", [windowStart]);
+    const rebuildResult = await client.query<{
+      inserted_count: number;
+      latest_calendar_date: string | null;
+    }>(REBUILD_DAILY_RATES_SQL, [windowStart]);
+    const row = rebuildResult.rows[0];
+    if (row === undefined || row.latest_calendar_date === null) {
+      throw new Error("Failed to rebuild fx_rates_daily: rebuild query returned no coverage");
+    }
+    return {
+      inserted: row.inserted_count,
+      latest_calendar_date: row.latest_calendar_date,
+    };
   });
+
+  if (result.inserted === 0) {
+    console.log(
+      "No raw FX rates ingested since the last rebuild; fx_rates_daily left unchanged:",
+      JSON.stringify({ latest_calendar_date: result.latest_calendar_date }),
+    );
+  }
+  return result;
 };
