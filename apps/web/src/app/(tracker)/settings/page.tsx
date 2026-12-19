@@ -11,6 +11,7 @@ import {
 import { isDemoMode } from "@/lib/demoMode";
 import { DEFAULT_USER_SETTINGS, type SupportedLocale } from "@/lib/locale";
 import { getDemoLocalePreference, getLocaleCookie } from "@/lib/localeCookie";
+import { listTimezoneOptions } from "@/lib/timezone";
 import { t } from "@/i18n/serverT";
 import { getFilteredModeCategories, getFilteredModeSettings } from "@/server/filteredModeSettings";
 import { getAvailableCurrencies } from "@/server/getAvailableCurrencies";
@@ -72,7 +73,7 @@ async function SettingsData() {
   const demo = await isDemoMode();
 
   if (demo) {
-    return <WorkspaceSettings reportingCurrency="USD" availableCurrencies={["EUR", "GBP", "USD"]} firstDayOfWeek={1} timezone="UTC" />;
+    return <WorkspaceSettings reportingCurrency="USD" availableCurrencies={["EUR", "GBP", "USD"]} firstDayOfWeek={1} timezone="UTC" timezoneOptions={listTimezoneOptions("UTC")} />;
   }
 
   const headersList = await headers();
@@ -105,7 +106,7 @@ async function SettingsData() {
     // use defaults
   }
 
-  return <WorkspaceSettings reportingCurrency={reportingCurrency} availableCurrencies={currencies} firstDayOfWeek={firstDayOfWeek} timezone={timezone} />;
+  return <WorkspaceSettings reportingCurrency={reportingCurrency} availableCurrencies={currencies} firstDayOfWeek={firstDayOfWeek} timezone={timezone} timezoneOptions={listTimezoneOptions(timezone)} />;
 }
 
 async function FilteredCategoriesData() {
