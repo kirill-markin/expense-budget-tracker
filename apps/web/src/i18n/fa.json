@@ -220,6 +220,7 @@
   "balances.freshness": "به‌روزبودن",
   "balances.freshnessOverdue": "به‌روز نیست",
   "balances.overdueInfo": "قرمز = این حساب قبلا فعالیت منظمی داشته، اما دوره بی‌تراکنشی فعلی آن ۱.۵ برابر طولانی‌تر از طولانی‌ترین فاصله اخیرش است. شاید لازم باشد تراکنش‌های جدیدی ثبت شوند.",
+  "balances.moreInfo": "اطلاعات بیشتر",
   "balances.showInactive_one": "نمایش {{count}} حساب غیرفعال",
   "balances.showInactive_other": "نمایش {{count}} حساب غیرفعال",
   "balances.hideInactive_one": "پنهان کردن {{count}} حساب غیرفعال",

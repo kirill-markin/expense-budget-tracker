@@ -839,9 +839,8 @@ tbody tr:last-child .currentMonthActual {
   .addCategoryButton {
     display: block;
     max-inline-size: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
     line-height: 1.3;
   }
 
@@ -903,6 +902,7 @@ tbody tr:last-child .currentMonthActual {
 
   .todayButton,
   .addCategoryButton,
+  .addCategoryInput,
   .adjustmentInput,
   .adjustmentMonthInput,
   .adjustmentSelect,

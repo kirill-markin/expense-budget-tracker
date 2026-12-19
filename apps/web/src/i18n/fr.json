@@ -221,6 +221,7 @@
   "balances.freshness": "Activité récente",
   "balances.freshnessOverdue": "en retard",
   "balances.overdueInfo": "En rouge : le compte avait une activité régulière, mais le temps écoulé depuis sa dernière transaction dépasse 1,5 fois le plus long intervalle récent entre deux transactions. Il peut manquer des transactions.",
+  "balances.moreInfo": "Plus d’informations",
   "balances.showInactive_one": "Afficher {{count}} compte inactif",
   "balances.showInactive_many": "Afficher {{count}} comptes inactifs",
   "balances.showInactive_other": "Afficher {{count}} comptes inactifs",

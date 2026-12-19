@@ -221,6 +221,7 @@
   "balances.freshness": "Atualização",
   "balances.freshnessOverdue": "em atraso",
   "balances.overdueInfo": "O vermelho indica que a conta tinha movimentação regular, mas está sem transações há mais de 1,5 vez o maior intervalo recente. Talvez seja preciso registrar novas transações.",
+  "balances.moreInfo": "Mais informações",
   "balances.showInactive_one": "Mostrar {{count}} conta inativa",
   "balances.showInactive_many": "Mostrar {{count}} contas inativas",
   "balances.showInactive_other": "Mostrar {{count}} contas inativas",

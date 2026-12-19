@@ -350,14 +350,17 @@ export const BalanceAccountsTable = (props: Props): ReactElement => {
     {
       key: "lastTransactionTs",
       header: (
-        <span style={{ position: "relative" }}>
+        <span className={balancesStyles.infoAnchor}>
           {t("balances.lastTransaction")}
-          <span
+          <button
+            type="button"
             className={balancesStyles.infoIcon}
+            aria-label={t("balances.moreInfo")}
+            aria-expanded={lastTxInfoOpen}
             onClick={(e) => { e.stopPropagation(); setLastTxInfoOpen((open) => !open); }}
           >
             &#9432;
-          </span>
+          </button>
           {lastTxInfoOpen && (
             <div className={balancesStyles.infoPopup}>
               {t("balances.lastTransactionInfo")}
@@ -394,14 +397,17 @@ export const BalanceAccountsTable = (props: Props): ReactElement => {
     {
       key: "status",
       header: (
-        <span style={{ position: "relative" }}>
+        <span className={balancesStyles.infoAnchor}>
           {t("balances.status")}
-          <span
+          <button
+            type="button"
             className={balancesStyles.infoIcon}
+            aria-label={t("balances.moreInfo")}
+            aria-expanded={statusInfoOpen}
             onClick={(e) => { e.stopPropagation(); setStatusInfoOpen((open) => !open); }}
           >
             &#9432;
-          </span>
+          </button>
           {statusInfoOpen && (
             <div className={balancesStyles.infoPopup}>
               {t("balances.statusInfo")}
@@ -442,12 +448,15 @@ export const BalanceAccountsTable = (props: Props): ReactElement => {
     <>
       <h2 className={balancesStyles.sectionTitle} style={{ position: "relative", display: "inline-block" }}>
         {t("balances.accounts")}
-        <span
+        <button
+          type="button"
           className={balancesStyles.infoIcon}
+          aria-label={t("balances.moreInfo")}
+          aria-expanded={overdueInfoOpen}
           onClick={() => setOverdueInfoOpen((open) => !open)}
         >
           &#9432;
-        </span>
+        </button>
         {overdueInfoOpen && (
           <div className={balancesStyles.infoPopup}>
             {t("balances.overdueInfo")}

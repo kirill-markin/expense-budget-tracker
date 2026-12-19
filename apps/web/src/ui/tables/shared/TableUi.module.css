@@ -54,7 +54,9 @@
     white-space: nowrap;
     overflow: hidden;
   }
+}
 
+@media (min-width: 768px) and (max-width: 1099px) {
   .stickyFirstColumn .table th[data-column="accountGroup"]:first-child:not([colspan]) {
     inline-size: 156px;
     min-inline-size: 156px;

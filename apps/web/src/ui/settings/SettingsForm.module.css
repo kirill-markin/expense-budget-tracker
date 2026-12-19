@@ -461,6 +461,10 @@ button.inlineLink:disabled {
     min-block-size: var(--touch-target);
   }
 
+  .select {
+    border-radius: 0;
+  }
+
   .inlineLink {
     display: inline-flex;
     align-items: center;

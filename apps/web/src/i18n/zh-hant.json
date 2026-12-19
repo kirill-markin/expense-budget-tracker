@@ -219,6 +219,7 @@
   "balances.freshness": "更新狀況",
   "balances.freshnessOverdue": "待更新",
   "balances.overdueInfo": "紅色表示帳戶過去定期有交易，但目前無交易的時間已超過近期最長交易間隔的 1.5 倍。可能需要補記新交易。",
+  "balances.moreInfo": "更多資訊",
   "balances.showInactive_other": "顯示 {{count}} 個不活躍的帳戶",
   "balances.hideInactive_other": "隱藏 {{count}} 個不活躍的帳戶",
   "balances.noCurrencyTotals": "沒有按幣別彙總的資料。",

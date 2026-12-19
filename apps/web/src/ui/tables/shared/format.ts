@@ -139,6 +139,7 @@ export const formatDateTime = (isoString: string, dateFormat: DateFormat): strin
 export const sortIndicator = (active: boolean, dir: "asc" | "desc", position?: number): string => {
   if (!active) return "";
   const arrow = dir === "asc" ? "\u2191" : "\u2193";
-  if (position !== undefined && position > 1) return ` ${position}${arrow}`;
-  return ` ${arrow}`;
+  // A no-break space keeps the arrow on the header's last line when it wraps.
+  if (position !== undefined && position > 1) return `\u00a0${position}${arrow}`;
+  return `\u00a0${arrow}`;
 };
