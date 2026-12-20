@@ -105,8 +105,8 @@ test("production image functions have isolated roles, preserved budgets and dire
   const template = Template.fromStack(stack);
   template.resourceCountIs("AWS::Lambda::Function", 8);
   template.resourceCountIs("AWS::Lambda::Url", 0);
-  template.resourceCountIs("AWS::Lambda::Permission", 31);
-  template.resourceCountIs("AWS::Events::Rule", 1);
+  template.resourceCountIs("AWS::Lambda::Permission", 32);
+  template.resourceCountIs("AWS::Events::Rule", 2);
   template.resourceCountIs("AWS::ApiGateway::RestApi", 1);
   template.resourceCountIs("AWS::ApiGatewayV2::Api", 1);
   template.resourceCountIs("AWS::ApiGatewayV2::Stage", 1);
@@ -143,9 +143,33 @@ test("production image functions have isolated roles, preserved budgets and dire
   });
   template.hasResource("AWS::Cognito::UserPool", { DeletionPolicy: "Retain" });
   template.hasResource("AWS::KMS::Key", { DeletionPolicy: "Retain" });
+  const fxArn = stack.resolve(functions.fx.functionArn);
   template.hasResourceProperties("AWS::Events::Rule", {
     ScheduleExpression: "cron(0 16 * * ? *)",
-    Targets: [Match.objectLike({ Arn: stack.resolve(functions.fx.functionArn) })],
+    Targets: [Match.objectLike({ Arn: fxArn, Input: Match.absent(), InputTransformer: Match.absent() })],
+  });
+  const recoveryRule = template.getResourceId("AWS::Events::Rule", {
+    Properties: {
+      ScheduleExpression: "cron(20 16 * * ? *)",
+      State: "ENABLED",
+      Targets: [Match.objectLike({
+        Arn: fxArn,
+        InputTransformer: {
+          InputPathsMap: { time: "$.time" },
+          InputTemplate: '{"kind":"ecb-recovery","scheduledAt":<time>}',
+        },
+      })],
+    },
+  });
+  template.hasResourceProperties("AWS::Lambda::Permission", {
+    Action: "lambda:InvokeFunction",
+    FunctionName: fxArn,
+    Principal: "events.amazonaws.com",
+    SourceArn: { "Fn::GetAtt": [recoveryRule, "Arn"] },
+  });
+  template.hasResourceProperties("AWS::Lambda::EventInvokeConfig", {
+    FunctionName: stack.resolve(functions.fx.functionName),
+    MaximumRetryAttempts: 2,
   });
   template.hasResourceProperties("AWS::ApiGatewayV2::Integration", {
     IntegrationUri: stack.resolve(functions.mcp.functionArn),

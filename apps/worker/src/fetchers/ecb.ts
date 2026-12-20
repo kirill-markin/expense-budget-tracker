@@ -262,7 +262,7 @@ async function fetchEcbRates(
  * other currencies to USD. For EUR itself, we only need the USD rate.
  * Non-EUR/USD currencies are fetched directly.
  */
-function determineEcbCurrencies(requested: string[]): string[] {
+function determineEcbCurrencies(requested: readonly string[]): string[] {
   const ecbCurrencies = new Set<string>(["USD"]);
   for (const ccy of requested) {
     if (ccy === "USD") {
@@ -294,30 +294,17 @@ function filterNewRows(
   return newRows;
 }
 
-export function findStaleEcbCurrencies(
-  dateRanges: Readonly<Record<string, DateRange>>,
-  fetchedRows: readonly FxRawRateRow[],
-): readonly string[] {
-  const latestDates = new Map<string, string | undefined>(
-    ECB_CURRENCIES.map((currency) => [currency, dateRanges[currency]?.max_date]),
-  );
-  for (const row of fetchedRows) {
-    if (latestDates.has(row.base_currency) && row.rate_date > (latestDates.get(row.base_currency) ?? "")) {
-      latestDates.set(row.base_currency, row.rate_date);
-    }
-  }
-  const latestPublishedDate = [...latestDates.values()].filter((date) => date !== undefined).sort().at(-1);
-  return latestPublishedDate === undefined
-    ? []
-    : ECB_CURRENCIES.filter((currency) => latestDates.get(currency) !== latestPublishedDate);
+async function fetchEcbUsdRows(currencies: string[], start: string, end: string): Promise<FxRawRateRow[]> {
+  const csvText = await fetchEcbRates(currencies, start, end);
+  return convertEurRatesToUsd(parseEcbCsv(csvText));
 }
 
-type EcbRun = Readonly<{
-  result: FetcherResult;
-  staleCurrencies: readonly string[];
-}>;
+export async function recoverEcbRates(expectedDate: string, currencies: readonly string[]): Promise<number> {
+  const rows = await fetchEcbUsdRows(determineEcbCurrencies(currencies), expectedDate, expectedDate);
+  return insertRows(rows.filter((row) => row.rate_date === expectedDate && currencies.includes(row.base_currency)));
+}
 
-export async function runWithCoverage(): Promise<EcbRun> {
+export async function run(): Promise<FetcherResult> {
   const ecbCurrencies = determineEcbCurrencies(ECB_CURRENCIES);
   const dateRanges = await getRateDateRanges(ECB_CURRENCIES);
 
@@ -339,29 +326,20 @@ export async function runWithCoverage(): Promise<EcbRun> {
 
   if (start > end) {
     console.log("All ECB rates are up to date");
-    return {
-      result: { inserted: 0, latest_date: end, missing_currencies: [] },
-      staleCurrencies: findStaleEcbCurrencies(dateRanges, []),
-    };
+    return { inserted: 0, latest_date: end, missing_currencies: [] };
   }
 
-  const csvText = await fetchEcbRates(ecbCurrencies, start, end);
-  const ecbRates = parseEcbCsv(csvText);
+  const allRows = await fetchEcbUsdRows(ecbCurrencies, start, end);
 
-  if (ecbRates.length === 0) {
+  if (allRows.length === 0) {
     // ECB published nothing in this period: a weekend, a TARGET holiday, or a run
     // before the ~16:00 CET publication.
     console.log(`No ECB observations for period ${start} to ${end}`);
     const storedMaxDates = Object.values(dateRanges).map((r) => r.max_date).sort();
     const latestStored =
       storedMaxDates.length > 0 ? storedMaxDates[storedMaxDates.length - 1] : end;
-    return {
-      result: { inserted: 0, latest_date: latestStored, missing_currencies: [] },
-      staleCurrencies: findStaleEcbCurrencies(dateRanges, []),
-    };
+    return { inserted: 0, latest_date: latestStored, missing_currencies: [] };
   }
-
-  const allRows = convertEurRatesToUsd(ecbRates);
 
   const returnedCurrencies = new Set(allRows.map((r) => r.base_currency));
   const missing = ECB_CURRENCIES.filter((c) => !returnedCurrencies.has(c));
@@ -379,12 +357,5 @@ export async function runWithCoverage(): Promise<EcbRun> {
 
   console.log(`ECB: inserted ${inserted} rows, latest date: ${latestInserted}`);
 
-  return {
-    result: { inserted, latest_date: latestInserted, missing_currencies: missing },
-    staleCurrencies: findStaleEcbCurrencies(dateRanges, newRows),
-  };
-}
-
-export async function run(): Promise<FetcherResult> {
-  return (await runWithCoverage()).result;
+  return { inserted, latest_date: latestInserted, missing_currencies: missing };
 }

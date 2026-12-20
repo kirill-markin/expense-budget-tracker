@@ -55,7 +55,10 @@ export const useChatKeyboardViewport = (): void => {
       const overlaysLayout = window.innerHeight - height > 1;
       root.toggleAttribute("data-chat-viewport-overlay", overlaysLayout);
       root.style.setProperty("--chat-viewport-offset-top", `${viewport?.offsetTop ?? 0}px`);
-      if (overlaysLayout && window.scrollY !== 0) {
+      // iOS Safari can also resize the layout viewport, yet keeps the page
+      // scrolled by the amount it panned to reveal the input while the keyboard
+      // animated, which pushes the viewport-sized shell up past the screen top.
+      if (window.scrollY !== 0) {
         window.scrollTo({ top: 0, left: window.scrollX, behavior: "instant" });
       }
     };
