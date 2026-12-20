@@ -1,7 +1,8 @@
-import { getClient, isEnabled, withScope, type EventHint, type SeverityLevel } from "@sentry/core";
+import { captureEvent, getClient, isEnabled, withScope, type EventHint, type SeverityLevel } from "@sentry/core";
 
 import { LOGGED_ISSUE_ORIGINAL_EXCEPTION, sentryErrorType } from "./errorDiagnostics.js";
 import { CHAT_REQUEST_FAILED_TITLE, type ChatRequestFailureMetadata } from "./loggedIssues/chatRequest.js";
+import { createEcbStalenessWarning, type EcbStalenessMetadata } from "./loggedIssues/ecbStaleness.js";
 import { isLoggedIssue, LOGGED_ISSUE_TAG, type LoggedIssue } from "./loggedIssues/index.js";
 import type { CHAT_REQUEST_FAILED_ISSUE } from "./loggedIssues/web-browser.js";
 
@@ -75,4 +76,14 @@ export function captureLoggedError(report: LoggedError): void {
 
 export function captureLoggedWarning(report: LoggedWarning): void {
   captureLoggedIssue(report, "warning");
+}
+
+export function captureConfirmedEcbStaleness(report: EcbStalenessMetadata): void {
+  try {
+    if (!isEnabled()) return;
+    const event = createEcbStalenessWarning(report.expectedDate, report.staleCurrencies);
+    if (event) captureEvent(event);
+  } catch {
+    // A reporting failure must preserve the application's outcome.
+  }
 }

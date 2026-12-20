@@ -12,12 +12,13 @@ import {
   isAccountMetadataLiquidity,
 } from "@expense-budget-tracker/agent-shared";
 import { type Dispatch, type ReactElement, type SetStateAction } from "react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 
 import { NumericText } from "@/ui/NumericText";
 import { cn } from "@/lib/cn";
 import { reportBrowserDataRequestError } from "@/lib/sentryBrowser";
+import { UTC_TIMEZONE } from "@/lib/timezone";
 import controlsStyles from "@/ui/Controls.module.css";
 import { useFilteredMode } from "@/ui/FilteredModeProvider";
 import { useFormat } from "@/ui/FormatProvider";
@@ -44,6 +45,7 @@ import { formatDaysAgoLabel, getDaysAgoValue } from "./balancesTableDaysAgo";
 
 type Props = Readonly<{
   accounts: ReadonlyArray<AccountRow>;
+  referenceTime: Date;
   accountsSort: SortState;
   onAccountsSort: (sortKey: string) => void;
   showInactive: boolean;
@@ -63,14 +65,19 @@ const ACCOUNT_TYPE_LABEL_KEYS: Readonly<Record<AccountMetadataAccountType, strin
   business: "balances.accountTypeBusiness",
 };
 
-const formatDate = (isoString: string): string => {
+const subscribeToTimezone = (): (() => void) => () => {};
+const getServerTimezone = (): string => UTC_TIMEZONE;
+const getBrowserTimezone = (): undefined => undefined;
+
+const formatDate = (isoString: string, timeZone: string | undefined): string => {
   const date = new Date(isoString);
-  return date.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+  return date.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric", timeZone });
 };
 
 export const BalanceAccountsTable = (props: Props): ReactElement => {
   const {
     accounts,
+    referenceTime,
     accountsSort,
     onAccountsSort,
     showInactive,
@@ -83,6 +90,7 @@ export const BalanceAccountsTable = (props: Props): ReactElement => {
   const { effectiveAllowlist } = useFilteredMode();
   const { numberFormat } = useFormat();
   const { t } = useTranslation();
+  const timeZone = useSyncExternalStore(subscribeToTimezone, getBrowserTimezone, getServerTimezone);
   const { toastMessage, copyToClipboard } = useCopyToast();
   const maskClass = effectiveAllowlist !== null ? " data-masked" : "";
   const isMasked = effectiveAllowlist !== null;
@@ -370,7 +378,7 @@ export const BalanceAccountsTable = (props: Props): ReactElement => {
         const isStale = a.overdue && a.status === "active";
         return (
           <td key="lastTx" className={cn(tableStyles.cell, maskClass, isStale ? balancesStyles.stale : "")}>
-            {a.lastTransactionTs !== null ? formatDate(a.lastTransactionTs) : "\u2014"}
+            {a.lastTransactionTs !== null ? formatDate(a.lastTransactionTs, timeZone) : "\u2014"}
           </td>
         );
       },
@@ -381,7 +389,7 @@ export const BalanceAccountsTable = (props: Props): ReactElement => {
       key: "daysAgo",
       header: t("balances.daysAgo"),
       renderCell: (a: AccountRow): ReactElement => {
-        const days = a.lastTransactionTs !== null ? getDaysAgoValue(a.lastTransactionTs, new Date()) : null;
+        const days = a.lastTransactionTs !== null ? getDaysAgoValue(a.lastTransactionTs, referenceTime) : null;
         const isStale = a.overdue && a.status === "active";
         return (
           <td key="daysAgo" className={cn(tableStyles.cell, maskClass, isStale ? balancesStyles.stale : "")}>

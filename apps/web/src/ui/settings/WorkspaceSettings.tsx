@@ -1,10 +1,9 @@
 "use client";
 
-import { type ReactElement, useCallback, useMemo, useState } from "react";
+import { type ReactElement, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { fetchWithCsrf } from "@/lib/csrf";
-import { listTimezoneOptions } from "@/lib/timezone";
 
 import styles from "./SettingsForm.module.css";
 
@@ -13,6 +12,11 @@ type Props = Readonly<{
   availableCurrencies: ReadonlyArray<string>;
   firstDayOfWeek: number;
   timezone: string;
+  /**
+   * Built on the server so hydration sees the same list the server rendered.
+   * Browser and server ICU builds list different zone identifiers.
+   */
+  timezoneOptions: ReadonlyArray<string>;
 }>;
 
 const DAY_KEYS: ReadonlyArray<string> = [
@@ -31,10 +35,6 @@ export const WorkspaceSettings = (props: Props): ReactElement => {
   const [saved, setSaved] = useState<boolean>(false);
 
   const dirty = selected !== reportingCurrency || firstDayOfWeek !== props.firstDayOfWeek || timezone !== props.timezone;
-
-  const timezones = useMemo<ReadonlyArray<string>>(() => {
-    return listTimezoneOptions(props.timezone);
-  }, [props.timezone]);
 
   const handleSave = useCallback(async (): Promise<void> => {
     setSaving(true);
@@ -103,7 +103,7 @@ export const WorkspaceSettings = (props: Props): ReactElement => {
         <div className={styles.control}>
           <select id="timezone" className={styles.select} value={timezone}
             onChange={(e) => { setTimezone(e.target.value); setSaved(false); }}>
-            {timezones.map((tz) => (<option key={tz} value={tz}>{tz}</option>))}
+            {props.timezoneOptions.map((tz) => (<option key={tz} value={tz}>{tz}</option>))}
           </select>
         </div>
       </div>

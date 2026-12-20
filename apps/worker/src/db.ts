@@ -33,13 +33,61 @@ export const query = async (text: string, params: ReadonlyArray<unknown>): Promi
   (await getPool()).query(text, params as Array<unknown>);
 
 export const withClient = async <T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> => {
-  const client = await (await getPool()).connect();
+  let connectionError: Error | undefined;
+  let operationError: Error | true | undefined;
+  const onError = (error: Error): void => {
+    connectionError ??= error;
+    logError({ action: "database_pool_error", error });
+  };
+  const dbPool = await getPool();
+  const client = await new Promise<pg.PoolClient>((resolve, reject) => {
+    dbPool.connect((error, checkedOutClient) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      if (!checkedOutClient) {
+        reject(new Error("Postgres pool checkout completed without a client"));
+        return;
+      }
+      // pg-pool removes its idle error listener before handing off the client.
+      checkedOutClient.on("error", onError);
+      resolve(checkedOutClient);
+    });
+  });
   try {
-    return await fn(client);
+    if (connectionError) throw connectionError;
+    const result = await fn(client);
+    if (connectionError) throw connectionError;
+    return result;
+  } catch (error) {
+    operationError = error instanceof Error ? error : true;
+    throw error;
   } finally {
-    client.release();
+    client.removeListener("error", onError);
+    client.release(connectionError ?? operationError);
   }
 };
+
+// Raw batches and rebuilds share the lock and stamp writes in later statements.
+// The window query must see preceding commits, including transactions that made it wait.
+export const withFxRatesTransaction = async <T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> =>
+  withClient(async (client) => {
+    await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+    try {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('fx_rates_daily'))");
+      const result = await fn(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        logError({ action: "fx_transaction_rollback_failed", error: rollbackError });
+      }
+      throw error;
+    }
+  });
 
 export const endPool = async (): Promise<void> => {
   if (pool) {
