@@ -4,7 +4,9 @@ import { parseSentryReleaseMetadata, type SentryReleaseMetadata } from "./config
 import { describeSentryError, knownSentryErrorCode, originalSentryExceptionCodes, sentryErrorType } from "./errorDiagnostics.js";
 import { isSentryUserId, sanitizeSentryTransaction } from "./eventContext.js";
 import { isChatRequestFailureEvent, sanitizeChatRequestFailure } from "./loggedIssues/chatRequest.js";
+import { createEcbStalenessWarning } from "./loggedIssues/ecbStaleness.js";
 import { isLoggedIssue, LOGGED_ISSUE_TAG } from "./loggedIssues/index.js";
+import { FX_PARTIAL_FAILURE_ISSUE } from "./loggedIssues/lambda.js";
 import { CHAT_REQUEST_FAILED_ISSUE } from "./loggedIssues/web-browser.js";
 import { createStackArtifactLookup, findStackArtifact, type SentryArtifactInventory, type StackArtifactLookup } from "./stackPaths.js";
 
@@ -107,16 +109,22 @@ function sanitizeException(exception: Exception, artifacts: StackArtifactLookup,
   };
 }
 
-function safeEventContext(event: Event, service: SentryService, metadata: SentryReleaseMetadata): ErrorEvent {
-  const { event_id, timestamp, platform, level, user, transaction } = event;
-  const userId = user?.id;
-  const safeTransaction = service === "web" ? sanitizeSentryTransaction(transaction) : undefined;
+function safeEventHeader(event: Event): ErrorEvent {
+  const { event_id, timestamp, platform, level } = event;
   return {
     type: undefined,
     event_id: typeof event_id === "string" && EVENT_ID_PATTERN.test(event_id) ? event_id : undefined,
     timestamp: typeof timestamp === "number" && Number.isFinite(timestamp) && timestamp > 0 ? timestamp : undefined,
     platform: platform === "node" || platform === "javascript" ? platform : undefined,
     level: level && LEVELS.has(level) ? level : undefined,
+  };
+}
+
+function safeEventContext(event: Event, service: SentryService, metadata: SentryReleaseMetadata): ErrorEvent {
+  const userId = event.user?.id;
+  const safeTransaction = service === "web" ? sanitizeSentryTransaction(event.transaction) : undefined;
+  return {
+    ...safeEventHeader(event),
     ...metadata,
     ...(isSentryUserId(userId) && { user: { id: userId } }),
     ...(safeTransaction && { transaction: safeTransaction }),
@@ -148,8 +156,14 @@ export function createSentryBeforeSend({ service, metadata, artifacts }: SentryE
     if (!event || typeof event !== "object" || event.type !== undefined) return null;
 
     const { level, message } = event;
-    const context = safeEventContext(event, service, releaseMetadata);
     const issueTag = event.tags?.[LOGGED_ISSUE_TAG];
+    if (issueTag === FX_PARTIAL_FAILURE_ISSUE && level === "warning" && event.tags?.fx_source !== undefined) {
+      if (service !== "fx" || event.tags.fx_source !== "ecb") return null;
+      const staleness = createEcbStalenessWarning(event.extra?.expected_date, event.extra?.stale_currencies);
+      return staleness && { ...safeEventHeader(event), ...releaseMetadata, ...staleness };
+    }
+
+    const context = safeEventContext(event, service, releaseMetadata);
     if (issueTag === CHAT_REQUEST_FAILED_ISSUE) {
       if (service !== "web" || !isChatRequestFailureEvent(event)) return null;
       const chatFailure = sanitizeChatRequestFailure(event);

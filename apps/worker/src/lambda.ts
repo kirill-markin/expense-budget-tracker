@@ -1,20 +1,18 @@
 /**
  * AWS Lambda entrypoint for the FX pipeline.
  *
- * Invoked by EventBridge schedule rules. It ingests raw source rates first and
- * then rebuilds the query-ready all-pairs daily FX table in one coherent pass.
- * The rebuild also runs when sources fail, so a failed day still gets its rows
- * from the carry-forward; the run then throws to surface the dead sources.
+ * The regular run rebuilds even when sources fail so carry-forward stays available.
  */
 
-import { runWithCoverage as runEcbWithCoverage } from "./fetchers/ecb";
+import { getEcbRecoveryDate, runEcbRecovery } from "./ecbRecovery";
+import { run as runEcb } from "./fetchers/ecb";
 import { run as runCbr } from "./fetchers/cbr";
 import { run as runNbs } from "./fetchers/nbs";
 import { run as runNbu } from "./fetchers/nbu";
 import { run as runUsdt } from "./fetchers/usdt";
 import { run as runKucoin } from "./fetchers/kucoin";
 import { endPool } from "./db";
-import { logError, reportFxCoverageWarning } from "./logger";
+import { logError } from "./logger";
 import { rebuildDailyRates } from "./rebuildDailyRates";
 import type { FetcherOutcome } from "./types";
 
@@ -22,22 +20,19 @@ type FxResponse = Readonly<{ statusCode: number; body: string }>;
 type InvocationReporting = Readonly<{ canCaptureLoggedIssue: () => boolean }>;
 
 export async function handler(
-  _event?: unknown,
+  event?: unknown,
   _context?: unknown,
   reporting?: InvocationReporting,
 ): Promise<FxResponse> {
-  let response: FxResponse;
-  let staleEcbCurrencies: readonly string[] = [];
   try {
+    const recoveryDate = getEcbRecoveryDate(event);
+    if (recoveryDate !== undefined) {
+      const recovery = await runEcbRecovery(recoveryDate, reporting?.canCaptureLoggedIssue);
+      return { statusCode: 200, body: JSON.stringify(recovery) };
+    }
+
     const fetchers = [
-      {
-        name: "ecb",
-        run: async () => {
-          const ecb = await runEcbWithCoverage();
-          staleEcbCurrencies = ecb.staleCurrencies;
-          return ecb.result;
-        },
-      },
+      { name: "ecb", run: runEcb },
       { name: "cbr", run: runCbr },
       { name: "nbs", run: runNbs },
       { name: "nbu", run: runNbu },
@@ -72,7 +67,7 @@ export async function handler(
       throw new Error(`Fetchers failed: ${errors.map(([k]) => k).join(", ")}`);
     }
 
-    response = {
+    return {
       statusCode: 200,
       body: JSON.stringify({
         fetchers: results,
@@ -82,7 +77,4 @@ export async function handler(
   } finally {
     await endPool();
   }
-
-  reportFxCoverageWarning({ staleCurrencies: staleEcbCurrencies, canCaptureLoggedIssue: reporting?.canCaptureLoggedIssue });
-  return response;
 }

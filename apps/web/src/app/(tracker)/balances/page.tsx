@@ -20,13 +20,14 @@ export const dynamic = "force-dynamic";
 
 async function BalancesData() {
   const demo = await isDemoMode();
+  const referenceTimeMs = Date.now();
   // A route refresh regenerates this token so the client table can confirm the
   // latest no-store balance summary without relying only on the RSC payload.
   const refreshToken = crypto.randomUUID();
 
   if (demo) {
     const { accounts, totals, conversionWarnings } = getDemoBalancesSummary();
-    return <BalancesTable accounts={accounts} totals={totals} conversionWarnings={conversionWarnings} reportingCurrency="USD" refreshToken={refreshToken} />;
+    return <BalancesTable accounts={accounts} totals={totals} conversionWarnings={conversionWarnings} reportingCurrency="USD" refreshToken={refreshToken} referenceTimeMs={referenceTimeMs} />;
   }
 
   const headersList = await headers();
@@ -37,7 +38,7 @@ async function BalancesData() {
     getReportCurrency(userId, workspaceId),
   ]);
 
-  return <BalancesTable accounts={accounts} totals={totals} conversionWarnings={conversionWarnings} reportingCurrency={reportingCurrency} refreshToken={refreshToken} />;
+  return <BalancesTable accounts={accounts} totals={totals} conversionWarnings={conversionWarnings} reportingCurrency={reportingCurrency} refreshToken={refreshToken} referenceTimeMs={referenceTimeMs} />;
 }
 
 export default async function BalancesDashboardPage() {
