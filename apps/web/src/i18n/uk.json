@@ -222,6 +222,7 @@
   "balances.freshness": "Актуальність",
   "balances.freshnessOverdue": "застаріло",
   "balances.overdueInfo": "Червоний = на рахунку зазвичай є регулярна активність, але поточна пауза вже у 1,5 раза довша за найдовший нещодавній проміжок між операціями. Можливо, потрібно додати нові операції.",
+  "balances.moreInfo": "Докладніше",
   "balances.showInactive_one": "Показати {{count}} неактивних рахунків",
   "balances.showInactive_few": "Показати {{count}} неактивних рахунків",
   "balances.showInactive_many": "Показати {{count}} неактивних рахунків",

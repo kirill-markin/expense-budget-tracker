@@ -220,6 +220,7 @@
   "balances.freshness": "Güncellik",
   "balances.freshnessOverdue": "gecikmiş",
   "balances.overdueInfo": "Düzenli işlem gören bir hesapta son işlemden bu yana geçen süre, yakın dönemde işlemler arasındaki en uzun sürenin 1,5 katını aşarsa kırmızıyla gösterilir. Yeni işlemleri eklemeniz gerekebilir.",
+  "balances.moreInfo": "Daha fazla bilgi",
   "balances.showInactive_one": "Etkin olmayan {{count}} hesabı göster",
   "balances.showInactive_other": "Etkin olmayan {{count}} hesabı göster",
   "balances.hideInactive_one": "Etkin olmayan {{count}} hesabı gizle",

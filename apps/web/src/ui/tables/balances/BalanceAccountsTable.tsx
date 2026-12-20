@@ -57,6 +57,7 @@ type Props = Readonly<{
 }>;
 
 type Rect = Readonly<{ top: number; left: number; width: number; height: number }>;
+type AccountHint = "accounts" | "lastTransaction" | "status";
 
 const LIQUIDITY_OPTIONS: ReadonlyArray<string> = ACCOUNT_METADATA_LIQUIDITY_VALUES;
 const ACCOUNT_TYPE_LABEL_KEYS: Readonly<Record<AccountMetadataAccountType, string>> = {
@@ -94,9 +95,14 @@ export const BalanceAccountsTable = (props: Props): ReactElement => {
   const maskClass = effectiveAllowlist !== null ? " data-masked" : "";
   const isMasked = effectiveAllowlist !== null;
 
-  const [lastTxInfoOpen, setLastTxInfoOpen] = useState<boolean>(false);
-  const [statusInfoOpen, setStatusInfoOpen] = useState<boolean>(false);
-  const [overdueInfoOpen, setOverdueInfoOpen] = useState<boolean>(false);
+  const [openHint, setOpenHint] = useState<AccountHint | null>(null);
+  const lastTxInfoOpen = openHint === "lastTransaction";
+  const statusInfoOpen = openHint === "status";
+  const overdueInfoOpen = openHint === "accounts";
+
+  const toggleHint = (hint: AccountHint): void => {
+    setOpenHint((current) => current === hint ? null : hint);
+  };
 
   const [liquidityOpen, setLiquidityOpen] = useState<string | null>(null);
   const [liquidityRect, setLiquidityRect] = useState<Rect | null>(null);
@@ -350,18 +356,21 @@ export const BalanceAccountsTable = (props: Props): ReactElement => {
     {
       key: "lastTransactionTs",
       header: (
-        <span style={{ position: "relative" }}>
+        <span className={balancesStyles.infoAnchor}>
           {t("balances.lastTransaction")}
-          <span
+          <button
+            type="button"
             className={balancesStyles.infoIcon}
-            onClick={(e) => { e.stopPropagation(); setLastTxInfoOpen((open) => !open); }}
+            aria-label={`${t("balances.lastTransaction")} — ${t("balances.moreInfo")}`}
+            aria-expanded={lastTxInfoOpen}
+            onClick={(e) => { e.stopPropagation(); toggleHint("lastTransaction"); }}
           >
             &#9432;
-          </span>
+          </button>
           {lastTxInfoOpen && (
-            <div className={balancesStyles.infoPopup}>
+            <span className={balancesStyles.infoPopup} onClick={(e) => e.stopPropagation()}>
               {t("balances.lastTransactionInfo")}
-            </div>
+            </span>
           )}
         </span>
       ),
@@ -394,18 +403,21 @@ export const BalanceAccountsTable = (props: Props): ReactElement => {
     {
       key: "status",
       header: (
-        <span style={{ position: "relative" }}>
+        <span className={balancesStyles.infoAnchor}>
           {t("balances.status")}
-          <span
+          <button
+            type="button"
             className={balancesStyles.infoIcon}
-            onClick={(e) => { e.stopPropagation(); setStatusInfoOpen((open) => !open); }}
+            aria-label={`${t("balances.status")} — ${t("balances.moreInfo")}`}
+            aria-expanded={statusInfoOpen}
+            onClick={(e) => { e.stopPropagation(); toggleHint("status"); }}
           >
             &#9432;
-          </span>
+          </button>
           {statusInfoOpen && (
-            <div className={balancesStyles.infoPopup}>
+            <span className={balancesStyles.infoPopup} onClick={(e) => e.stopPropagation()}>
               {t("balances.statusInfo")}
-            </div>
+            </span>
           )}
         </span>
       ),
@@ -440,20 +452,23 @@ export const BalanceAccountsTable = (props: Props): ReactElement => {
 
   return (
     <>
-      <h2 className={balancesStyles.sectionTitle} style={{ position: "relative", display: "inline-block" }}>
+      <h2 className={balancesStyles.sectionTitle}>
         {t("balances.accounts")}
-        <span
+        <button
+          type="button"
           className={balancesStyles.infoIcon}
-          onClick={() => setOverdueInfoOpen((open) => !open)}
+          aria-label={`${t("balances.accounts")} — ${t("balances.moreInfo")}`}
+          aria-expanded={overdueInfoOpen}
+          onClick={() => toggleHint("accounts")}
         >
           &#9432;
-        </span>
-        {overdueInfoOpen && (
-          <div className={balancesStyles.infoPopup}>
-            {t("balances.overdueInfo")}
-          </div>
-        )}
+        </button>
       </h2>
+      {overdueInfoOpen && (
+        <div className={balancesStyles.accountsInfo}>
+          {t("balances.overdueInfo")}
+        </div>
+      )}
       <HorizontalTableScroll stickyFirstColumn>
         <DataTable<AccountRow>
           columns={accountsColumns}

@@ -224,6 +224,7 @@
   "balances.freshness": "النشاط",
   "balances.freshnessOverdue": "متأخر",
   "balances.overdueInfo": "أحمر = كان للحساب نشاط منتظم، لكن فترة السكون الحالية أطول بـ 1.5 مرة من أطول فجوة حديثة. قد يحتاج إلى إضافة معاملات جديدة.",
+  "balances.moreInfo": "مزيد من المعلومات",
   "balances.showInactive_zero": "إظهار {{count}} حسابات غير نشطة",
   "balances.showInactive_one": "إظهار {{count}} حسابات غير نشطة",
   "balances.showInactive_two": "إظهار {{count}} حسابات غير نشطة",

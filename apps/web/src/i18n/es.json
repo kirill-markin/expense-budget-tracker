@@ -221,6 +221,7 @@
   "balances.freshness": "Actualización",
   "balances.freshnessOverdue": "desactualizada",
   "balances.overdueInfo": "Rojo = la cuenta tenía actividad regular, pero lleva sin movimientos 1,5 veces más que su intervalo reciente más largo. Puede que falte registrar nuevas transacciones.",
+  "balances.moreInfo": "Más información",
   "balances.showInactive_one": "Mostrar {{count}} cuentas inactivas",
   "balances.showInactive_many": "Mostrar {{count}} cuentas inactivas",
   "balances.showInactive_other": "Mostrar {{count}} cuentas inactivas",

@@ -19,6 +19,10 @@
 .infoIcon {
   display: inline-block;
   margin-inline-start: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
   font-size: 11px;
   color: var(--muted);
   cursor: var(--cursor-pointer);
@@ -29,12 +33,31 @@
   color: var(--text);
 }
 
+.infoIcon:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
+.infoAnchor {
+  position: relative;
+}
+
 .infoPopup {
   position: absolute;
   top: 100%;
   inset-inline-start: 0;
-  z-index: 10;
+  /* Above the sticky first column (10) and the table scroll fade (12). */
+  z-index: 13;
   margin-top: 4px;
+  cursor: auto;
+}
+
+.accountsInfo {
+  margin-block-end: 8px;
+}
+
+.accountsInfo,
+.infoPopup {
   padding: 8px 12px;
   max-width: 280px;
   font-size: 12px;
@@ -44,4 +67,53 @@
   background: var(--tooltip-bg);
   border: 1px solid var(--tooltip-border);
   border-radius: 4px;
+}
+
+@media (max-width: 1099px) {
+  .infoPopup {
+    inline-size: min(280px, 100vw - 32px);
+  }
+
+  /* Header popups anchor to the table frame, outside the horizontal scroller,
+     so they open on screen wherever the table is scrolled. */
+  .infoAnchor {
+    position: static;
+  }
+
+  .infoAnchor > .infoPopup {
+    display: block;
+    top: auto;
+  }
+}
+
+@media (max-width: 767px) {
+  .accountsInfo {
+    margin-inline: 16px;
+  }
+
+  .infoAnchor > .infoPopup {
+    inset-inline-start: 16px;
+  }
+
+  /* Tighter numeric columns keep each summary's Balance column on a phone screen. */
+  .summaryScroll :is(th, td):not(:first-child) {
+    min-inline-size: 0;
+    padding-inline: 6px;
+  }
+}
+
+@media (pointer: coarse) {
+  .infoIcon {
+    position: relative;
+    min-block-size: 0;
+  }
+
+  /* Extend the hit area to a touch-target height without enlarging the glyph;
+     the inline extension stays within the 4px gap before the header label. */
+  .infoIcon::after {
+    content: "";
+    position: absolute;
+    inset-block: calc((100% - var(--touch-target)) / 2);
+    inset-inline: -4px;
+  }
 }

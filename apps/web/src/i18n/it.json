@@ -221,6 +221,7 @@
   "balances.freshness": "Aggiornamento",
   "balances.freshnessOverdue": "da aggiornare",
   "balances.overdueInfo": "Il rosso segnala un conto prima movimentato con regolarità. Il tempo dall’ultima transazione supera 1,5 volte il più lungo intervallo recente tra due transazioni. Potrebbe essere necessario registrare nuove transazioni.",
+  "balances.moreInfo": "Maggiori informazioni",
   "balances.showInactive_one": "Mostra {{count}} conto inattivo",
   "balances.showInactive_many": "Mostra {{count}} conti inattivi",
   "balances.showInactive_other": "Mostra {{count}} conti inattivi",

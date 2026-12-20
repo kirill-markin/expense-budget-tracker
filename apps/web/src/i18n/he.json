@@ -221,6 +221,7 @@
   "balances.freshness": "עדכניות",
   "balances.freshnessOverdue": "לא עדכני",
   "balances.overdueInfo": "אדום = בחשבון הייתה פעילות סדירה, אבל פרק הזמן הנוכחי ללא פעילות ארוך פי 1.5 מהפער הארוך ביותר בתקופה האחרונה. ייתכן שחסרות תנועות ויש להוסיף אותן.",
+  "balances.moreInfo": "מידע נוסף",
   "balances.showInactive_one": "הצג {{count}} חשבונות לא פעילים",
   "balances.showInactive_two": "הצג {{count}} חשבונות לא פעילים",
   "balances.showInactive_other": "הצג {{count}} חשבונות לא פעילים",
