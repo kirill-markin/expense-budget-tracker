@@ -688,7 +688,16 @@
   }
 
   .inputArea {
+    flex-shrink: 1;
+    min-block-size: 0;
+    overflow-y: auto;
     padding-block-end: max(8px, env(safe-area-inset-bottom, 0px));
+  }
+
+  .attachmentPreview {
+    flex-shrink: 0;
+    max-block-size: min(144px, 20dvh);
+    overflow-y: auto;
   }
 
   .textarea {

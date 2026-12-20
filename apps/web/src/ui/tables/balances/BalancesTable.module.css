@@ -49,6 +49,15 @@
   /* Above the sticky first column (10) and the table scroll fade (12). */
   z-index: 13;
   margin-top: 4px;
+  cursor: auto;
+}
+
+.accountsInfo {
+  margin-block-end: 8px;
+}
+
+.accountsInfo,
+.infoPopup {
   padding: 8px 12px;
   max-width: 280px;
   font-size: 12px;
@@ -72,14 +81,17 @@
   }
 
   .infoAnchor > .infoPopup {
+    display: block;
     top: auto;
   }
 }
 
 @media (max-width: 767px) {
-  /* On phones both containing blocks start at the screen edge; align popups with the 16px page gutter. */
-  .infoAnchor > .infoPopup,
-  .sectionTitle > .infoPopup {
+  .accountsInfo {
+    margin-inline: 16px;
+  }
+
+  .infoAnchor > .infoPopup {
     inset-inline-start: 16px;
   }
 
