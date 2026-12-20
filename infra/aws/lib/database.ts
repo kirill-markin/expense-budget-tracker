@@ -53,6 +53,7 @@ export function database(scope: Construct, props: DatabaseProps): DatabaseResult
     credentials: dbCredentials,
     databaseName: "tracker",
     parameterGroup,
+    storageType: rds.StorageType.GP3,
     allocatedStorage: 20,
     maxAllocatedStorage: 50,
     storageEncrypted: true,
