@@ -45,6 +45,8 @@ export const ECB_CURRENCIES: string[] = ["CAD", "DKK", "EUR", "GBP", "TRY"];
 
 export const ECB_EARLIEST_DATE: string = "1999-01-04";
 
+export const ECB_RECENT_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml";
+
 export const ECB_BASE_URL: string = "https://data-api.ecb.europa.eu/service/data/EXR";
 
 // ---------------------------------------------------------------------------

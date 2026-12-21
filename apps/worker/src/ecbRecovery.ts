@@ -56,7 +56,7 @@ export async function runEcbRecovery(
   let fetchFailure: { error: unknown } | undefined;
   if (initial.staleCurrencies.length > 0) {
     try {
-      inserted = await recoverEcbRates(initial.expectedDate, initial.staleCurrencies.map(({ currency }) => currency));
+      inserted = await recoverEcbRates(initial);
     } catch (error) {
       fetchFailure = { error };
     }
