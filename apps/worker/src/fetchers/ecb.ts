@@ -189,9 +189,14 @@ async function fetchEcbHistory(
 }
 
 const RECENT_PROVIDER_ERROR = "ECB_RECENT_PROVIDER_ERROR";
+const ECB_XML_WINDOW_DAYS = 90;
 
-export function isRecentEcbProviderError(error: unknown): boolean {
+export function isRecentEcbProviderError(error: unknown): error is Error & { code: typeof RECENT_PROVIDER_ERROR } {
   return error instanceof Error && "code" in error && error.code === RECENT_PROVIDER_ERROR;
+}
+
+export function canDeferEcbFailure(error: unknown): boolean {
+  return isRecentEcbProviderError(error) && "withinRecoveryWindow" in error && error.withinRecoveryWindow === true;
 }
 
 async function fetchRecentEcbRates(
@@ -205,10 +210,10 @@ async function fetchRecentEcbRates(
     const { oldestDate, rates } = parseEcbXml(xml, currencies, start, end);
     return { oldestDate, rows: convertEurRatesToUsd(rates) };
   } catch (cause) {
-    throw Object.assign(
-      new Error(`ECB XML request for ${start} to ${end} (${ECB_RECENT_URL}) failed: ${String(cause)}`, { cause }),
-      { code: RECENT_PROVIDER_ERROR },
-    );
+    const error = new Error(`ECB XML request for ${start} to ${end} (${ECB_RECENT_URL}) failed: ${String(cause)}`, { cause });
+    const lastPublication = expectedEcbPublicationDate(end);
+    const lastOutsideWindow = expectedEcbPublicationDate(addDays(lastPublication, -ECB_XML_WINDOW_DAYS));
+    throw Object.assign(error, { code: RECENT_PROVIDER_ERROR, withinRecoveryWindow: start > lastOutsideWindow });
   }
 }
 

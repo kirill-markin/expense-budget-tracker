@@ -15,7 +15,6 @@ import {
 } from "./config";
 import { endPool } from "./db";
 import { insertRows } from "./dbQueries";
-import { addDays, todayIso } from "./dateUtils";
 import { checkEcbFreshness } from "./ecbFreshness";
 import { isRecentEcbProviderError, run as runEcb } from "./fetchers/ecb";
 import { handler } from "./lambda";
@@ -25,6 +24,7 @@ import type { FxRawRateRow } from "./types";
 const RECOVERY_EVENT = { kind: "ecb-recovery", scheduledAt: "2026-04-06T16:20:00Z" };
 const EXPECTED_DATE = "2026-04-02";
 const PREVIOUS_DATE = "2026-04-01";
+const SCHEDULED_EVENT = { source: "aws.events", "detail-type": "Scheduled Event", time: "2026-04-02T16:00:00Z" };
 const TRY_STALENESS = { currency: "TRY", lastActualRateDate: PREVIOUS_DATE };
 
 const RECOVERED_TRY: FxRawRateRow = {
@@ -139,13 +139,15 @@ test("the FX Lambda recovers and publishes ECB rates using persisted dates", {
     assert.equal(gate.mock.callCount(), 0);
   });
 
-  await t.test("logs confirmed staleness with an exhausted reporting deadline", async (t) => {
+  await t.test("missing publication fails recovery even with an exhausted reporting deadline", async (t) => {
     await seedStaleTry();
     const fetch = t.mock.method(globalThis, "fetch", async () => new Response(ecbXml(PREVIOUS_DATE)));
     const warn = t.mock.method(console, "warn", () => {});
     const gate = t.mock.fn(() => false);
-    const result = await handler(RECOVERY_EVENT, undefined, { canCaptureLoggedIssue: gate });
-    assert.equal(result.statusCode, 200);
+    await assert.rejects(
+      handler(RECOVERY_EVENT, undefined, { canCaptureLoggedIssue: gate }),
+      /still stale after recovery for 2026-04-02: TRY .*2026-04-01/,
+    );
     assert.equal(fetch.mock.callCount(), 1);
     assert.equal(gate.mock.callCount(), 1);
     assert.deepEqual(warn.mock.calls.map(({ arguments: [message] }) => JSON.parse(message)), [{
@@ -154,6 +156,20 @@ test("the FX Lambda recovers and publishes ECB rates using persisted dates", {
       expectedDate: EXPECTED_DATE,
       staleCurrencies: [TRY_STALENESS],
     }]);
+    assert.equal(await dailyTryRate(), 1);
+  });
+
+  await t.test("a failed XML request does not trigger an outage when another writer supplies fresh rates", async (t) => {
+    await seedStaleTry();
+    await db.query("UPDATE fx_rates_raw SET rate_date = '2025-01-02' WHERE base_currency = 'TRY'");
+    t.mock.method(globalThis, "fetch", async () => {
+      await seed(["TRY"], EXPECTED_DATE);
+      return new Response("", { status: 400, statusText: "Bad Request" });
+    });
+    const warn = t.mock.method(console, "warn", (_message: string) => {});
+    const result = await handler(RECOVERY_EVENT);
+    assert.deepEqual(JSON.parse(result.body).staleCurrencies, []);
+    assert.match(JSON.parse(warn.mock.calls[0].arguments[0]).error, /ECB API error: 400 Bad Request/);
     assert.equal(await dailyTryRate(), 1);
   });
 
@@ -213,6 +229,21 @@ test("the FX Lambda recovers and publishes ECB rates using persisted dates", {
     assert.ok(errorLog.mock.calls.some(({ arguments: [message] }) => message.includes('"action":"fx_transaction_rollback_failed"')));
   });
 
+  await t.test("a failed final check retries even after a successful fetch and rebuild", async (t) => {
+    await seedStaleTry();
+    t.mock.method(globalThis, "fetch", async () => {
+      await seed(["TRY"], EXPECTED_DATE);
+      await db.query("ALTER TABLE fx_rates_raw RENAME COLUMN source TO fixture_source");
+      return new Response(ecbXml(PREVIOUS_DATE));
+    });
+    try {
+      await assert.rejects(handler(RECOVERY_EVENT), /column "source" does not exist/);
+      assert.equal(await dailyTryRate(), 1);
+    } finally {
+      await db.query("ALTER TABLE fx_rates_raw RENAME COLUMN fixture_source TO source");
+    }
+  });
+
   await t.test("a failed freshness recheck preserves the original provider failure", async (t) => {
     await seedStaleTry();
     t.mock.method(globalThis, "fetch", async () => {
@@ -261,7 +292,7 @@ test("the FX Lambda recovers and publishes ECB rates using persisted dates", {
   await t.test("publishes fresh pending raw data after a rebuild fails and rolls back", async (t) => {
     await seedStaleTry();
     const fetch = t.mock.method(globalThis, "fetch", async () => new Response(ecbXml(PREVIOUS_DATE)));
-    await handler(RECOVERY_EVENT);
+    await assert.rejects(handler(RECOVERY_EVENT), /still stale/);
     assert.equal(await insertRows([RECOVERED_TRY]), 1);
     await db.query("ALTER TABLE fx_rates_daily ADD CONSTRAINT fixture_rebuild_failure CHECK (false) NOT VALID");
     try {
@@ -431,8 +462,8 @@ test("the FX Lambda recovers and publishes ECB rates using persisted dates", {
     assert.equal(await dailyTryRate(), 0.025);
   });
 
-  await t.test("regular scheduled and payload-free invocations keep all six fetcher outcomes", async (t) => {
-    await db.query("TRUNCATE fx_rates_raw, fx_rates_daily");
+  const seedRegularRun = async (): Promise<void> => {
+    await seedStaleTry();
     await db.query(
       "INSERT INTO fx_rates_raw (base_currency, quote_currency, rate_date, rate, source, inserted_at) VALUES " +
       "('RUB', 'USD', $1, 1, 'cbr', '-infinity'), ('RSD', 'USD', $2, 1, 'nbs', '-infinity'), " +
@@ -440,28 +471,106 @@ test("the FX Lambda recovers and publishes ECB rates using persisted dates", {
       "('USDT', 'USD', '2009-01-03', 1, 'usdt', '-infinity')",
       [CBR_EARLIEST_DATE, NBS_EARLIEST_DATE, NBU_EARLIEST_DATE, KUCOIN_GRAM_EARLIEST_DATE],
     );
-    const today = todayIso();
-    await seed([...ECB_CURRENCIES, "RUB", "RSD", "UAH", "USDT", "GRAM"], today);
-    let response = new Response(ecbXml(addDays(today, -1)));
+    await seed(["RUB", "RSD", "UAH", "USDT", "GRAM"], EXPECTED_DATE);
+  };
+
+  await t.test("regular scheduled and payload-free invocations keep all six fetcher outcomes", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse(SCHEDULED_EVENT.time) });
+    await seedRegularRun();
+    await seed(["TRY"], EXPECTED_DATE);
     const fetch = t.mock.method(globalThis, "fetch", async (input: string) => {
       assert.equal(input, ECB_RECENT_URL);
-      return response;
+      return new Response(ecbXml(PREVIOUS_DATE));
     });
-    for (const event of [undefined, { source: "aws.events", "detail-type": "Scheduled Event", time: "2026-04-06T16:00:00Z" }]) {
+    for (const event of [undefined, SCHEDULED_EVENT]) {
       const result = await handler(event);
       assert.equal(result.statusCode, 200);
       assert.deepEqual(Object.keys(JSON.parse(result.body).fetchers), ["ecb", "cbr", "nbs", "nbu", "usdt", "kucoin"]);
     }
     assert.equal(fetch.mock.callCount(), 0);
 
-    await seed(["TRY"], addDays(today, -1));
-    await db.query("DELETE FROM fx_rates_raw WHERE base_currency = 'TRY' AND rate_date = $1", [today]);
+    await db.query("DELETE FROM fx_rates_raw WHERE base_currency = 'TRY' AND rate_date = $1", [EXPECTED_DATE]);
     const gate = t.mock.fn(() => true);
     assert.equal((await handler(undefined, undefined, { canCaptureLoggedIssue: gate })).statusCode, 200);
     assert.equal(gate.mock.callCount(), 0);
 
-    response = new Response("", { status: 400, statusText: "Bad Request" });
+    assert.equal(fetch.mock.callCount(), 1);
+  });
+
+  await t.test("only the scheduled run defers a recent ECB failure and recovery publishes the missing rate", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse(SCHEDULED_EVENT.time) });
+    await seedRegularRun();
+    const fetch = t.mock.method(globalThis, "fetch", async () =>
+      new Response("", { status: 400, statusText: "Bad Request" }));
+    const result = await handler(SCHEDULED_EVENT);
+    assert.equal(result.statusCode, 200);
+    const { fetchers } = JSON.parse(result.body);
+    assert.deepEqual(Object.keys(fetchers), ["ecb", "cbr", "nbs", "nbu", "usdt", "kucoin"]);
+    assert.equal(fetchers.ecb.status, "error");
+    assert.match(fetchers.ecb.error, /ECB API error: 400 Bad Request/);
+    assert.equal(await dailyTryRate(), 1);
     await assert.rejects(handler(), /Fetchers failed: ecb/);
-    assert.equal(fetch.mock.callCount(), 2);
+    await assert.rejects(handler({ source: "aws.events" }), /Fetchers failed: ecb/);
+
+    fetch.mock.mockImplementation(async () => new Response(ecbXml(EXPECTED_DATE)));
+    await handler({ kind: "ecb-recovery", scheduledAt: "2026-04-02T16:20:00Z" });
+    assert.equal(await dailyTryRate(), 0.025);
+  });
+
+  await t.test("scheduled XML failures keep regular retries when a currency needs history", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse(SCHEDULED_EVENT.time) });
+    await seedRegularRun();
+    await db.query("DELETE FROM fx_rates_raw WHERE base_currency = 'TRY'");
+    const fetch = t.mock.method(globalThis, "fetch", async (_input: string) => new Response("", { status: 400 }));
+    await assert.rejects(handler(SCHEDULED_EVENT), /Fetchers failed: ecb/);
+    await seed(["TRY"], "2025-01-02");
+    await assert.rejects(handler(SCHEDULED_EVENT), /Fetchers failed: ecb/);
+    assert.deepEqual(fetch.mock.calls.map((call) => call.arguments[0]), [ECB_RECENT_URL, ECB_RECENT_URL]);
+  });
+
+  await t.test("scheduled ECB deferral counts missing publications across the Easter closure", async (t) => {
+    const event = { ...SCHEDULED_EVENT, time: "2026-04-06T16:00:00Z" };
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse(event.time) });
+    await seedRegularRun();
+    await seed(["RUB", "RSD", "UAH", "USDT", "GRAM"], "2026-04-06");
+    await db.query("DELETE FROM fx_rates_raw WHERE base_currency = 'TRY'");
+    await seed(["TRY"], "2026-01-02");
+    t.mock.method(globalThis, "fetch", async () => new Response("", { status: 400 }));
+    const result = await handler(event);
+    assert.equal(JSON.parse(result.body).fetchers.ecb.status, "error");
+  });
+
+  await t.test("scheduled non-ECB and mixed provider failures still fail the invocation", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse(SCHEDULED_EVENT.time) });
+    await seedRegularRun();
+    await seed(["RSD"], PREVIOUS_DATE);
+    await db.query("DELETE FROM fx_rates_raw WHERE base_currency = 'RSD' AND rate_date = $1", [EXPECTED_DATE]);
+    t.mock.method(globalThis, "fetch", async () => new Response("", { status: 400, statusText: "Bad Request" }));
+    await assert.rejects(handler(SCHEDULED_EVENT), /Fetchers failed: ecb, nbs/);
+    await seed(["TRY"], EXPECTED_DATE);
+    await assert.rejects(handler(SCHEDULED_EVENT), /Fetchers failed: nbs/);
+  });
+
+  await t.test("scheduled ECB insert and daily rebuild errors are never deferred", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse(SCHEDULED_EVENT.time) });
+    await seedRegularRun();
+    const fetch = t.mock.method(globalThis, "fetch", async () => new Response(ecbXml(EXPECTED_DATE)));
+    const errorLog = t.mock.method(console, "error", (_message: string, _details: string) => {});
+    await db.query("ALTER TABLE fx_rates_raw ADD CONSTRAINT fixture_insert_failure CHECK (false) NOT VALID");
+    try {
+      await assert.rejects(handler(SCHEDULED_EVENT), /Fetchers failed: ecb/);
+      assert.match(errorLog.mock.calls[0].arguments[1], /fixture_insert_failure/);
+    } finally {
+      await db.query("ALTER TABLE fx_rates_raw DROP CONSTRAINT fixture_insert_failure");
+    }
+
+    fetch.mock.mockImplementation(async () => new Response("", { status: 400 }));
+    await db.query("TRUNCATE fx_rates_daily");
+    await db.query("ALTER TABLE fx_rates_daily ADD CONSTRAINT fixture_rebuild_failure CHECK (false) NOT VALID");
+    try {
+      await assert.rejects(handler(SCHEDULED_EVENT), /fixture_rebuild_failure/);
+    } finally {
+      await db.query("ALTER TABLE fx_rates_daily DROP CONSTRAINT fixture_rebuild_failure");
+    }
   });
 });

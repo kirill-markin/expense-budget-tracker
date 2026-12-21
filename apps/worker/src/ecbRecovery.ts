@@ -1,6 +1,6 @@
 import { captureConfirmedEcbStaleness } from "@expense-budget-tracker/sentry-policy";
 import { checkEcbFreshness, type EcbFreshness } from "./ecbFreshness";
-import { recoverEcbRates } from "./fetchers/ecb";
+import { isRecentEcbProviderError, recoverEcbRates } from "./fetchers/ecb";
 import { logError, logWarning } from "./logger";
 import { rebuildDailyRates } from "./rebuildDailyRates";
 import type { RebuildDailyRatesResult } from "./types";
@@ -74,9 +74,20 @@ export async function runEcbRecovery(
       `ECB recovery fetch failed (${String(fetchFailure.error)}) and daily rebuild failed (${String(rebuild.reason)})`,
     );
   }
-  if (fetchFailure) throw fetchFailure.error;
   if (rebuild.status === "rejected") throw rebuild.reason;
-  if (confirmed.status === "rejected") throw confirmed.reason;
+  if (confirmed.status === "rejected") throw fetchFailure ? fetchFailure.error : confirmed.reason;
+
+  const { expectedDate, staleCurrencies } = confirmed.value;
+  if (fetchFailure) {
+    // A concurrent writer may have supplied the missing publication while XML was unavailable.
+    if (staleCurrencies.length > 0 || !isRecentEcbProviderError(fetchFailure.error)) throw fetchFailure.error;
+    logWarning({ action: "ecb_fresh_after_provider_failure", expectedDate, error: String(fetchFailure.error) });
+  }
+  if (staleCurrencies.length > 0) {
+    const missing = staleCurrencies.map(({ currency, latestStoredDate }) =>
+      `${currency} (last stored: ${latestStoredDate ?? "none"})`);
+    throw new Error(`ECB rates still stale after recovery for ${expectedDate}: ${missing.join(", ")}`);
+  }
 
   return { ...confirmed.value, inserted, rebuild: rebuild.value };
 }

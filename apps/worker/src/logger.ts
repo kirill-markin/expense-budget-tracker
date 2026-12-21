@@ -11,6 +11,7 @@ type FxWarningLog =
     error: Error;
   }>
   | Readonly<{ action: "ecb_currencies_missing"; currencies: readonly string[] }>
+  | Readonly<{ action: "ecb_fresh_after_provider_failure"; expectedDate: string; error: string }>
   | (Readonly<{ action: "ecb_staleness_confirmed"; source: "ecb" }> & EcbStalenessMetadata)
   | Readonly<{ action: "insert_conflict"; attempted: number }>;
 
@@ -34,6 +35,7 @@ export function logWarning(event: FxWarningLog): void {
     case "ecb_currencies_missing":
       console.warn(`ECB did not return rates for currencies: ${event.currencies.join(", ")} (they may be suspended)`);
       break;
+    case "ecb_fresh_after_provider_failure":
     case "ecb_staleness_confirmed":
       console.warn(JSON.stringify(event));
       break;
