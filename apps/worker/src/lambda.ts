@@ -1,11 +1,5 @@
-/**
- * AWS Lambda entrypoint for the FX pipeline.
- *
- * The regular run rebuilds even when sources fail so carry-forward stays available.
- */
-
 import { getEcbRecoveryDate, runEcbRecovery } from "./ecbRecovery";
-import { run as runEcb } from "./fetchers/ecb";
+import { canDeferEcbFailure, run as runEcb } from "./fetchers/ecb";
 import { run as runCbr } from "./fetchers/cbr";
 import { run as runNbs } from "./fetchers/nbs";
 import { run as runNbu } from "./fetchers/nbu";
@@ -18,6 +12,12 @@ import type { FetcherOutcome } from "./types";
 
 type FxResponse = Readonly<{ statusCode: number; body: string }>;
 type InvocationReporting = Readonly<{ canCaptureLoggedIssue: () => boolean }>;
+
+function isScheduledEvent(event: unknown): boolean {
+  return typeof event === "object" && event !== null &&
+    "source" in event && event.source === "aws.events" &&
+    "detail-type" in event && event["detail-type"] === "Scheduled Event";
+}
 
 export async function handler(
   event?: unknown,
@@ -43,8 +43,12 @@ export async function handler(
     const settled = await Promise.allSettled(fetchers.map((f) => f.run()));
 
     const results: Record<string, FetcherOutcome> = {};
+    let scheduledEcbProviderFailure = false;
     for (let i = 0; i < fetchers.length; i++) {
       const s = settled[i];
+      if (fetchers[i].name === "ecb" && s.status === "rejected") {
+        scheduledEcbProviderFailure = isScheduledEvent(event) && canDeferEcbFailure(s.reason);
+      }
       results[fetchers[i].name] =
         s.status === "fulfilled"
           ? { status: "ok", result: s.value }
@@ -57,13 +61,15 @@ export async function handler(
     }
     console.log("All fetchers complete:", JSON.stringify(results));
 
+    // Keep carry-forward available even when a source fails.
     const rebuildResult = await rebuildDailyRates();
     console.log("Daily FX rebuild complete:", JSON.stringify(rebuildResult));
 
     if (errors.length === fetchers.length) {
       throw new Error(`All fetchers failed: ${errors.map(([k]) => k).join(", ")}`);
     }
-    if (errors.length > 0) {
+    const deferToRecovery = errors.length === 1 && scheduledEcbProviderFailure;
+    if (errors.length > 0 && !deferToRecovery) {
       throw new Error(`Fetchers failed: ${errors.map(([k]) => k).join(", ")}`);
     }
 

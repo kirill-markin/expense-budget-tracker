@@ -1,50 +1,20 @@
-/**
- * Fetch daily exchange rates from ECB and insert into Postgres.
- *
- * Fetches EUR-based rates from the ECB SDMX REST API, converts to
- * base_currency/quote_currency/rate pairs (quote_currency=USD),
- * and inserts missing dates into fx_rates_raw.
- */
-
-import { ECB_BASE_URL, ECB_CURRENCIES, ECB_EARLIEST_DATE } from "../config";
+import { ECB_BASE_URL, ECB_CURRENCIES, ECB_EARLIEST_DATE, ECB_RECENT_URL } from "../config";
 import { addDays, daysBetween, todayIso } from "../dateUtils";
 import { getRateDateRanges, insertRows } from "../dbQueries";
+import { expectedEcbPublicationDate, type EcbFreshness } from "../ecbFreshness";
 import { logWarning } from "../logger";
 import type { FxRawRateRow, DateRange, FetcherResult } from "../types";
+import { parseEcbRate, parseEcbXml, validateEcbDate, type EcbRate } from "./ecbParsing";
 
 const SOURCE = "ecb";
 
-// ---------------------------------------------------------------------------
-// Type definitions
-// ---------------------------------------------------------------------------
-
-interface ECBRate {
-  currency: string;
-  rate_date: string;
-  rate_eur: number;
-}
-
-// ---------------------------------------------------------------------------
-// Pure functions — ECB data parsing
-// ---------------------------------------------------------------------------
-
-/**
- * Parse ECB CSV response into a list of rates.
- *
- * ECB CSV columns include CURRENCY, TIME_PERIOD, OBS_VALUE among others.
- * Each row is one daily rate: how many units of CURRENCY per 1 EUR.
- *
- * A period that contains no observations — a weekend, a TARGET holiday, or the
- * hours before the ~16:00 CET publication — is answered with HTTP 200 and a
- * completely empty body, not with a header-only CSV, so that is zero rates.
- */
-function parseEcbCsv(csvText: string): ECBRate[] {
+function parseEcbCsv(csvText: string, currencies: readonly string[], start: string, end: string): EcbRate[] {
   if (csvText.trim() === "") {
     return [];
   }
 
   const lines = csvText.split("\n");
-  const headers = lines[0].split(",");
+  const headers = lines[0].trim().split(",");
   const currencyIdx = headers.indexOf("CURRENCY");
   const timePeriodIdx = headers.indexOf("TIME_PERIOD");
   const obsValueIdx = headers.indexOf("OBS_VALUE");
@@ -55,37 +25,23 @@ function parseEcbCsv(csvText: string): ECBRate[] {
     );
   }
 
-  const rates: ECBRate[] = [];
+  const rates: EcbRate[] = [];
   for (let i = 1; i < lines.length; i++) {
     const line = lines[i].trim();
     if (!line) continue;
     const cols = line.split(",");
     const currency = cols[currencyIdx];
-    const timePeriod = cols[timePeriodIdx];
-    const obsValue = cols[obsValueIdx];
-    if (!obsValue) continue;
-    const rateEur = Number(obsValue);
-    if (Number.isNaN(rateEur)) {
-      throw new Error(
-        `Invalid rate value from ECB: currency=${currency} date=${timePeriod} value=${JSON.stringify(obsValue)}`,
-      );
-    }
-    rates.push({ currency, rate_date: timePeriod, rate_eur: rateEur });
+    if (!currencies.includes(currency)) continue;
+    const date = validateEcbDate(cols[timePeriodIdx]);
+    if (date < start || date > end) continue;
+    const value = cols[obsValueIdx];
+    if (value === "") continue;
+    rates.push(parseEcbRate(currency, date, value));
   }
   return rates;
 }
 
-/**
- * Convert EUR-based ECB rates to base_currency/USD pairs.
- *
- * ECB gives: 1 EUR = X units of CCY (rate_eur_ccy)
- * ECB gives: 1 EUR = Y USD (rate_eur_usd)
- *
- * We produce rows with quote_currency=USD:
- * - EUR->USD: rate = rate_eur_usd
- * - CCY->USD: rate = rate_eur_usd / rate_eur_ccy
- */
-function convertEurRatesToUsd(ecbRates: ECBRate[]): FxRawRateRow[] {
+function convertEurRatesToUsd(ecbRates: EcbRate[]): FxRawRateRow[] {
   const ratesByDate: Record<string, Record<string, number>> = {};
   for (const rate of ecbRates) {
     if (!ratesByDate[rate.rate_date]) {
@@ -105,39 +61,24 @@ function convertEurRatesToUsd(ecbRates: ECBRate[]): FxRawRateRow[] {
     const eurUsd = dayRates["USD"];
 
     for (const currency of Object.keys(dayRates).sort()) {
-      if (currency === "USD") {
-        rows.push({
-          base_currency: "EUR",
-          quote_currency: "USD",
-          rate_date: rateDate,
-          rate: eurUsd.toFixed(9),
-          source: SOURCE,
-        });
-      } else {
-        const rateToUsd = eurUsd / dayRates[currency];
-        rows.push({
-          base_currency: currency,
-          quote_currency: "USD",
-          rate_date: rateDate,
-          rate: rateToUsd.toFixed(9),
-          source: SOURCE,
-        });
+      const rate = currency === "USD" ? eurUsd : eurUsd / dayRates[currency];
+      if (!Number.isFinite(rate) || Number(rate.toFixed(9)) <= 0) {
+        throw new RangeError(`Invalid ECB USD conversion for ${currency} on ${rateDate}: ${rate}`);
       }
+      rows.push({
+        base_currency: currency === "USD" ? "EUR" : currency,
+        quote_currency: "USD",
+        rate_date: rateDate,
+        rate: rate.toFixed(9),
+        source: SOURCE,
+      });
     }
   }
   return rows;
 }
 
-// ---------------------------------------------------------------------------
-// ECB API
-// ---------------------------------------------------------------------------
-
-// ECB answers one request for the whole requested range, and its cost is server-side
-// query time rather than transfer: a one-year range is measured at 4-16 s and the full
-// 1999-to-today history at ~122 s, almost all of it before the first byte. So the
-// per-attempt timeout grows with the requested range instead of being a single fixed
-// value, and the whole retry loop is bounded by ECB_TOTAL_BUDGET_MS, which leaves room
-// inside the 300 s Lambda for the other five fetchers (~1 s) and the daily rebuild (~13 s).
+// SDMX can take ~122 s to return the full history. Both feeds share one budget
+// to leave time for persistence and the daily rebuild in the 300 s Lambda.
 const ECB_REQUEST_TIMEOUT_BASE_MS = 30_000;
 
 const ECB_REQUEST_TIMEOUT_PER_DAY_MS = 20;
@@ -150,7 +91,6 @@ const ECB_REQUEST_ATTEMPTS = 3;
 
 const ECB_RETRY_DELAY_MS = 1_000;
 
-/** One HTTP attempt, classified into what the caller should do next. */
 type EcbAttempt =
   | { kind: "ok"; body: string }
   | { kind: "transient"; error: Error }
@@ -160,12 +100,6 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/**
- * Per-attempt timeout for a request covering `days` days.
- *
- * The ceiling stays inside the Lambda budget, so a full-history range still gets one
- * complete attempt, while a short daily range keeps its full retry allowance.
- */
 function requestTimeoutMs(days: number): number {
   return Math.min(
     ECB_REQUEST_TIMEOUT_BASE_MS + days * ECB_REQUEST_TIMEOUT_PER_DAY_MS,
@@ -181,7 +115,7 @@ async function attemptEcbRequest(url: string, timeoutMs: number): Promise<EcbAtt
     }
     // 5xx and 429 can clear on their own; any other 4xx is a defect in the request
     // itself (bad currency key, malformed period) that an identical retry repeats.
-    const error = new Error(`ECB API error: ${response.status} ${response.statusText}`);
+    const error = new Error(`ECB API error: ${response.status} ${response.statusText} (${url})`);
     if (response.status >= 500 || response.status === 429) {
       return { kind: "transient", error };
     }
@@ -195,14 +129,7 @@ async function attemptEcbRequest(url: string, timeoutMs: number): Promise<EcbAtt
   }
 }
 
-/**
- * Request the ECB CSV, retrying only transient failures.
- *
- * Attempt 1 always runs; a further one is started only while the elapsed time plus one
- * more timeout still fits ECB_TOTAL_BUDGET_MS, so the loop stays within that budget.
- */
-async function fetchEcbCsv(url: string, timeoutMs: number): Promise<string> {
-  const deadline = Date.now() + ECB_TOTAL_BUDGET_MS;
+async function fetchEcbText(url: string, timeoutMs: number, deadline: number): Promise<string> {
   let lastError: Error | undefined;
 
   for (let attempt = 1; attempt <= ECB_REQUEST_ATTEMPTS; attempt++) {
@@ -213,7 +140,9 @@ async function fetchEcbCsv(url: string, timeoutMs: number): Promise<string> {
       }
     }
 
-    const result = await attemptEcbRequest(url, timeoutMs);
+    const attemptTimeout = Math.min(timeoutMs, deadline - Date.now());
+    if (attemptTimeout <= 0) break;
+    const result = await attemptEcbRequest(url, attemptTimeout);
     if (result.kind === "ok") {
       return result.body;
     }
@@ -227,20 +156,20 @@ async function fetchEcbCsv(url: string, timeoutMs: number): Promise<string> {
       url,
       attempt,
       attempts: ECB_REQUEST_ATTEMPTS,
-      timeoutMs,
+      timeoutMs: attemptTimeout,
       error: result.error,
     });
   }
 
-  throw lastError ?? new Error(`ECB request failed after ${ECB_REQUEST_ATTEMPTS} attempts: ${url}`);
+  throw lastError ?? new Error(`ECB request budget exhausted: ${url}`);
 }
 
-/** Fetch daily rates from ECB SDMX REST API as CSV. */
-async function fetchEcbRates(
+async function fetchEcbHistory(
   currenciesWithUsd: string[],
   startPeriod: string,
   endPeriod: string,
-): Promise<string> {
+  deadline: number,
+): Promise<FxRawRateRow[]> {
   const currencyKey = currenciesWithUsd.join("+");
   const url = `${ECB_BASE_URL}/D.${currencyKey}.EUR.SP00.A?format=csvdata&startPeriod=${startPeriod}&endPeriod=${endPeriod}`;
   const days = daysBetween(startPeriod, endPeriod) + 1;
@@ -248,20 +177,46 @@ async function fetchEcbRates(
 
   console.log("Fetching ECB rates", { url, days, timeout_ms: timeoutMs });
 
-  return fetchEcbCsv(url, timeoutMs);
+  const csv = await fetchEcbText(url, timeoutMs, deadline);
+  const rows = convertEurRatesToUsd(parseEcbCsv(csv, currenciesWithUsd, startPeriod, endPeriod));
+  // Advancing the stored maximum past an incomplete handoff would hide the gap on later runs.
+  const lastDay = new Set(rows.filter((row) => row.rate_date === endPeriod).map((row) => row.base_currency));
+  const missing = ECB_CURRENCIES.filter((currency) => !lastDay.has(currency));
+  if (missing.length > 0) {
+    throw new Error(`Missing ECB history for ${endPeriod}: ${missing.join(", ")} (${url})`);
+  }
+  return rows;
 }
 
-// ---------------------------------------------------------------------------
-// Orchestration
-// ---------------------------------------------------------------------------
+const RECENT_PROVIDER_ERROR = "ECB_RECENT_PROVIDER_ERROR";
+const ECB_XML_WINDOW_DAYS = 90;
 
-/**
- * Build the currency list for the ECB API call.
- *
- * ECB rates are EUR-based. We always need USD in the response to convert
- * other currencies to USD. For EUR itself, we only need the USD rate.
- * Non-EUR/USD currencies are fetched directly.
- */
+export function isRecentEcbProviderError(error: unknown): error is Error & { code: typeof RECENT_PROVIDER_ERROR } {
+  return error instanceof Error && "code" in error && error.code === RECENT_PROVIDER_ERROR;
+}
+
+export function canDeferEcbFailure(error: unknown): boolean {
+  return isRecentEcbProviderError(error) && "withinRecoveryWindow" in error && error.withinRecoveryWindow === true;
+}
+
+async function fetchRecentEcbRates(
+  currencies: string[],
+  start: string,
+  end: string,
+  deadline: number,
+): Promise<{ oldestDate: string | undefined; rows: FxRawRateRow[] }> {
+  try {
+    const xml = await fetchEcbText(ECB_RECENT_URL, ECB_REQUEST_TIMEOUT_BASE_MS, deadline);
+    const { oldestDate, rates } = parseEcbXml(xml, currencies, start, end);
+    return { oldestDate, rows: convertEurRatesToUsd(rates) };
+  } catch (cause) {
+    const error = new Error(`ECB XML request for ${start} to ${end} (${ECB_RECENT_URL}) failed: ${String(cause)}`, { cause });
+    const lastPublication = expectedEcbPublicationDate(end);
+    const lastOutsideWindow = expectedEcbPublicationDate(addDays(lastPublication, -ECB_XML_WINDOW_DAYS));
+    throw Object.assign(error, { code: RECENT_PROVIDER_ERROR, withinRecoveryWindow: start > lastOutsideWindow });
+  }
+}
+
 function determineEcbCurrencies(requested: readonly string[]): string[] {
   const ecbCurrencies = new Set<string>(["USD"]);
   for (const ccy of requested) {
@@ -275,7 +230,6 @@ function determineEcbCurrencies(requested: readonly string[]): string[] {
   return Array.from(ecbCurrencies).sort();
 }
 
-/** Keep only rows not already covered by existing data. */
 function filterNewRows(
   allRows: FxRawRateRow[],
   dateRanges: Record<string, DateRange>,
@@ -294,14 +248,25 @@ function filterNewRows(
   return newRows;
 }
 
-async function fetchEcbUsdRows(currencies: string[], start: string, end: string): Promise<FxRawRateRow[]> {
-  const csvText = await fetchEcbRates(currencies, start, end);
-  return convertEurRatesToUsd(parseEcbCsv(csvText));
-}
-
-export async function recoverEcbRates(expectedDate: string, currencies: readonly string[]): Promise<number> {
-  const rows = await fetchEcbUsdRows(determineEcbCurrencies(currencies), expectedDate, expectedDate);
-  return insertRows(rows.filter((row) => row.rate_date === expectedDate && currencies.includes(row.base_currency)));
+export async function recoverEcbRates({ expectedDate, staleCurrencies }: EcbFreshness): Promise<number> {
+  const starts = new Map<string, string>();
+  for (const { currency, latestStoredDate } of staleCurrencies) {
+    if (latestStoredDate === null) {
+      throw new Error(`ECB recovery requires a history backfill for ${currency} before ${expectedDate}`);
+    }
+    starts.set(currency, addDays(latestStoredDate, 1));
+  }
+  const start = Array.from(starts.values()).sort()[0];
+  const { oldestDate, rows } = await fetchRecentEcbRates(
+    determineEcbCurrencies(Array.from(starts.keys())), start, expectedDate, Date.now() + ECB_TOTAL_BUDGET_MS,
+  );
+  if (oldestDate && start <= expectedEcbPublicationDate(addDays(oldestDate, -1))) {
+    throw new Error(`ECB recovery cannot skip missing history from ${start} before XML starts on ${oldestDate}`);
+  }
+  return insertRows(rows.filter((row) => {
+    const firstMissing = starts.get(row.base_currency);
+    return firstMissing !== undefined && row.rate_date >= firstMissing;
+  }));
 }
 
 export async function run(): Promise<FetcherResult> {
@@ -329,7 +294,12 @@ export async function run(): Promise<FetcherResult> {
     return { inserted: 0, latest_date: end, missing_currencies: [] };
   }
 
-  const allRows = await fetchEcbUsdRows(ecbCurrencies, start, end);
+  const deadline = Date.now() + ECB_TOTAL_BUDGET_MS;
+  const recent = await fetchRecentEcbRates(ecbCurrencies, start, end, deadline);
+  const historyEnd = recent.oldestDate && expectedEcbPublicationDate(addDays(recent.oldestDate, -1));
+  const allRows = historyEnd && start <= historyEnd
+    ? [...await fetchEcbHistory(ecbCurrencies, start, historyEnd, deadline), ...recent.rows]
+    : recent.rows;
 
   if (allRows.length === 0) {
     // ECB published nothing in this period: a weekend, a TARGET holiday, or a run
