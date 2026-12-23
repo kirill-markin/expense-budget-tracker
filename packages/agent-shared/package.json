@@ -164,7 +164,7 @@
     "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
     "tsx": "^4.23.16",
-    "typescript": "^6.0.3"
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=26.13.1 <27"

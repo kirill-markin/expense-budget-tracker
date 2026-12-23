@@ -253,9 +253,9 @@ jobs:
             exit 1
           fi
 
-          publisher_version="v1.8.33"
+          publisher_version="v1.8.41"
           publisher_archive="mcp-publisher_linux_arm64.tar.gz"
-          publisher_sha256="ba34bfe7f493d3cb6707818b006fba26e35660c9a5d8ba10743d87cc73e2033f"
+          publisher_sha256="880aff3674d0eca0a91967b20bdc85c646bb8c91e755411ff816bfedb8246f23"
           archive_path="${RUNNER_TEMP}/${publisher_archive}"
           publisher_path="${RUNNER_TEMP}/mcp-publisher"
           publisher_fetch_timeout_seconds=75

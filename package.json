@@ -13,7 +13,8 @@
   "devDependencies": {
     "@sentry/cli": "3.8.4",
     "ajv": "8.20.0",
-    "sentry": "4.8.0"
+    "sentry": "4.9.0",
+    "typescript": "^7.1.2"
   },
   "allowScripts": {
     "esbuild@0.28.2": true,

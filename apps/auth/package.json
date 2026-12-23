@@ -16,14 +16,14 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
-    "@aws-sdk/client-cognito-identity-provider": "^3.1191.0",
+    "@aws-sdk/client-cognito-identity-provider": "^3.1196.0",
     "@expense-budget-tracker/agent-shared": "1.8.0",
     "@expense-budget-tracker/sentry-policy": "*",
     "@hono/node-server": "^2.1.13",
-    "@sentry/browser": "11.27.0",
-    "@sentry/node": "11.27.0",
+    "@sentry/browser": "11.29.0",
+    "@sentry/node": "11.29.0",
     "aws-jwt-verify": "^5.2.1",
-    "hono": "^4.13.27",
+    "hono": "^5.0.5",
     "pg": "^8.23.1"
   },
   "devDependencies": {
@@ -31,7 +31,7 @@
     "@types/pg": "^8.23.1",
     "esbuild": "0.28.2",
     "tsx": "^4.23.16",
-    "typescript": "^6.0.3"
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=26.13.1 <27"

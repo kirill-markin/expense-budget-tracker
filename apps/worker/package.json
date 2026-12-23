@@ -10,7 +10,7 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@aws-sdk/client-secrets-manager": "^3.1191.0",
+    "@aws-sdk/client-secrets-manager": "^3.1196.0",
     "@expense-budget-tracker/sentry-policy": "*",
     "fast-xml-parser": "^5.12.1",
     "node-cron": "^4.6.0",
@@ -19,7 +19,7 @@
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
-    "typescript": "^6.0.3"
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=26.13.1 <27"
