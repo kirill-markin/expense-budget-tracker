@@ -20,20 +20,20 @@
   },
   "dependencies": {
     "@aws-crypto/client-node": "^5.0.2",
-    "@aws-sdk/client-secrets-manager": "^3.1191.0",
-    "@aws-sdk/client-ssm": "^3.1191.0",
+    "@aws-sdk/client-secrets-manager": "^3.1196.0",
+    "@aws-sdk/client-ssm": "^3.1196.0",
     "@expense-budget-tracker/agent-shared": "1.8.0",
     "@expense-budget-tracker/sentry-policy": "*",
-    "@sentry/aws-serverless": "11.27.0",
+    "@sentry/aws-serverless": "11.29.0",
     "aws-cdk-lib": "^2.279.0",
     "constructs": "^10.8.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "aws-cdk": "^2.1151.0",
+    "aws-cdk": "^2.1152.0",
     "esbuild": "^0.28.2",
     "tsx": "^4.23.16",
-    "typescript": "^6.0.3"
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=26.13.1 <27"
