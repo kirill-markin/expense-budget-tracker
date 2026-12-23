@@ -453,10 +453,6 @@ test("a hard link to a seeded file shares its identity", async (): Promise<void>
   assert.equal((await workFs.stat("/a.csv")).identity, linked.identity);
 });
 
-// The filesystem keys an entry by its literal path and leaves a non-directory
-// ancestor alone, so the tree walk cannot reach these and must say so instead
-// of reporting a successful command that saved nothing. A symlink is reachable
-// but has nothing to persist, so it is named for the same reason.
 test("entries the walk cannot save are reported, not dropped", async (): Promise<void> => {
   const writes: Array<RecordedWrite> = [];
   const transfer = createTransfer(new Map(), [], writes);
@@ -465,13 +461,13 @@ test("entries the walk cannot save are reported, not dropped", async (): Promise
   await workFs.symlink("/files", "/link");
   await workFs.writeFile("/link/hidden.txt", "x");
   await workFs.writeFile("/plain.txt", "y");
-  await workFs.writeFile("/plain.txt/under-a-file.txt", "z");
+  await assert.rejects(workFs.writeFile("/plain.txt/under-a-file.txt", "z"), /ENOTDIR/);
 
   const diff = await diffWorkFiles(workFs, new Map(), writeSlots(4), transfer);
 
   assert.deepEqual(diff.writtenFiles.map((file) => file.path), ["/work/plain.txt"]);
   assert.deepEqual(diff.notes, [
-    '2 /work entries were not saved because a path component is a file or a symlink rather than a directory, starting with "/work/link/hidden.txt", "/work/plain.txt/under-a-file.txt"',
+    '1 /work entries were not saved because a path component is a file or a symlink rather than a directory, starting with "/work/link/hidden.txt"',
     '1 /work entries were not saved because a symlink has no content to save, starting with "/work/link"',
   ]);
 });
