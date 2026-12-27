@@ -271,6 +271,7 @@ export const postChatRouteWithDeps = async (
         snapshot.sessionId,
         body.content,
         turnId,
+        locale,
       );
       if (prepareResult.kind === "already_accepted") {
         return createAcceptedChatTurnResponse(prepareResult.sessionId);

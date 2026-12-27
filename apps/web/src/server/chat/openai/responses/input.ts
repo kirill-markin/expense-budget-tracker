@@ -7,6 +7,7 @@ import {
   type PdfContentPart,
 } from "@/server/chat/types";
 import { CHAT_SENT_INPUT_BUDGET_TOKENS } from "@/lib/chatModels";
+import { LOCALE_REGISTRY } from "@/lib/locale";
 import { planChatHistoryReplay } from "@/server/chat/openai/responses/history";
 import {
   normalizeStoredOpenAIReplayItems,
@@ -453,14 +454,16 @@ export const buildChatCompletionInput = async (
     });
   }
 
-  // The clock is the only part of the prompt that moves between turns, so it is
-  // the last input item. OpenAI matches the cache on the longest byte-identical
-  // prefix, so everything ahead of it - instructions, replayed history and the
-  // current user message - stays inside the prefix the next turn can reuse.
+  // Keep the clock and app language after replay so the shared prefix remains
+  // reusable. This trailing item also survives in-run compaction.
+  const initialLocale = localMessages[0]?.initialLocale;
+  const datetime = formatDatetime(timezone);
   input.push({
     role: "system",
     type: "message",
-    content: formatDatetime(timezone),
+    content: initialLocale === undefined
+      ? datetime
+      : `${datetime}\nApp language: ${LOCALE_REGISTRY[initialLocale].tag}`,
   });
 
   const { boundary } = plan;

@@ -225,20 +225,6 @@ const createFreshRunQueryFn = (
     return createQueryResult([{ user_message_count: "1" }]);
   }
 
-  if (text.includes("FROM public.chat_items")) {
-    return createQueryResult([{
-      item_id: "user-1",
-      session_id: "session-1",
-      state: "completed",
-      payload: {
-        role: "user",
-        content: [{ type: "text", text: "Hello" }],
-      },
-      created_at: "2026-05-02T13:00:00.000Z",
-      updated_at: "2026-05-02T13:00:00.000Z",
-    }]);
-  }
-
   throw new Error(`Unexpected query: ${text}`);
 };
 
@@ -283,24 +269,25 @@ test("prepareFreshChatRunWithQuery creates one running session and the two requi
     "user-1",
     "workspace-1",
     [{ type: "text", text: "  Hello\nworld  " }],
+    "uk",
   );
 
   assert.equal(preparedRun.sessionId, "session-1");
   assert.equal(preparedRun.assistantItem.role, "assistant");
   assert.equal(preparedRun.assistantItem.state, "in_progress");
   assert.equal(preparedRun.localMessages.length, 1);
+  assert.equal(preparedRun.localMessages[0].initialLocale, "uk");
   assert.equal(preparedRun.modelRouting.effectiveModel, CHAT_MODEL_ID);
   assert.equal(
     preparedRun.modelRouting.effectiveReasoningEffort,
     CHAT_MODEL_REASONING_EFFORT,
   );
-  assert.equal(recordedQueries.length, 5);
+  assert.equal(recordedQueries.length, 4);
   assert.equal(recordedQueries[0].text.includes("INSERT INTO public.chat_sessions"), true);
   assert.equal(recordedQueries[0].params[3], "Hello world");
   assert.equal(recordedQueries[1].text.includes("INSERT INTO public.chat_items"), true);
-  assert.equal(recordedQueries[2].text.includes("FROM public.chat_items"), true);
-  assert.equal(recordedQueries[3].text.includes("COUNT(*)::text"), true);
-  assert.equal(recordedQueries[4].text.includes("INSERT INTO public.chat_items"), true);
+  assert.equal(recordedQueries[2].text.includes("COUNT(*)::text"), true);
+  assert.equal(recordedQueries[3].text.includes("INSERT INTO public.chat_items"), true);
 });
 
 test("prepareFreshChatRunWithQuery propagates item failures to the enclosing transaction", async (): Promise<void> => {
@@ -312,6 +299,7 @@ test("prepareFreshChatRunWithQuery propagates item failures to the enclosing tra
       "user-1",
       "workspace-1",
       [{ type: "text", text: "Hello" }],
+      "en",
     ),
     /assistant insert failed/,
   );
@@ -350,6 +338,7 @@ test("prepareChatRunWithQuery explicitly rejects a second run in the same sessio
       "session-1",
       [{ type: "text", text: "Another message" }],
       "00000000-0000-4000-8000-000000000002",
+      "en",
     ),
     (error: unknown): boolean =>
       error instanceof ChatSessionConflictError
@@ -387,6 +376,7 @@ test("prepareChatRunWithQuery treats a persisted matching turn as already accept
     "session-1",
     [{ type: "text", text: "Same message" }],
     turnId,
+    "en",
   );
 
   assert.deepEqual(result, {
@@ -425,6 +415,7 @@ test("prepareChatRunWithQuery rejects a durably cancelled turn before reading or
       "session-1",
       [{ type: "text", text: "Cancelled message" }],
       turnId,
+      "en",
     ),
     ChatTurnCancelledError,
   );

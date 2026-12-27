@@ -20,6 +20,7 @@ export const buildLocalChatMessages = (
     itemId: message.itemId,
     role: message.role,
     content: message.content,
+    ...(message.initialLocale === undefined ? {} : { initialLocale: message.initialLocale }),
     ...(message.openaiItems !== undefined ? { openaiItems: message.openaiItems } : {}),
     ...(message.replayMeasurement !== undefined
       ? { replayMeasurement: message.replayMeasurement }

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { finalizePendingToolCallContent } from "@/lib/chatHistory";
+import type { SupportedLocale } from "@/lib/locale";
 import { withUserContext } from "@/server/db";
 import type { QueryFn } from "@/server/db/contextRunner";
 import type { StoredChatMessage } from "@/server/chat/openai/responses/replayItems";
@@ -119,6 +120,7 @@ export const prepareChatRunWithQuery = async (
   requestedSessionId: string | undefined,
   content: ReadonlyArray<UnconvertedContentPart>,
   turnId: string,
+  locale: SupportedLocale,
 ): Promise<PrepareChatRunResult> => {
   const sessionRow = requestedSessionId === undefined
     ? await resolveLatestOrCreateChatSessionWithQuery(queryFn, userId, workspaceId)
@@ -138,16 +140,17 @@ export const prepareChatRunWithQuery = async (
     throw new ChatSessionConflictError(sessionRow.session_id);
   }
 
-  await insertChatItemWithQuery(queryFn, {
+  const persistedMessages = await listChatMessagesWithQuery(queryFn, sessionRow.session_id);
+  const userItem = await insertChatItemWithQuery(queryFn, {
     itemId: turnId,
     sessionId: sessionRow.session_id,
     role: "user",
     state: "completed",
     content,
+    ...(persistedMessages.length === 0 ? { initialLocale: locale } : {}),
   });
 
-  const persistedMessages = await listChatMessagesWithQuery(queryFn, sessionRow.session_id);
-  const localMessages = buildLocalChatMessages(persistedMessages);
+  const localMessages = buildLocalChatMessages([...persistedMessages, userItem]);
   const modelRouting = await resolvePreparedChatModelRouting(
     queryFn,
     userId,
@@ -183,9 +186,10 @@ export const prepareChatRun = async (
   requestedSessionId: string | undefined,
   content: ReadonlyArray<UnconvertedContentPart>,
   turnId: string,
+  locale: SupportedLocale,
 ): Promise<PrepareChatRunResult> =>
   withUserContext(userId, workspaceId, async (queryFn) =>
-    prepareChatRunWithQuery(queryFn, userId, workspaceId, requestedSessionId, content, turnId));
+    prepareChatRunWithQuery(queryFn, userId, workspaceId, requestedSessionId, content, turnId, locale));
 
 const lockUncancelledRequestedChatTurnWithQuery = async (
   queryFn: QueryFn,
@@ -310,6 +314,7 @@ export const prepareFreshChatRunWithQuery = async (
   userId: string,
   workspaceId: string,
   content: ReadonlyArray<UnconvertedContentPart>,
+  locale: SupportedLocale,
 ): Promise<PreparedChatRun> => {
   const activeRunId = randomUUID();
   const sessionRow = await createRunningChatSessionWithQuery(
@@ -319,16 +324,16 @@ export const prepareFreshChatRunWithQuery = async (
     activeRunId,
     deriveChatSessionTitle(content),
   );
-  await insertChatItemWithQuery(queryFn, {
+  const userItem = await insertChatItemWithQuery(queryFn, {
     itemId: activeRunId,
     sessionId: sessionRow.session_id,
     role: "user",
     state: "completed",
     content,
+    initialLocale: locale,
   });
 
-  const persistedMessages = await listChatMessagesWithQuery(queryFn, sessionRow.session_id);
-  const localMessages = buildLocalChatMessages(persistedMessages);
+  const localMessages = buildLocalChatMessages([userItem]);
   const modelRouting = await resolvePreparedChatModelRouting(
     queryFn,
     userId,
@@ -357,9 +362,10 @@ export const prepareFreshChatRun = async (
   userId: string,
   workspaceId: string,
   content: ReadonlyArray<UnconvertedContentPart>,
+  locale: SupportedLocale,
 ): Promise<PreparedChatRun> =>
   withUserContext(userId, workspaceId, async (queryFn) =>
-    prepareFreshChatRunWithQuery(queryFn, userId, workspaceId, content));
+    prepareFreshChatRunWithQuery(queryFn, userId, workspaceId, content, locale));
 
 export const completeChatRunWithQuery = async (
   queryFn: QueryFn,

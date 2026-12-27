@@ -1,4 +1,5 @@
 import type OpenAI from "openai";
+import type { SupportedLocale } from "@/lib/locale";
 import type { ChatMessage, UnconvertedChatMessage } from "@/server/chat/types";
 
 /**
@@ -131,6 +132,8 @@ export type ChatHistoryMeasurement = Readonly<{
 }>;
 
 type ChatMessageReplayMetadata = Readonly<{
+  /** The app language at the start of the chat, stored on its first user message. */
+  initialLocale?: SupportedLocale;
   /**
    * Opaque replay metadata used only by the server-side OpenAI integration.
    * The browser transcript continues to render from `content`.
