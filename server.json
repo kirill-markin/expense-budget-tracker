@@ -65,7 +65,7 @@
         },
         {
           "name": "get_guide",
-          "description": "Returns the required protocol before writing data or writing restricted SQL.",
+          "description": "Returns app help, product capabilities and guidance for working with expense data.",
           "readOnly": true
         },
         {

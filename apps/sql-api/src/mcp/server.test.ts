@@ -2,12 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
-import {
-  QUERY_RECIPES_GUIDE,
-  SQL_DIALECT_GUIDE,
-  WRITING_DATA_GUIDE,
-} from "@expense-budget-tracker/agent-shared/agent-protocol";
-import type { AgentToolName } from "@expense-budget-tracker/agent-shared/agent-tools";
+import { AGENT_GUIDE_BY_TOPIC, AGENT_GUIDE_TOPICS, type AgentToolName } from "@expense-budget-tracker/agent-shared/agent-tools";
 import {
   MAX_SQL_RESULT_CHARS,
   MCP_SQL_STATEMENT_TIMEOUT_MS,
@@ -73,7 +68,7 @@ const EXPECTED_TOOL_DESCRIPTORS: ReadonlyArray<ExpectedToolDescriptor> = [
   {
     name: "get_guide",
     title: "Fetch expense usage protocol",
-    description: "Use this read-only tool to fetch the current usage protocol for this workspace data model before acting on it. It returns guidance text only and never reads or changes workspace data. Call it with topic writing_data before the first INSERT, UPDATE, or DELETE of a task, including any bank statement or CSV import, with topic sql_dialect before writing SQL against this restricted surface, and with topic query_recipes before composing reporting SQL by hand.",
+    description: "Fetch guidance without accessing workspace data. Use writing_data before writes, sql_dialect before restricted SQL, query_recipes for reports, app_help for navigation and settings, or product_capabilities for supported features.",
     inputProperties: ["topic"],
     requiredInputProperties: ["topic"],
     scopes: ["expenses:read"],
@@ -473,18 +468,14 @@ test("get_guide serves the shared protocol text without reaching any data servic
     createConnection(["expenses:read"]),
     createDependencies([PERSONAL_WORKSPACE_ID, BUSINESS_WORKSPACE_ID], calls),
     async (client): Promise<void> => {
-      for (const [topic, guide] of [
-        ["sql_dialect", SQL_DIALECT_GUIDE],
-        ["writing_data", WRITING_DATA_GUIDE],
-        ["query_recipes", QUERY_RECIPES_GUIDE],
-      ] as const) {
+      for (const topic of AGENT_GUIDE_TOPICS) {
         const result = await client.callTool({ name: "get_guide", arguments: { topic } });
         const data = requireJsonObject(
           readSuccessPayload(result)["data"],
           `Expected get_guide ${topic} data`,
         );
         assert.equal(data["topic"], topic);
-        assert.equal(data["guide"], guide);
+        assert.equal(data["guide"], AGENT_GUIDE_BY_TOPIC[topic]);
       }
     },
   );

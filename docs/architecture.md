@@ -171,7 +171,7 @@ curl -X POST https://api.example.com/v1/sql/execute \
 A surface profile records the little that each surface narrows: how a workspace is selected, whether a call carries one statement or a script, and which tool names the rendered text points at. The MCP server uses the catalog's own profile, where the caller passes a `workspaceId` returned by `list_workspaces` and may omit it only when exactly one workspace is available. The web chat differs in the workspace default alone: it resolves an omitted `workspaceId` to the workspace the browser session currently has open, so an explicit one is needed only to act on another accessible workspace.
 
 - `get_schema` returns the allowed relations, their columns, and the per-relation hints from `getAgentSchemaHints`, together with the row, result-size, and statement-timeout limits.
-- `get_guide` returns one of three topics: `sql_dialect` for the restricted SQL rules, `writing_data` for the write protocol, and `query_recipes` for the canonical read queries.
+- `get_guide` serves `sql_dialect` for restricted SQL, `writing_data` for writes, `query_recipes` for read queries, `app_help` for web app navigation and settings, and `product_capabilities` for supported features.
 - `sql_query` runs in a repeatable-read, read-only transaction under the `api_sql_reader` role, and `sql_execute` runs under `api_sql_executor`. Reads and writes are separated on purpose.
 - A tool call carries exactly one statement on both surfaces. On the HTTP side, `/v1/sql/query` and `/v1/sql/execute` are single-statement too, while the compatibility-only `/v1/sql` route still accepts a semicolon-separated script. That asymmetry is intentional.
 
