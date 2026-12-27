@@ -20,6 +20,8 @@ import {
   type WorkBaselineEntry,
   type WorkDiff,
 } from "./bashOperation.js";
+import { forkSandboxChild, sendSandboxChildCommand, terminateSandboxChild } from "./childProcess.js";
+import type { CommandProgress } from "./commandDiagnostics.js";
 import {
   MAX_REFUSALS,
   parseChatSandboxBashRequest,
@@ -40,6 +42,8 @@ import {
   type SandboxObjectTransfer,
 } from "./objects.js";
 import type { PresignedFs, PresignedRefusals } from "./presignedFs.js";
+import type { SandboxChildCommand } from "./sessionChild.js";
+import { SESSION_CHILD } from "./sessionProcess.js";
 import { unavailableSqlBridgeCaller } from "./sqlBridge.js";
 import type { RecordingWorkFs, WorkRefusals } from "./workFs.js";
 
@@ -972,6 +976,10 @@ test("a command cannot place anything in the notes channel", async (): Promise<v
   // The harness's channel does not, and the read that worked adds nothing.
   assert.deepEqual(response.notes, []);
   assert.ok(response.stdout.includes("id,amount"));
+  assert.ok(response.diagnostics?.execution);
+  assert.equal(response.diagnostics.workFinalization?.objectReadMs, 0);
+  assert.equal(response.diagnostics.objectReads, undefined);
+  assert.equal(response.diagnostics.objectWrites, undefined);
 });
 
 // The other direction through the same entry point: a read that genuinely
@@ -993,6 +1001,10 @@ test("a refusal reaches notes through the production entry point", async (): Pro
   assert.equal(response.notes.length, 1);
   assert.match(response.notes[0] ?? "", /^"\/files\/report\.csv" exists, and object storage/);
   assert.match(response.notes[0] ?? "", /\("Pre-signed object read failed with HTTP 403: .*AccessDenied.*"\)$/);
+  assert.equal(response.exitCode, 0);
+  assert.deepEqual(response.diagnostics?.objectReads, {
+    started: 1, succeeded: 0, failed: 1, attempts: 1, retries: 0, succeededBytes: 0,
+  });
 });
 
 // A refused write to /files is the most routine reason this layer has anything
@@ -2181,7 +2193,7 @@ test("every refusal note is inside the priority bound the caller uses", (): void
  * port-driven suite stayed green. So the tests below serve the object over
  * real HTTP from 127.0.0.1 and read it with `globalThis.fetch` left alone: two
  * through the production `createChatSandboxTransfer`, `createFilesFs` and
- * `createSandboxBash`, and the last one through `runChatSandboxBash` itself.
+ * `createSandboxBash`, and the last one through the session child.
  * The transfer comes from that exported factory rather than being assembled
  * here: `runChatSandboxBash` mounts the same one, so the production read runner
  * has no second definition that could drift from what these tests prove.
@@ -2385,59 +2397,65 @@ test("a /files content read survives a retryable status over the real network", 
   }
 });
 
-/**
- * The same real-network read, mounted by the production entry point.
- *
- * The two tests above pin the factory but not `runChatSandboxBash`'s use of
- * it. Rewriting its one call to `createPresignedObjectTransfer(
- * deadlineEpochMs, runObjectReadDirectly)` restores the /files outage one
- * level up, and both of them stay green. Every other test that calls
- * `runChatSandboxBash` goes through `runSandbox`, which replaces
- * `globalThis.fetch`, so undici never runs there and no patched global is ever
- * in the read's way - the suite's only reaction to that rewrite would be
- * whatever a stubbed `Response` happens to touch.
- *
- * This one leaves `globalThis.fetch` alone, so the mount `runChatSandboxBash`
- * built is what performs a real `fetch` inside `exec`. A refused read does not
- * throw: the mount records it, `cat` reports a missing file on stderr and the
- * refusal reaches `notes`, which is why the assertions below cover all three
- * channels rather than stdout alone.
- *
- * No PUT server is needed. `cat` leaves /work unchanged, so `diffWorkFiles`
- * uploads nothing and the unreachable `writeSlots` hosts are never called.
- */
-test("a /files content read completes over the real network through the entry point", async (): Promise<void> => {
+test("the session child separates shell reads from the lazy reads and uploads of work finalization", async (t): Promise<void> => {
   const content = "date,amount\n2026-10-04,34.56\n";
   const bytes = encode(content);
   const path = `${SANDBOX_FILES_DIR}/statement.csv`;
-  const server = await startObjectServer(content, [200]);
+  const server = await startObjectServer(content, [200, 503, 200, 200]);
+  t.after(server.close);
+  const file: ChatSandboxFile = {
+    path,
+    sizeBytes: bytes.byteLength,
+    mediaType: "text/csv",
+    sha256: hashObjectContent(bytes),
+    mtimeMs: 1_700_000_000_000,
+    getUrl: server.url,
+  };
 
-  try {
-    const response = await runChatSandboxBash(
-      {
+  const child = await forkSandboxChild({ ...SESSION_CHILD, execArgv: ["--import", "tsx"] });
+  t.after(() => terminateSandboxChild(child));
+  const deadlineEpochMs = Date.now() + 30_000;
+  const checkpoints: CommandProgress[] = [];
+  const result = await sendSandboxChildCommand<SandboxChildCommand, ChatSandboxBashResponse, CommandProgress>(
+    child,
+    {
+      kind: "bash",
+      deadlineEpochMs,
+      request: {
         operation: "bash",
         sessionId: "0f1e2d3c-4b5a-4968-8776-65544332211f",
-        command: `cat ${path}`,
-        files: [{
-          path,
-          sizeBytes: bytes.byteLength,
-          mediaType: "text/csv",
-          sha256: hashObjectContent(bytes),
-          mtimeMs: 1_700_000_000_000,
-          getUrl: server.url,
-        }],
-        writeSlots: [...writeSlots(4)],
+        command: `cat ${path}; mv /work/seed.csv /work/moved.csv; exit 1`,
+        files: [file, { ...file, path: "/work/seed.csv" }],
+        writeSlots: [{ slotId: "slot-0", putUrl: server.url }],
       },
-      Date.now() + 30_000,
-    );
+    },
+    deadlineEpochMs,
+    (progress) => { checkpoints.push(progress); },
+  );
+  assert.equal(result.kind, "response");
+  const { response } = result;
 
-    assert.equal(response.stderr, "");
-    assert.equal(response.exitCode, 0);
-    assert.equal(response.stdout, content);
-    assert.deepEqual(response.notes, []);
-    assert.deepEqual(response.writtenFiles, []);
-    assert.equal(server.servedRequests(), 1);
-  } finally {
-    await server.close();
-  }
+  assert.equal(response.stderr, "");
+  assert.equal(response.exitCode, 1);
+  assert.equal(response.stdout, content);
+  assert.deepEqual(response.notes, []);
+  assert.deepEqual(response.writtenFiles.map((written) => written.path), ["/work/moved.csv"]);
+  assert.equal(server.servedRequests(), 4);
+  assert.ok(checkpoints.some(({ phase, diagnostics }) =>
+    phase === "execution" && diagnostics.objectReads.started === 1 && diagnostics.objectReads.succeeded === 0,
+  ));
+  const diagnostics = response.diagnostics;
+  assert.ok(diagnostics?.execution);
+  assert.ok(diagnostics.workFinalization);
+  assert.ok(diagnostics.execution.objectReadMs > 0);
+  assert.ok(diagnostics.workFinalization.objectReadMs > 0);
+  assert.ok(diagnostics.workFinalization.objectReadMs <= diagnostics.workFinalization.durationMs);
+  assert.deepEqual(diagnostics.objectReads, {
+    started: 2, succeeded: 2, failed: 0, attempts: 3, retries: 1,
+    succeededBytes: bytes.byteLength * 2,
+  });
+  assert.deepEqual(diagnostics.objectWrites, {
+    started: 1, succeeded: 1, failed: 0, attempts: 1, retries: 0,
+    succeededBytes: bytes.byteLength,
+  });
 });

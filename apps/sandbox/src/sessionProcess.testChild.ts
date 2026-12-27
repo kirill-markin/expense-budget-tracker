@@ -47,6 +47,18 @@ const resultMessage = (command: SandboxChildCommand): SandboxChildMessage => ({
 const respond = (command: SandboxChildCommand): void => {
   switch (command.request.command) {
     case "hang":
+      send({
+        kind: "progress",
+        progress: {
+          phase: "execution",
+          diagnostics: {
+            setupMs: 0,
+            execution: { durationMs: 5, objectReadMs: 1 },
+            objectReads: { started: 1, succeeded: 0, failed: 0, attempts: 1, retries: 0, succeededBytes: 0 },
+            objectWrites: { started: 0, succeeded: 0, failed: 0, attempts: 0, retries: 0, succeededBytes: 0 },
+          },
+        },
+      });
       return;
     case "exit":
       process.exit(137);

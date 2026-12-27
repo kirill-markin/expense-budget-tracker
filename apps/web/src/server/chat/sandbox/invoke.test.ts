@@ -98,6 +98,7 @@ type SandboxAnswer = Readonly<{
   notes?: ReadonlyArray<string>;
   sqlWrites?: ReadonlyArray<Readonly<{ workspaceId: string | null; count: number }>>;
   sqlUnconfirmedWriteCount?: number;
+  diagnostics?: unknown;
 }>;
 
 const answerOf = (answer: SandboxAnswer): string => JSON.stringify({
@@ -108,6 +109,7 @@ const answerOf = (answer: SandboxAnswer): string => JSON.stringify({
   writtenFiles: answer.writtenFiles ?? [],
   deletedPaths: answer.deletedPaths ?? [],
   notes: answer.notes ?? [],
+  diagnostics: answer.diagnostics,
   ...(answer.sqlWrites === undefined ? {} : { sqlWrites: answer.sqlWrites }),
   ...(answer.sqlUnconfirmedWriteCount === undefined ? {} : { sqlUnconfirmedWriteCount: answer.sqlUnconfirmedWriteCount }),
 });
@@ -810,6 +812,42 @@ test("output inside the budget is passed through whole and spills nothing", asyn
   assert.equal(data?.stdout, "y".repeat(100));
   assert.equal(data?.fullOutputPath, null);
   assert.deepEqual(harness.writtenObjectKeys, []);
+});
+
+test("sandbox timing is optional, sanitized and logged without reaching the model", async (): Promise<void> => {
+  const timings = { setupMs: 0, execution: { durationMs: 91_500, objectReadMs: 0 } };
+  const cases = [
+    { diagnosticReply: undefined, expected: undefined },
+    {
+      diagnosticReply: {
+        ...timings,
+        execution: { ...timings.execution, signedUrl: "https://objects.example/private?signature=hidden" },
+      },
+      expected: timings,
+    },
+    { diagnosticReply: { execution: { durationMs: "untrusted", objectReadMs: 0 } }, expected: undefined },
+  ];
+
+  for (const { diagnosticReply, expected } of cases) {
+    const events: Array<Parameters<ChatSandboxDependencies["log"]>[0]> = [];
+    const reply = answerOf({ stdout: "done", durationMs: 92_000, diagnostics: diagnosticReply });
+    const harness = createHarness([], reply, {
+      log: (event): void => { events.push(event); },
+    });
+
+    const result = await runChatSandboxCommandWithDependencies("echo done", CONTEXT, harness.dependencies);
+
+    assert.equal(result.kind, "ran");
+    assert.equal(result.data.exitCode, 0);
+    assert.equal(result.data.stdout, "done");
+    assert.equal("diagnostics" in result.data, false);
+    const event = events.find((entry) => entry.domain === "chat" && entry.action === "sandbox_command");
+    assert.ok(event);
+    assert.equal(event.outcome, "completed");
+    assert.equal(event.toolCallId, CONTEXT.toolCallId);
+    assert.deepEqual(event.diagnostics, expected);
+    assert.equal("diagnostics" in event, expected !== undefined);
+  }
 });
 
 /**

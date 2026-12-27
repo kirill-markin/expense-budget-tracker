@@ -6,6 +6,7 @@ import type { ModelCallTimeoutLimit } from "@/server/chat/openai/responses/model
 import { ChatSandboxFunctionError } from "@/server/chat/sandbox/errors";
 
 import { WorkspaceAccessError } from "@/server/workspaceErrors";
+import type { ChatSandboxCommandDiagnostics } from "../../../sandbox/src/contract";
 
 type ChatVendor = "openai";
 type ToolStatus = "started" | "completed" | "error";
@@ -477,6 +478,7 @@ type ChatSandboxEvent = Readonly<{
   mountedBytes: number;
   exitCode: number | null;
   durationMs: number;
+  diagnostics?: ChatSandboxCommandDiagnostics;
   savedCount: number;
   deletedCount: number;
   noteCount: number;

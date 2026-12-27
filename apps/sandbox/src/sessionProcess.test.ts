@@ -254,11 +254,19 @@ test("a command that never answers becomes exit code 124 and loses its process",
   // command's own stream, and a command that never answered wrote none of it.
   assert.equal(timedOut.stderr, "");
   assert.ok(timedOut.notes.some((note) => /did not finish within its budget/.test(note)));
+  assert.equal(timedOut.diagnostics?.supervisor?.outcome, "timeout");
+  assert.equal(timedOut.diagnostics.supervisor.lastPhase, "execution");
+  assert.equal(timedOut.diagnostics.setupMs, 0);
+  assert.equal(timedOut.diagnostics.objectReads?.started, 1);
+  assert.equal(timedOut.diagnostics.objectReads?.succeeded, 0);
+  assert.equal(timedOut.diagnostics.objectReads?.failed, 0);
+  assert.equal(timedOut.diagnostics.workFinalization, undefined);
   assert.equal(isRunning(pidOf(first.stdout)), false);
 
   const next = await run(command("s1", "ok"), Date.now() + COMMAND_BUDGET_MS);
   assert.equal(next.exitCode, 0);
   assert.notEqual(pidOf(next.stdout), pidOf(first.stdout));
+  assert.equal(next.diagnostics, undefined);
 });
 
 // What the OOM killer and a V8 heap-limit abort do to the child: an outcome of
@@ -272,6 +280,7 @@ test("a child that exits mid-command is a command outcome, not an invocation err
   assert.equal(died.exitCode, 137);
   assert.equal(died.stderr, "");
   assert.ok(died.notes.some((note) => /died with exit code 137/.test(note)));
+  assert.deepEqual(died.diagnostics, { supervisor: { outcome: "child_exit" } });
 
   const next = await run(command("s1", "ok"), Date.now() + COMMAND_BUDGET_MS);
   assert.equal(next.exitCode, 0);
