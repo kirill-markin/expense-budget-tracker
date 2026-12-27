@@ -28,6 +28,8 @@ export type SandboxObjectTransfer = Readonly<{
   writeObject: (putUrl: string, mediaType: string, content: Uint8Array) => Promise<void>;
 }>;
 
+export type ObjectTransferAttempt = (kind: "read" | "write", attempt: number) => void;
+
 /**
  * How one read of an object is allowed to run.
  *
@@ -279,12 +281,14 @@ const attemptTimeoutMs = (deadlineEpochMs: number): number => {
 const transferWithRetries = async <T>(
   action: SandboxLogEvent["action"],
   deadlineEpochMs: number,
+  onAttempt: ObjectTransferAttempt | undefined,
   attemptTransfer: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> => {
   let lastError: unknown;
   for (let attempt = 1; attempt <= TRANSFER_ATTEMPTS; attempt += 1) {
     const signal = AbortSignal.timeout(attemptTimeoutMs(deadlineEpochMs));
     try {
+      onAttempt?.(action === "object_get_retry" ? "read" : "write", attempt);
       return await attemptTransfer(signal);
     } catch (error) {
       lastError = error;
@@ -367,9 +371,10 @@ const readPresignedObject = async (
   getUrl: string,
   deadlineEpochMs: number,
   runRead: ObjectReadRunner,
+  onAttempt: ObjectTransferAttempt | undefined,
 ): Promise<Uint8Array> =>
   runRead(() =>
-    transferWithRetries("object_get_retry", deadlineEpochMs, async (signal) => {
+    transferWithRetries("object_get_retry", deadlineEpochMs, onAttempt, async (signal) => {
       const response = await fetch(getUrl, { method: "GET", redirect: "manual", signal });
       requireNoRedirect(response, "Pre-signed object read");
       if (!response.ok) {
@@ -387,8 +392,9 @@ const writePresignedObject = async (
   mediaType: string,
   content: Uint8Array,
   deadlineEpochMs: number,
+  onAttempt: ObjectTransferAttempt | undefined,
 ): Promise<void> =>
-  transferWithRetries("object_put_retry", deadlineEpochMs, async (signal) => {
+  transferWithRetries("object_put_retry", deadlineEpochMs, onAttempt, async (signal) => {
     const response = await fetch(putUrl, {
       method: "PUT",
       // The signature covers Content-Type, so it must repeat the value the web
@@ -415,10 +421,11 @@ const writePresignedObject = async (
 export const createPresignedObjectTransfer = (
   deadlineEpochMs: number,
   runRead: ObjectReadRunner,
+  onAttempt?: ObjectTransferAttempt,
 ): SandboxObjectTransfer => ({
-  readObject: (getUrl: string) => readPresignedObject(getUrl, deadlineEpochMs, runRead),
+  readObject: (getUrl: string) => readPresignedObject(getUrl, deadlineEpochMs, runRead, onAttempt),
   writeObject: (putUrl: string, mediaType: string, content: Uint8Array) =>
-    writePresignedObject(putUrl, mediaType, content, deadlineEpochMs),
+    writePresignedObject(putUrl, mediaType, content, deadlineEpochMs, onAttempt),
 });
 
 export const hashObjectContent = (content: Uint8Array): string =>

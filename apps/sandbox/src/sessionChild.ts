@@ -7,6 +7,7 @@
  */
 import { runChatSandboxBash } from "./bashOperation.js";
 import type { SandboxChildMessage as ChildMessage } from "./childProcess.js";
+import type { CommandProgress } from "./commandDiagnostics.js";
 import type { ChatSandboxBashRequest, ChatSandboxBashResponse } from "./contract.js";
 
 /** Set on the forked process only, which is how the same file becomes the child's main. */
@@ -18,7 +19,7 @@ export type SandboxChildCommand = Readonly<{
   deadlineEpochMs: number;
 }>;
 
-export type SandboxChildMessage = ChildMessage<ChatSandboxBashResponse>;
+export type SandboxChildMessage = ChildMessage<ChatSandboxBashResponse, CommandProgress>;
 
 const describeError = (error: unknown): string =>
   error instanceof Error ? `${error.name}: ${error.message}` : String(error);
@@ -38,11 +39,43 @@ export const startSandboxChild = (): void => {
   // The parent sends one command at a time and waits for its answer, so there
   // is no queue to manage here.
   process.on("message", (message: SandboxChildCommand): void => {
-    void runChatSandboxBash(message.request, message.deadlineEpochMs).then(
+    let finished = false;
+    let lastPhase: CommandProgress["phase"] | undefined;
+    let progressInFlight = false;
+    let pendingProgress: CommandProgress | undefined;
+
+    // Coalesce transfer updates under IPC backpressure. Phase boundaries are
+    // sent immediately so a synchronous stall can still be attributed.
+    const sendProgress = (): void => {
+      if (finished || progressInFlight || pendingProgress === undefined || !process.connected) {
+        return;
+      }
+      const progress = pendingProgress;
+      pendingProgress = undefined;
+      progressInFlight = true;
+      channel({ kind: "progress", progress }, (error) => {
+        progressInFlight = false;
+        if (error === null) sendProgress();
+      });
+    };
+
+    void runChatSandboxBash(message.request, message.deadlineEpochMs, (progress) => {
+      if (finished || !process.connected) return;
+      if (progress.phase !== lastPhase) {
+        lastPhase = progress.phase;
+        pendingProgress = undefined;
+        channel({ kind: "progress", progress }, () => {});
+        return;
+      }
+      pendingProgress = progress;
+      sendProgress();
+    }).then(
       (response) => {
+        finished = true;
         send({ kind: "result", response });
       },
       (error: unknown) => {
+        finished = true;
         send({ kind: "failure", error: describeError(error) });
       },
     );

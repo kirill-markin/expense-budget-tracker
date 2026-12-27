@@ -30,6 +30,7 @@ import {
   describeUnsaveablePath,
   describeUnsaveableWorkBytes,
   quoteUntrustedSandboxValue,
+  sandboxCommandDiagnosticsSchema,
   SANDBOX_FILES_DIR,
   SANDBOX_MAX_PRIORITY_NOTES,
   SANDBOX_FILES_REQUEST_MAX_BYTES,
@@ -447,6 +448,8 @@ const sandboxResponseSchema = z.object({
   })).optional(),
   // Optional for the same reasons; a sandbox that sends `sqlWrites` without it does not count unconfirmed writes.
   sqlUnconfirmedWriteCount: z.number().int().nonnegative().optional(),
+  // Telemetry can be omitted or dropped without losing a valid command reply.
+  diagnostics: sandboxCommandDiagnosticsSchema.optional().catch(undefined),
 });
 
 type SandboxResponse = z.infer<typeof sandboxResponseSchema>;
@@ -1536,6 +1539,7 @@ const logSandboxCommand = (
     outcome: "completed" | "refused" | "failed";
     exitCode: number | null;
     durationMs: number;
+    diagnostics?: SandboxResponse["diagnostics"];
     savedCount: number;
     deletedCount: number;
     noteCount: number;
@@ -1563,6 +1567,7 @@ const logSandboxCommand = (
     mountedBytes: sumBytes(mountedFiles),
     exitCode: outcome.exitCode,
     durationMs: outcome.durationMs,
+    ...(outcome.diagnostics === undefined ? {} : { diagnostics: outcome.diagnostics }),
     savedCount: outcome.savedCount,
     deletedCount: outcome.deletedCount,
     noteCount: outcome.noteCount,
@@ -1761,6 +1766,7 @@ export const runChatSandboxCommandWithDependencies = async (
     outcome: "completed",
     exitCode: response.exitCode,
     durationMs: response.durationMs,
+    diagnostics: response.diagnostics,
     // The counts are what really happened, not what the result had room to
     // name: a log that reported the cut lists would hide the overflow.
     savedCount: changes.savedFiles.length,

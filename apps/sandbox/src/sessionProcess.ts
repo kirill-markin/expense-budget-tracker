@@ -19,6 +19,7 @@
  */
 import type { ChildProcess } from "node:child_process";
 import { constants } from "node:os";
+import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { SANDBOX_COMMAND_BUDGET_MS } from "./bashOperation.js";
 import {
@@ -29,7 +30,12 @@ import {
   type SandboxChildOutcome,
   type SandboxChildSpec,
 } from "./childProcess.js";
-import type { ChatSandboxBashRequest, ChatSandboxBashResponse } from "./contract.js";
+import type { CommandProgress } from "./commandDiagnostics.js";
+import type {
+  ChatSandboxBashRequest,
+  ChatSandboxBashResponse,
+  ChatSandboxCommandDiagnostics,
+} from "./contract.js";
 import {
   SANDBOX_CHILD_ENV_VAR,
   startSandboxChild,
@@ -53,6 +59,8 @@ type CommandOutcome = SandboxChildOutcome<ChatSandboxBashResponse>;
 /** What a command that did reach its child can end as. */
 type StartedCommandOutcome = Exclude<CommandOutcome, { kind: "unsendable" }>;
 
+type Checkpoint = Readonly<{ progress: CommandProgress; receivedAt: number }>;
+
 const forkSessionChild = async (
   spec: SessionChildSpec,
   sessionId: string,
@@ -61,21 +69,26 @@ const forkSessionChild = async (
   child: await forkSandboxChild(spec),
 });
 
-const sendCommand = (
+const sendCommand = async (
   session: SessionChild,
   request: ChatSandboxBashRequest,
   deadlineEpochMs: number,
-): Promise<CommandOutcome> => {
+): Promise<Readonly<{ outcome: CommandOutcome; checkpoint: Checkpoint | undefined }>> => {
   const command: SandboxChildCommand = { kind: "bash", request, deadlineEpochMs };
-
-  return sendSandboxChildCommand<SandboxChildCommand, ChatSandboxBashResponse>(
+  let checkpoint: Checkpoint | undefined;
+  const outcome = await sendSandboxChildCommand<SandboxChildCommand, ChatSandboxBashResponse, CommandProgress>(
     session.child,
     command,
     deadlineEpochMs,
+    (progress) => { checkpoint = { progress, receivedAt: performance.now() }; },
   );
+  return { outcome, checkpoint };
 };
 
-const budgetExceededResponse = (startedAt: number): ChatSandboxBashResponse => ({
+const budgetExceededResponse = (
+  startedAt: number,
+  diagnostics: ChatSandboxCommandDiagnostics,
+): ChatSandboxBashResponse => ({
   stdout: "",
   // The command produced no stderr this supervisor can see, and this layer's
   // own account of what happened belongs in `notes`, not in a stream the
@@ -87,6 +100,7 @@ const budgetExceededResponse = (startedAt: number): ChatSandboxBashResponse => (
   durationMs: Date.now() - startedAt,
   writtenFiles: [],
   deletedPaths: [],
+  diagnostics,
   // The figure is the cap just-bash enforces on the command itself, not this
   // supervisor's own waiting window: the window is longer than the cap in
   // production, and reporting it would hand the model a budget 27 s larger than
@@ -132,6 +146,7 @@ const childExitResponse = (
   startedAt: number,
   code: number | null,
   signal: NodeJS.Signals | null,
+  diagnostics: ChatSandboxCommandDiagnostics,
 ): ChatSandboxBashResponse => ({
   stdout: "",
   stderr: "",
@@ -139,6 +154,7 @@ const childExitResponse = (
   durationMs: Date.now() - startedAt,
   writtenFiles: [],
   deletedPaths: [],
+  diagnostics,
   notes: [
     signal === null
       ? `the process running this command died with exit code ${String(code)} before reporting anything`
@@ -191,25 +207,24 @@ export const createSessionRunner = (spec: SessionChildSpec): SessionCommandRunne
 
     let session = currentSession;
     let outcome: StartedCommandOutcome;
+    let checkpoint: Checkpoint | undefined;
     try {
-      const sent = await sendCommand(session, request, deadlineEpochMs);
-      if (sent.kind === "unsendable") {
+      let sent = await sendCommand(session, request, deadlineEpochMs);
+      if (sent.outcome.kind === "unsendable") {
         // The command has not run, so it runs in a replacement child rather
         // than failing an invocation that nothing about the command caused. A
         // child that just reported ready is the sandbox's own fault again.
         await terminateSandboxChild(session.child);
         currentSession = await forkSessionChild(spec, request.sessionId);
         session = currentSession;
-        const resent = await sendCommand(session, request, deadlineEpochMs);
-        if (resent.kind === "unsendable") {
+        sent = await sendCommand(session, request, deadlineEpochMs);
+        if (sent.outcome.kind === "unsendable") {
           throw new Error(
-            `Chat sandbox command could not be sent to a child process that had just reported ready: ${resent.error}`,
+            `Chat sandbox command could not be sent to a child process that had just reported ready: ${sent.outcome.error}`,
           );
         }
-        outcome = resent;
-      } else {
-        outcome = sent;
       }
+      ({ outcome, checkpoint } = sent);
     } catch (error) {
       await terminateSandboxChild(session.child);
       currentSession = null;
@@ -219,13 +234,23 @@ export const createSessionRunner = (spec: SessionChildSpec): SessionCommandRunne
       return outcome.response;
     }
 
+    const diagnostics: ChatSandboxCommandDiagnostics = {
+      ...checkpoint?.progress.diagnostics,
+      supervisor: {
+        outcome: outcome.kind === "timeout" ? "timeout" : "child_exit",
+        ...(checkpoint === undefined ? {} : {
+          lastPhase: checkpoint.progress.phase,
+          lastProgressAgeMs: Math.round(performance.now() - checkpoint.receivedAt),
+        }),
+      },
+    };
     // A child that overran its budget or died is in an unknown state, so it
     // never serves the next command, even of the same session.
     await terminateSandboxChild(session.child);
     currentSession = null;
     return outcome.kind === "timeout"
-      ? budgetExceededResponse(startedAt)
-      : childExitResponse(startedAt, outcome.code, outcome.signal);
+      ? budgetExceededResponse(startedAt, diagnostics)
+      : childExitResponse(startedAt, outcome.code, outcome.signal, diagnostics);
   };
 
   return async (request, deadlineEpochMs) => {

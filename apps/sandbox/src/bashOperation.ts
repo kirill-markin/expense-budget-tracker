@@ -20,6 +20,7 @@ import {
   type ExecResult,
 } from "just-bash";
 import { z } from "zod";
+import { createCommandDiagnostics, type CommandProgress } from "./commandDiagnostics.js";
 import {
   describeUnsaveableFileBytes,
   describeUnsaveablePath,
@@ -44,6 +45,7 @@ import {
   OBJECT_READ_FAILURE_ADVICE,
   requireDescribedObject,
   type ObjectReadFailure,
+  type ObjectTransferAttempt,
   type SandboxObjectTransfer,
 } from "./objects.js";
 import {
@@ -1424,15 +1426,22 @@ export const createSandboxBash = (
  * choice instead of a copy of it: a copy is what let the /files outage ship
  * green.
  */
-export const createChatSandboxTransfer = (deadlineEpochMs: number): SandboxObjectTransfer =>
-  createPresignedObjectTransfer(deadlineEpochMs, DefenseInDepthBox.runTrustedAsync);
+export const createChatSandboxTransfer = (
+  deadlineEpochMs: number,
+  onAttempt?: ObjectTransferAttempt,
+): SandboxObjectTransfer =>
+  createPresignedObjectTransfer(deadlineEpochMs, DefenseInDepthBox.runTrustedAsync, onAttempt);
 
 export const runChatSandboxBash = async (
   request: ChatSandboxBashRequest,
   deadlineEpochMs: number,
+  reportProgress?: (progress: CommandProgress) => void,
 ): Promise<ChatSandboxBashResponse> => {
   const startedAt = Date.now();
-  const transfer = createChatSandboxTransfer(deadlineEpochMs);
+  const diagnostics = createCommandDiagnostics(reportProgress);
+  const transfer = diagnostics.observeTransfer(
+    createChatSandboxTransfer(deadlineEpochMs, diagnostics.recordAttempt),
+  );
   const fileEntries = request.files.filter((file) => file.path.startsWith(`${SANDBOX_FILES_DIR}/`));
   const workEntries = request.files.filter((file) => file.path.startsWith(`${SANDBOX_WORK_DIR}/`));
   const workFs = createWorkFs(workEntries, transfer);
@@ -1450,11 +1459,15 @@ export const runChatSandboxBash = async (
       request.sqlBridge,
       Math.min(deadlineEpochMs, startedAt + SANDBOX_COMMAND_BUDGET_MS),
     );
-  const outcome = await execCommand(createSandboxBash(filesFs, workFs, sqlBridge.call), request.command);
+  const bash = createSandboxBash(filesFs, workFs, sqlBridge.call);
+  diagnostics.enter("execution");
+  const outcome = await execCommand(bash, request.command);
+  diagnostics.enter("work_finalization");
+  const diff = await diffWorkFiles(workFs, baselineByPath, request.writeSlots, transfer);
+  diagnostics.enter("response");
   // Before the mount's refusals are read, and on the command's own stderr
   // before the response rewrites the guest paths out of it.
   recordPythonWriteRefusals(filesFs, outcome.stderr);
-  const diff = await diffWorkFiles(workFs, baselineByPath, request.writeSlots, transfer);
   // Read after the diff, not before: a seed is only materialized when something
   // reads it, and for `cp` that is the diff itself.
   const response = assembleBashResponse(
@@ -1470,11 +1483,15 @@ export const runChatSandboxBash = async (
     },
     Date.now() - startedAt,
   );
-  // Outside the response budget: one entry per workspace a write landed in,
-  // which the call cap bounds far below it, and one count.
+  // The SQL call cap and fixed diagnostic fields bound the metadata separately
+  // from the stream and list budgets.
   return {
     ...response,
     sqlWrites: sqlBridge.readWrites(),
     sqlUnconfirmedWriteCount: sqlBridge.readUnconfirmedWriteCount(),
+    diagnostics: {
+      ...diagnostics.timings(),
+      ...(response.exitCode !== 0 || response.notes.length > 0 ? diagnostics.transfers() : {}),
+    },
   };
 };

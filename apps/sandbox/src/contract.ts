@@ -535,6 +535,41 @@ export type ChatSandboxSqlWrite = Readonly<{
   count: number;
 }>;
 
+const diagnosticCount = z.number().int().nonnegative();
+const commandPhaseSchema = z.enum(["setup", "execution", "work_finalization", "response"]);
+const objectTransferDiagnosticsSchema = z.object({
+  started: diagnosticCount,
+  succeeded: diagnosticCount,
+  failed: diagnosticCount,
+  attempts: diagnosticCount,
+  retries: diagnosticCount,
+  // Payload bytes from transfers that returned successfully.
+  succeededBytes: diagnosticCount,
+});
+const commandPhaseTimingSchema = z.object({
+  durationMs: diagnosticCount,
+  objectReadMs: diagnosticCount,
+});
+
+/** Transfer times are wall-clock subsets of their phase. A started transfer may still be pending. */
+export const sandboxCommandDiagnosticsSchema = z.object({
+  setupMs: diagnosticCount.optional(),
+  execution: commandPhaseTimingSchema.optional(),
+  workFinalization: commandPhaseTimingSchema.extend({ objectWriteMs: diagnosticCount }).optional(),
+  objectReads: objectTransferDiagnosticsSchema.optional(),
+  objectWrites: objectTransferDiagnosticsSchema.optional(),
+  // With a supervisor outcome, these are snapshots as of the last child checkpoint.
+  supervisor: z.object({
+    outcome: z.enum(["timeout", "child_exit"]),
+    lastPhase: commandPhaseSchema.optional(),
+    // Time between receiving the checkpoint and observing the child outcome.
+    lastProgressAgeMs: diagnosticCount.optional(),
+  }).optional(),
+});
+
+export type ChatSandboxCommandDiagnostics = z.infer<typeof sandboxCommandDiagnosticsSchema>;
+export type ChatSandboxCommandPhase = z.infer<typeof commandPhaseSchema>;
+
 export type ChatSandboxBashResponse = Readonly<{
   stdout: string;
   /** The command's own stderr, and nothing else. */
@@ -576,6 +611,8 @@ export type ChatSandboxBashResponse = Readonly<{
    * have been applied. Absent for the same reason as `sqlWrites`.
    */
   sqlUnconfirmedWriteCount?: number;
+  /** Structured operational metadata for the web task's log. */
+  diagnostics?: ChatSandboxCommandDiagnostics;
 }>;
 
 /**

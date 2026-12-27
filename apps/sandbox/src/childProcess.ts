@@ -46,8 +46,9 @@ export type SandboxChildSpec = Readonly<{
  * operation's response type, so neither side has to narrow a union it could
  * only narrow by guessing.
  */
-export type SandboxChildMessage<TResponse> =
+export type SandboxChildMessage<TResponse, TProgress = never> =
   | Readonly<{ kind: "ready" }>
+  | Readonly<{ kind: "progress"; progress: TProgress }>
   | Readonly<{ kind: "result"; response: TResponse }>
   | Readonly<{ kind: "failure"; error: string }>;
 
@@ -192,10 +193,11 @@ export const forkSandboxChild = async (spec: SandboxChildSpec): Promise<ChildPro
  * and the grace on top is what lets a child that can still speak report its own
  * overrun instead of being killed for it.
  */
-export const sendSandboxChildCommand = <TCommand extends Serializable, TResponse>(
+export const sendSandboxChildCommand = <TCommand extends Serializable, TResponse, TProgress = never>(
   child: ChildProcess,
   command: TCommand,
   deadlineEpochMs: number,
+  onProgress?: (progress: TProgress) => void,
 ): Promise<SandboxChildOutcome<TResponse>> =>
   new Promise<SandboxChildOutcome<TResponse>>((resolve, reject) => {
     const settle = (): void => {
@@ -204,7 +206,11 @@ export const sendSandboxChildCommand = <TCommand extends Serializable, TResponse
       child.off("exit", onExit);
       child.off("error", onError);
     };
-    const onMessage = (message: SandboxChildMessage<TResponse>): void => {
+    const onMessage = (message: SandboxChildMessage<TResponse, TProgress>): void => {
+      if (message.kind === "progress") {
+        onProgress?.(message.progress);
+        return;
+      }
       if (message.kind === "result") {
         settle();
         resolve({ kind: "response", response: message.response });
