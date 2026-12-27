@@ -1,3 +1,4 @@
+import type { SupportedLocale } from "@/lib/locale";
 import type {
   ChatHistoryMeasurement,
   StoredChatMessage,
@@ -68,6 +69,7 @@ export type PersistedChatMessageItem = Readonly<{
   role: "user" | "assistant";
   content: ReadonlyArray<UnconvertedContentPart>;
   openaiItems?: ReadonlyArray<StoredOpenAIReplayItem>;
+  initialLocale?: SupportedLocale;
   replayMeasurement?: ChatHistoryMeasurement;
   state: ChatItemState;
   isError: boolean;
@@ -111,6 +113,7 @@ export type InsertChatItemParams = Readonly<{
   role: "user" | "assistant";
   state: ChatItemState;
   content: ReadonlyArray<UnconvertedContentPart>;
+  initialLocale?: SupportedLocale;
   assistantOpenAIItems?: ReadonlyArray<StoredOpenAIReplayItem>;
 }>;
 

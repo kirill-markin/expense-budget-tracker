@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import type { ListToolsResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import { AGENT_GUIDE_TOPICS } from "@expense-budget-tracker/agent-shared/agent-tools";
 import {
   MAX_SQL_RESULT_CHARS,
   validateSingleMutationExpenseSql,
@@ -37,8 +38,6 @@ const REQUIRED_LEAD_TOOL_NAMES = [
   "sql_query",
   "sql_execute",
 ] as const;
-
-const GUIDE_TOPICS = ["sql_dialect", "writing_data", "query_recipes"] as const;
 
 const PUBLISHER_META_KEY = "io.modelcontextprotocol.registry/publisher-provided";
 const MAX_RESULT_SIZE_META_KEY = "anthropic/maxResultSizeChars";
@@ -327,7 +326,7 @@ test("each get_guide topic result stays within the guide payload budget", async 
     toolSurfaceConnection,
     toolSurfaceDependencies,
     async (client): Promise<void> => {
-      for (const topic of GUIDE_TOPICS) {
+      for (const topic of AGENT_GUIDE_TOPICS) {
         const result = await client.callTool({ name: "get_guide", arguments: { topic } });
         assert.notEqual(result.isError, true);
         assert.ok(Array.isArray(result.content));

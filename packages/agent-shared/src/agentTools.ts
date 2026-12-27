@@ -8,12 +8,15 @@ import {
   SQL_DIALECT_GUIDE,
   WRITING_DATA_GUIDE,
 } from "./agentProtocol.js";
+import { APP_HELP_GUIDE, PRODUCT_CAPABILITIES_GUIDE } from "./appGuides.js";
 import type { AGENT_OAUTH_SCOPES } from "./index.js";
 
 export const AGENT_GUIDE_TOPICS = [
   "sql_dialect",
   "writing_data",
   "query_recipes",
+  "app_help",
+  "product_capabilities",
 ] as const;
 
 export type AgentGuideTopic = (typeof AGENT_GUIDE_TOPICS)[number];
@@ -22,6 +25,8 @@ export const AGENT_GUIDE_BY_TOPIC: Readonly<Record<AgentGuideTopic, string>> = {
   sql_dialect: SQL_DIALECT_GUIDE,
   writing_data: WRITING_DATA_GUIDE,
   query_recipes: QUERY_RECIPES_GUIDE,
+  app_help: APP_HELP_GUIDE,
+  product_capabilities: PRODUCT_CAPABILITIES_GUIDE,
 };
 
 /**
@@ -188,10 +193,10 @@ export const GET_SCHEMA_TOOL = {
 export const GET_GUIDE_TOOL = {
   name: "get_guide",
   title: "Fetch expense usage protocol",
-  description: "Use this read-only tool to fetch the current usage protocol for this workspace data model before acting on it. It returns guidance text only and never reads or changes workspace data. Call it with topic writing_data before the first INSERT, UPDATE, or DELETE of a task, including any bank statement or CSV import, with topic sql_dialect before writing SQL against this restricted surface, and with topic query_recipes before composing reporting SQL by hand.",
+  description: "Fetch guidance without accessing workspace data. Use writing_data before writes, sql_dialect before restricted SQL, query_recipes for reports, app_help for navigation and settings, or product_capabilities for supported features.",
   inputFields: [{
     name: "topic",
-    description: "Which protocol to return. sql_dialect: restricted SQL rules, allowed functions, blocked constructs, date and text matching, result limits, and the result envelope. writing_data: the write protocol for ledger_entries imports and budget_lines plans, covering duplicate detection, transfers, category reuse, approval, batch limits, resuming, and balance verification. query_recipes: canonical read queries for balances, recent transactions, spending by category, budget plan versus actual, and FX conversion.",
+    description: "Which guide to return.",
     required: true,
   }],
   annotations: READ_ONLY_ANNOTATIONS,

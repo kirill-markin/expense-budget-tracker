@@ -21,7 +21,7 @@ to G01 instead of repeating its managed version.
 
 | Milestone | Status | Evidence or remaining gate |
 | --- | --- | --- |
-| Runtime ready | Complete in promotion candidate | The current promotion-candidate source defines exact descriptor snapshot `tools-list-v1.6.0-promotion-candidate-v1`, which supersedes `tools-list-v1.2.0-promotion-candidate-v1` and includes the complete write scope grant. Commit `396a09b3b88cd0a31965a39ac69fe1b6cc4691f9` remains historical evidence for the runtime documentation URL reconciliation only. After cumulative promotion, verify the deployed metadata and `tools/list` response. |
+| Runtime ready | Verify the evaluated release | Compare deployed metadata and `tools/list` against the descriptor capture from the evaluated commit in the [evidence record](#evidence-record). |
 | Site ready | Public URLs live | The Nentaf site, connector guide, API docs, support, privacy, terms, and icons return HTTP 200. Capture the submission evidence in the [URL inventory](#public-url-verification-inventory) after promotion. |
 | Registry implementation | Complete | The domain-owned manifest, PR validation, manual publication workflow, DNS credential setup script, and operator runbook are present. |
 | Registry published | Active | The [evidence record](#evidence-record) identifies the published Nentaf release. Recheck G01 and G02 for the version under evaluation. |
@@ -300,24 +300,22 @@ UserInfo endpoint, or workspace-domain-restriction support. Do not claim those
 features. If Developer Mode or the submission portal makes any of them
 mandatory for this plugin, stop and create a separate prerequisite plan.
 
-## Tool descriptors
+## Tool descriptor verification
 
-Scan Tools is the final evidence source for deployed descriptor bytes. Snapshot
-`tools-list-v1.6.0-promotion-candidate-v1` is the stable semantic revision
-defined by the current promotion-candidate source and named by the tables and
-schemas below. It supersedes `tools-list-v1.2.0-promotion-candidate-v1`, which
-stays the historical label for the four-tool revision that had no `get_guide`,
-carried an `outputSchema` and a `structuredContent` result on every tool, and
-declared no result-size `_meta`. The snapshot below is a lossless
-representation of the five descriptors emitted from
-`apps/sql-api/src/mcp/server.ts`, the locked `@modelcontextprotocol/sdk`
-`1.30.0`, and Zod `4.5.4`. Compare the deployed snapshot after recursively
-sorting object keys only; array order and every string, keyword, boolean,
-number, and field presence must remain exact. No descriptor has a top-level
-`securitySchemes` or `icons` field. Together, the tool name in the first column,
-the other five outer fields in the table, and the input schemas below enumerate
-every field in each emitted tool descriptor; no unlisted outer field is
-permitted.
+Capture reference `tools/list` descriptors from the evaluated commit's
+[MCP server](../apps/sql-api/src/mcp/server.ts) and record the commit in the
+[evidence record](#evidence-record). Compare the production and Scan Tools
+captures with that reference after sorting object keys recursively. Preserve
+array order and all values and fields.
+
+### Historical candidate snapshot
+
+The tables and schemas below record
+`tools-list-v1.6.0-promotion-candidate-v1`, which superseded
+`tools-list-v1.2.0-promotion-candidate-v1`. The latter had four tools,
+included result schemas and structured results, and carried no result-size
+metadata. The 1.6.0 candidate emitted the five descriptors below with MCP SDK
+`1.30.0` and Zod `4.5.4`.
 
 ### Exact descriptor fields outside JSON Schema
 
@@ -1163,8 +1161,9 @@ Do not place live tokens or financial rows in the repository.
 5. Capture sanitized evidence that DCR occurred, PKCE used `S256`, the exact
    resource was carried through authorization and token exchange, and only
    `expenses:read` was granted to Connection A.
-6. Review discovered server and tool metadata. Any mismatch with this dossier
-   blocks submission, then run P2–P4 on Connection A.
+6. Compare discovered server metadata with this dossier and tool descriptors
+   with the reviewed release's `tools/list` capture. Resolve mismatches before
+   submission, then run P2–P4 on Connection A.
 7. Run the documented harmless `sql_execute` scope probe. Record whether
    Developer Mode dispatches it, blocks it, or starts scope-upgrade consent; if
    it does not dispatch, collect the separate server-only Scope Connection S
@@ -1204,9 +1203,9 @@ Do not mark `OpenAI connected` complete merely because MCP Inspector works.
    reviewer scenarios from this dossier.
 5. Enter the production MCP URL and reviewer credentials, then select **Scan
    Tools**.
-6. Compare every imported descriptor and annotation with this dossier and the
-   production evidence. Fix and deploy mismatches; never explain around an
-   inaccurate runtime annotation.
+6. Compare every imported descriptor and annotation with the reviewed
+   release's `tools/list` capture and the production evidence. Fix and deploy
+   mismatches before submission.
 7. Upload the production logo. Do not add screenshots because the plugin has no
    UI.
 
@@ -1262,7 +1261,7 @@ operator record.
 | Connection A revoked access probe | Pending exact `401 invalid_token` and protected-resource challenge; sanitized |
 | Connection A revoked refresh probe | Pending exact `400 invalid_grant`, `no-store`, and `no-cache`; sanitized |
 | Connection B read/write DCR/PKCE and scope evidence | Pending; sanitized |
-| Descriptor snapshot revision | `tools-list-v1.6.0-promotion-candidate-v1`; deployed capture pending |
+| Descriptor snapshot revision | Record the evaluated commit with its `tools/list` capture. Historical candidate: `tools-list-v1.6.0-promotion-candidate-v1`. |
 | Scan Tools snapshot time | Pending |
 | Reviewer fixture revision and reset time | `openai-review-fixture-v1`; execution evidence pending |
 | P1–P6 results | Pending |
@@ -1293,10 +1292,10 @@ operator record.
 - [x] At the Item 04 Registry implementation merge on BASE (`8f0b330`), the
   domain-owned manifest, PR validation, manual workflow, owner setup script,
   and runbook used `com.expense-budget-tracker/expense-budget-tracker`.
-- [ ] Runtime changes are promoted and the production `tools/list` snapshot
-  exactly matches `tools-list-v1.6.0-promotion-candidate-v1`, which supersedes
-  `tools-list-v1.2.0-promotion-candidate-v1`, including every input JSON-Schema
-  keyword, description, annotation, `_meta`, and `execution`.
+- [ ] Runtime changes are promoted and production `tools/list` exactly
+  matches the descriptors emitted by the reviewed release's
+  [MCP server](../apps/sql-api/src/mcp/server.ts), including each input
+  JSON Schema keyword, description, annotation, `_meta`, and `execution`.
 - [ ] The version under evaluation is promoted to `main` and its runtime is
   deployed from `main`.
 - [x] The Nentaf release in the evidence record matched the reviewed manifest

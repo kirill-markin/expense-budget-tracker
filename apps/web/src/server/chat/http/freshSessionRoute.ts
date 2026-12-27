@@ -225,6 +225,7 @@ export const postFreshChatSessionRouteWithDeps = async (
           context.userId,
           context.workspaceId,
           body.content,
+          locale,
         );
       } catch (error) {
         const diagnostics = buildChatRequestDiagnostics(

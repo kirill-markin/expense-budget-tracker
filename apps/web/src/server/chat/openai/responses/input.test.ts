@@ -381,7 +381,7 @@ test("buildChatCompletionInput removes a JSONB-reordered copy of the current log
 
 test("buildChatCompletionInput replays a stored session from its newest compaction item", async (): Promise<void> => {
   const localMessages: ReadonlyArray<ServerChatMessage> = [
-    { role: "user", content: [{ type: "text", text: "First question" }] },
+    { role: "user", content: [{ type: "text", text: "First question" }], initialLocale: "uk" },
     {
       role: "assistant",
       content: [{ type: "text", text: "First answer" }],
@@ -450,6 +450,8 @@ test("buildChatCompletionInput replays a stored session from its newest compacti
   });
   assert.equal(JSON.stringify(input).includes("First question"), false);
   assert.equal(JSON.stringify(input).includes("Third question"), false);
+  assert.equal(JSON.stringify(input.slice(0, -1)).includes("App language"), false);
+  assert.match(JSON.stringify(input.at(-1)), /App language: uk/u);
 });
 
 const LONG_TURN_TEXT_CHARACTERS = 12_000;

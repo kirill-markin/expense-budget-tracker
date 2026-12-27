@@ -1,3 +1,4 @@
+import type { SupportedLocale } from "@/lib/locale";
 import { queryAs, withUserContext } from "@/server/db";
 import type { QueryFn } from "@/server/db/contextRunner";
 import type { UnconvertedContentPart } from "@/server/chat/types";
@@ -22,6 +23,7 @@ type ChatItemPayload = Readonly<{
   role: "user" | "assistant";
   content: ReadonlyArray<UnconvertedContentPart>;
   openaiItems?: ReadonlyArray<StoredOpenAIReplayItem>;
+  initialLocale?: SupportedLocale;
   replayMeasurement?: ChatHistoryMeasurement;
 }>;
 
@@ -204,6 +206,7 @@ export const mapChatItemRow = (row: ChatItemRow): PersistedChatMessageItem => ({
   sessionId: row.session_id,
   role: row.payload.role,
   content: row.payload.content,
+  ...(row.payload.initialLocale === undefined ? {} : { initialLocale: row.payload.initialLocale }),
   openaiItems: row.payload.role === "assistant" ? row.payload.openaiItems : undefined,
   // The payload is JSONB written by older code paths too, so the measurement is
   // validated here rather than trusted: a malformed one must read as absent, or
@@ -234,12 +237,10 @@ export const insertChatItemWithQuery = async (
     params.itemId,
     params.sessionId,
     params.state,
-    JSON.stringify(toChatItemPayload(
-      params.role,
-      params.content,
-      params.assistantOpenAIItems,
-      undefined,
-    )),
+    JSON.stringify({
+      ...toChatItemPayload(params.role, params.content, params.assistantOpenAIItems, undefined),
+      initialLocale: params.initialLocale,
+    }),
     isVisibleChatItemActivity(params.role, params.state, params.content),
   ]);
 

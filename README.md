@@ -36,7 +36,7 @@ The hosted MCP server is available directly at `https://mcp.nentaf.com/mcp`. Fin
 
 - `list_workspaces` — list workspaces available to the signed-in user
 - `get_schema` — inspect the allowed relations, columns, constraints, and limits
-- `get_guide` — fetch the SQL-dialect, writing-data, or query-recipes protocol before acting
+- `get_guide` — fetch SQL and data guides, app help, or product capabilities
 - `sql_query` — run one restricted `SELECT` or `WITH...SELECT`
 - `sql_execute` — run one approved `INSERT`, `UPDATE`, or `DELETE`
 
