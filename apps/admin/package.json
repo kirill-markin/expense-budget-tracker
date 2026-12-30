@@ -16,7 +16,7 @@
   "dependencies": {
     "@expense-budget-tracker/agent-shared": "1.8.0",
     "@expense-budget-tracker/sentry-policy": "*",
-    "@sentry/nextjs": "11.29.0",
+    "@sentry/nextjs": "11.30.0",
     "aws-jwt-verify": "^5.2.1",
     "d3": "^7.9.2",
     "next": "16.5.3",
@@ -30,7 +30,7 @@
     "@types/pg": "^8.23.1",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "tsx": "^4.23.16",
+    "tsx": "^4.23.18",
     "typescript": "^7.1.2"
   },
   "engines": {
