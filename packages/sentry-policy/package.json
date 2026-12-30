@@ -14,10 +14,10 @@
     "test": "node --import tsx --test \"src/**/*.test.ts\""
   },
   "dependencies": {
-    "@sentry/core": "11.29.0"
+    "@sentry/core": "11.30.0"
   },
   "devDependencies": {
-    "tsx": "^4.23.16",
+    "tsx": "^4.23.18",
     "typescript": "^7.1.2"
   },
   "engines": {

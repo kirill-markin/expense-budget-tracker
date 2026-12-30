@@ -14,14 +14,14 @@
     "start:mcp": "node dist/serve-mcp.js"
   },
   "dependencies": {
-    "@aws-sdk/client-dynamodb": "^3.1196.0",
-    "@aws-sdk/client-secrets-manager": "^3.1196.0",
-    "@aws-sdk/client-sqs": "^3.1196.0",
+    "@aws-sdk/client-dynamodb": "^3.1199.0",
+    "@aws-sdk/client-secrets-manager": "^3.1199.0",
+    "@aws-sdk/client-sqs": "^3.1199.0",
     "@expense-budget-tracker/agent-shared": "1.8.0",
     "@expense-budget-tracker/sentry-policy": "*",
-    "@hono/node-server": "^2.1.13",
+    "@hono/node-server": "^2.2.0",
     "@modelcontextprotocol/sdk": "^1.32.3",
-    "hono": "^5.0.5",
+    "hono": "^5.0.6",
     "pg": "^8.23.1",
     "zod": "^4.6.7"
   },
